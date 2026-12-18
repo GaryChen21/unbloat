@@ -204,13 +204,17 @@ families, not any single vendor.
 | qwen3.8-flash\* | raw | 9/9 | 6/6 | 87,195 | 9 |
 | qwen3.8-flash\* | head/tail 30 | 2/9 (1 err) | 1/5 | 6,268 | 8 |
 | qwen3.8-flash\* | **unbloat** | **9/9** | **6/6** | **8,230** | 13 |
-| gemini-4-hydrogen-low† | head/tail 30 | 2/9 | 1/6 | 2,278 | 1 |
-| gemini-4-hydrogen-low† | **unbloat (focus)** | **9/9** | **6/6** | **2,426** | 1 |
-| gemini-4-neon-low† | **unbloat (focus)** | **9/9** | **6/6** | **2,426** | 1 |
-| gemini-4-carbon-low† | **unbloat (focus)** | **9/9** | **6/6** | **2,426** | 1 |
+| *batched raw baseline†* | raw *(exact payload)* | — | — | **22,719** | 1 |
+| gemini-4-hydrogen-low† | head/tail 30 | 2/9 | 1/6 | 2,278 (−90.0%) | 1 |
+| gemini-4-hydrogen-low† | **unbloat (focus)** | **9/9** | **6/6** | **2,426 (−89.3%)** | 1 |
+| gemini-4-neon-low† | head/tail 30 | 2/9 | 1/6 | 2,278 (−90.0%) | 1 |
+| gemini-4-neon-low† | **unbloat (focus)** | **9/9** | **6/6** | **2,426 (−89.3%)** | 1 |
+| gemini-4-carbon-low† | head/tail 30 | 2/9 | 1/6 | 2,278 (−90.0%) | 1 |
+| gemini-4-carbon-low† | **unbloat (focus)** | **9/9** | **6/6** | **2,426 (−89.3%)** | 1 |
 | **Nine per-question (7 vendors)** | raw | 78/81 | 42/54 | **804,315** | 86 |
 | **Nine per-question (7 vendors)** | head/tail 30 | 18/81 (1 err) | 8/53 | 87,815 | 86 |
 | **Nine per-question (7 vendors)** | **unbloat** | **81/81** | **54/54** | **88,339 (−89.0%)** | 108 |
+| **All twelve (incl. † batched)** | head/tail 30 | 24/108 (22.2%) | 11/71 (15.5%) | *see †* | 89 |
 | **All twelve (incl. † batched)** | **unbloat** | **108/108 (100%)** | **72/72 (100%)** | *see †* | **111** |
 
 *\*The six primary models ran the `unbloat` arm on 0.4.0 (`--arms unbloat`, reusing the identical
@@ -276,13 +280,16 @@ Using the **exact same 3 payloads** (340-line log, 203-line Python billing modul
 | Model | Arm | Facts correct | Line refs correct | User prompt tokens (`o200k_base`) | Server total `input_tokens`\* | Calls | Latency |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Raw baseline *(exact payload)* | `raw` | — | — | **22,719** | — | — | — |
-| `gemini-4-hydrogen-low` | `trunc30` | 2/9 (22.2%) | 1/6 (16.7%) | 2,278 (−90.0%) | 29,909 *(520 think)* | 1 | 12.5s |
+| `gemini-4-hydrogen-low` | `head/tail 30` | 2/9 (22.2%) | 1/6 (16.7%) | 2,278 (−90.0%) | 29,909 *(520 think)* | 1 | 12.5s |
 | `gemini-4-hydrogen-low` | **`unbloat 0.5 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,426 (−89.3%)** | 30,030 *(270 think)* | **1** | 12.7s |
+| `gemini-4-neon-low` | `head/tail 30` | 2/9 (22.2%) | 1/6 (16.7%) | 2,278 (−90.0%) | 29,193 *(928 think)* | 1 | 19.4s |
 | `gemini-4-neon-low` | **`unbloat 0.5 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,426 (−89.3%)** | 29,313 *(748 think)* | **1** | 15.5s |
+| `gemini-4-carbon-low` | `head/tail 30` | 2/9 (22.2%) | 1/6 (16.7%) | 2,278 (−90.0%) | 29,207 *(0 think)* | 1 | 11.5s |
 | `gemini-4-carbon-low` | **`unbloat 0.5 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,426 (−89.3%)** | 29,325 *(0 think)* | **1** | 12.0s |
-| **All three Gemini 4 models** | **`unbloat 0.5 (focus)`** | **27/27 (100%)** | **18/18 (100%)** | **2,426 / model (−89.3%)** | — | **3 total** | — |
+| **All three (combined)** | `head/tail 30` | 6/27 (22.2%) | 3/18 (16.7%) | 2,278 / model (−90.0%) | — | 3 total | — |
+| **All three (combined)** | **`unbloat 0.5 (focus)`** | **27/27 (100%)** | **18/18 (100%)** | **2,426 / model (−89.3%)** | — | **3 total** | — |
 
-*\*`agy -p` includes Antigravity's fixed ~27k-token agent system prompt and tool definitions in `usage.input_tokens` on every call; notice `unbloat` added only `+121` actual billed tokens vs `trunc30` on `gemini-4-hydrogen-low` (30,030 vs 29,909, matching the `+148` `o200k_base` delta) while jumping from **2/9 → 9/9** facts, **1/6 → 6/6** line refs, and cutting `thinking_tokens` from **520 → 270** (−48%). The raw 22,719-token payload baseline was measured with the exact same tokenizer without burning extra raw-dump quota. Reproduce via `python benchmarks/live_antigravity_gemini4.py` (raw JSON: [`benchmarks/results/live_antigravity_gemini4.json`](./benchmarks/results/live_antigravity_gemini4.json)).*
+*\*The host CLI (`agy -p`) includes a fixed ~27k-token agent system prompt and tool definitions in `usage.input_tokens` on every call; `unbloat` added only `+118` to `+121` actual billed input tokens over `head/tail 30` across all three models (matching the `+148` `o200k_base` delta) while jumping from **6/27 → 27/27** facts, **3/18 → 18/18** line refs, and cutting `thinking_tokens` on both Hydrogen (520 → 270) and Neon (928 → 748, also 3.9s faster). The raw 22,719-token payload baseline was measured with the exact same tokenizer without burning extra raw-dump quota. Reproduce via `python benchmarks/live_antigravity_gemini4.py` (raw JSON: [`benchmarks/results/live_antigravity_gemini4.json`](./benchmarks/results/live_antigravity_gemini4.json)).*
 
 ## Model Portability (why this is not tied to one vendor)
 

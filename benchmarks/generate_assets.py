@@ -131,41 +131,41 @@ def build_01_gemini4_hero() -> None:
     # Main chart card
     draw.rounded_rectangle([64, 212, W - 64, 672], radius=18, fill=CARD, outline=BORDER, width=1)
 
+    trunc_tok = g4["prompt_tokens_est"]["trunc30"]
     rows = [
         ("Raw Full Context (baseline)", raw_tok, SLATE_BAR, "Baseline", "22,719 tok", MUTED, CARD_ALT, False),
+        (
+            "Head/Tail 30 · All 3 models",
+            trunc_tok,
+            RED,
+            "2/9 each (6/27 · 22%) · 1/6 lines",
+            f"{trunc_tok:,} tok (-{(1 - trunc_tok / raw_tok) * 100:.1f}%)",
+            RED,
+            RED_BG,
+            False,
+        ),
     ]
     label_map = {
-        ("gemini-4-hydrogen-low", "trunc30"): "Head/Tail 30 · Gemini 4 Hydrogen",
         ("gemini-4-hydrogen-low", "unbloat_focus"): "Unbloat 0.5 · Gemini 4 Hydrogen",
         ("gemini-4-neon-low", "unbloat_focus"): "Unbloat 0.5 · Gemini 4 Neon",
         ("gemini-4-carbon-low", "unbloat_focus"): "Unbloat 0.5 · Gemini 4 Carbon",
     }
     for r in g4["runs"]:
+        if r["arm"] != "unbloat_focus":
+            continue
         sc = r["score"]
         tok = r["prompt_tokens_est"]
         lbl = label_map.get((r["model"], r["arm"]), f"{r['model']} ({r['arm']})")
-        if r["arm"] == "trunc30":
-            rows.append((
-                lbl,
-                tok,
-                RED,
-                f"{sc['facts_correct']}/{sc['facts_total']} facts (22%) · {sc['lines_correct']}/{sc['lines_total']} lines",
-                f"{tok:,} tok (-{(1 - tok / raw_tok) * 100:.1f}%)",
-                RED,
-                RED_BG,
-                False,
-            ))
-        else:
-            rows.append((
-                lbl,
-                tok,
-                EMERALD,
-                f"{sc['facts_correct']}/{sc['facts_total']} facts (100%) · {sc['lines_correct']}/{sc['lines_total']} lines · 1 call",
-                f"{tok:,} tok (-{(1 - tok / raw_tok) * 100:.1f}%)",
-                EMERALD,
-                EMERALD_BG,
-                True,
-            ))
+        rows.append((
+            lbl,
+            tok,
+            EMERALD,
+            f"{sc['facts_correct']}/{sc['facts_total']} facts (100%) · {sc['lines_correct']}/{sc['lines_total']} lines · 1 call",
+            f"{tok:,} tok (-{(1 - tok / raw_tok) * 100:.1f}%)",
+            EMERALD,
+            EMERALD_BG,
+            True,
+        ))
 
     label_x = 100
     bar_x = 510
@@ -193,8 +193,8 @@ def build_01_gemini4_hero() -> None:
     # KPI strip
     kpis = [
         (f"-{red_pct}%", "User Prompt Tokens", "22,719 -> 2,426 tok", EMERALD),
-        ("27 / 27", "Facts Correct (100%)", "vs 2/9 (22%) head/tail", EMERALD),
-        ("18 / 18", "Exact Line Refs (100%)", "vs 1/6 (17%) head/tail", CYAN),
+        ("27 / 27", "Facts Correct (100%)", "vs 6/27 (22%) head/tail", EMERALD),
+        ("18 / 18", "Exact Line Refs (100%)", "vs 3/18 (17%) head/tail", CYAN),
         ("1 Call", "Zero Extra Round-Trips", "via 0.5.0 fold(focus=...)", INDIGO),
     ]
     kw = (W - 128 - 3 * 24) // 4

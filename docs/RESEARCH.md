@@ -235,7 +235,9 @@ Per-payload token sizes (`tiktoken:o200k_base`):
 - Full batched prompt (including instructions & 9 questions): **22,719** raw → 2,278 `trunc30` → **2,426** `fold+focus` (**−89.3%**).
 
 Live results (`benchmarks/results/live_antigravity_gemini4.json`):
-- `gemini-4-hydrogen-low` (`trunc30`): 2/9 facts, 1/6 lines, 12.53s (server usage: 29,909 input incl. fixed ~27k `agy` system envelope, 520 thinking, 648 output).
+- `gemini-4-hydrogen-low` (`trunc30`): 2/9 facts, 1/6 lines, 12.53s (29,909 input incl. fixed ~27k host CLI system envelope, 520 thinking, 648 output).
 - `gemini-4-hydrogen-low` (`unbloat_focus`): **9/9 facts, 6/6 lines**, 12.72s (30,030 input, 270 thinking, 426 output).
+- `gemini-4-neon-low` (`trunc30`): 2/9 facts, 1/6 lines, 19.44s (29,193 input, 928 thinking, 1,014 output).
 - `gemini-4-neon-low` (`unbloat_focus`): **9/9 facts, 6/6 lines**, 15.49s (29,313 input, 748 thinking, 904 output).
+- `gemini-4-carbon-low` (`trunc30`): 2/9 facts, 1/6 lines, 11.51s (29,207 input, 0 thinking, 125 output).
 - `gemini-4-carbon-low` (`unbloat_focus`): **9/9 facts, 6/6 lines**, 12.04s (29,325 input, 0 thinking, 156 output).
