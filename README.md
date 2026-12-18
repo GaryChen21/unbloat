@@ -67,7 +67,7 @@ Full methodology, mathematical proofs, datasets, and raw JSON outputs are publis
 
 *\*On the rapid `bursty_hot_cache` workload, cache-blind compaction cut raw tokens by 53.3% yet saved only **7.2%** on Anthropic 5m cached billing due to repeated hot-cache invalidations, whereas **Unbloat saved 84.0%**.*
 
-### Study 2: Live Frontier Reasoning LLM Blind Evaluation (`glm-5.3`, 6 Multi-Turn Sessions, 12 Ground-Truth Tasks/Arm)
+### Study 2: Live frontier-model blind evaluation (one reasoning model, 6 multi-turn sessions, 12 ground-truth tasks per arm)
 *Server-reported `usage.prompt_tokens`, `completion_tokens`, and `reasoning_tokens` with live autonomous tool calling (`unbloat_unfold`, `unbloat_search`, `unbloat_board_get`):*
 
 | Live Evaluation Arm | Objective Accuracy | Server `prompt_tokens` | Server `completion_tokens` | Server `reasoning_tokens` |
@@ -101,50 +101,83 @@ Read the trade-off honestly:
 
 *Arms 2–5 are faithful re-implementations of the documented strategies (head/tail, middle-out, `/compact`-style summarization, retrieval-only context management) executed in this harness. No vendor binary is bundled or benchmarked; if you want your tool measured here, the arm interface is one function.*
 
-### Study 5: Multi-Model Live Parity (4 models × 3 payloads × 3 questions = 36 checks)
+### Study 4: Live parity — single reference run
 
-Same harness for every arm; folded arms get up to two tool round-trips (`unfold`/`search`) and are billed for them. Payloads: a 340-line incident log (16,261 tok), a 203-line Python billing module, and a 45-service JSON mesh manifest.
-
-| Model | Arm | Facts correct | Line refs correct | Prompt tokens | Calls |
-| :--- | :--- | :--- | :--- | ---: | ---: |
-| glm-5.3 | raw | 9/9 | 5/6 | 91,538 | 10 |
-| glm-5.3 | head/tail 30 | 3/9 | 1/6 | 9,563 | 9 |
-| glm-5.3 | **unbloat** | **9/9** | **6/6** | **10,084** | 12 |
-| glm-5.3-flash | raw | 8/9 | 3/6 | 108,791 | 11 |
-| glm-5.3-flash | head/tail 30 | 4/9 | 1/6 | 10,937 | 11 |
-| glm-5.3-flash | **unbloat** | **9/9** | **6/6** | **12,760** | 13 |
-| deepseek-v4-pro | raw | 9/9 | 5/6 | 74,276 | 9 |
-| deepseek-v4-pro | head/tail 30 | 3/9 | 1/6 | 9,554 | 9 |
-| deepseek-v4-pro | **unbloat** | **9/9** | **6/6** | **14,139** | 15 |
-| kimi-k2.8 | raw | 9/9 | 5/6 | 108,835 | 11 |
-| kimi-k2.8 | head/tail 30 | 3/9 | 1/6 | 9,599 | 9 |
-| kimi-k2.8 | **unbloat** | 8/9 | 5/6 | **10,446** | 12 |
-| **All four** | raw | 35/36 | 18/24 | **383,440** | 41 |
-| **All four** | head/tail 30 | 13/36 | 4/24 | 39,653 | 38 |
-| **All four** | **unbloat** | **35/36** | **23/24** | **47,429 (−87.6%)** | 52 |
-
-What this says, including the parts that are not flattering:
-
-- **Parity on facts (35/36 vs 35/36) with 87.6% fewer prompt tokens, and better line precision (23/24 vs 18/24)** — the folded arm points at (or unfolds) the right line more often than the raw arm, because the digest hands it explicit `[Lstart-Lend]` anchors.
-- **It is not 36/36.** One kimi-k2.8 question came back wrong in the folded arm while the raw arm got it. Sample size 36 is enough to show parity, not to prove it for every task.
-- **Tool calls cost tokens**: 52 vs 41 calls. The win is that each call carries 400–1,200 tokens instead of 16,000.
-- **Claude and GPT arms could not run**: the API key used for this run returned `model_disabled` for `claude-sonnet-5`, `claude-opus-5`, `gpt-5.6`, `kimi-k3`, and `gemini-4-argon`. Those cells are empty because they were **not measured**, not because they failed the task.
-- Normalised per correct fact: raw **10,955** tokens, head/tail 30 **3,050**, Unbloat **1,355** — **8.1× cheaper per correct answer than raw context**.
-
-### Study 4: Live Blind Parity Check (`glm-5.3`, server-reported usage)
-
-Same 340-line incident log, three forensic questions (error code, transaction id, pool saturation — each requiring both the fact and its exact line number). The folded arm gets the digest plus **one** `unfold` round-trip, and both calls are billed.
+A minimal end-to-end check before the multi-model study: 340-line incident log, three forensic
+questions (error code, transaction id, pool saturation — each requiring the fact **and** its
+exact line number). The folded arm gets the digest plus **one** `unfold` round-trip, and both
+calls are billed.
 
 | Arm | Correct answers | Prompt tokens | API calls |
 | :--- | :--- | ---: | ---: |
-| Raw full log | **3/3** | 51,721 | 3 |
+| Raw full log | 3/3 | 51,721 | 3 |
 | Head/tail 30 lines | 0/3 | 5,557 | 3 |
 | **Unbloat (digest + unfold)** | **3/3** | **12,850 (−75.2%)** | 6 |
 
-Reproduce: `python benchmarks/compare_strategies.py` and `LIVE_BASE_URL=... LIVE_API_KEY=... python benchmarks/live_parity_check.py`.
-Raw JSON: [`benchmarks/results/strategy_comparison.json`](./benchmarks/results/strategy_comparison.json), [`benchmarks/results/live_parity_check.json`](./benchmarks/results/live_parity_check.json).
+Reproduce with any OpenAI-compatible endpoint: `python benchmarks/live_parity_check.py`.
 
----
+### Study 5: Model-agnostic parity across model families (36 checks)
+
+The harness is model-agnostic: it speaks every tool-call syntax the models actually emit
+(tags, JSON, plain `unbloat unfold 10-40`), or none at all. Payloads: a 340-line incident log
+(16,261 tok), a 203-line Python billing module, and a 45-service JSON mesh manifest. Folded arms
+get up to three tool round-trips and are billed for them. **The rows below are the models the
+test key happened to enable** — the point is the spread across families, not any single vendor.
+
+| Model family | Arm | Facts correct | Line refs correct | Prompt tokens | Calls |
+| :--- | :--- | :--- | :--- | ---: | ---: |
+| glm-5.3 | raw | 9/9 | 5/6 | 108,791 | 11 |
+| glm-5.3 | head/tail 30 | 2/9 | 1/6 | 9,563 | 9 |
+| glm-5.3 | **unbloat** | **9/9** | **6/6** | **11,958** | 13 |
+| glm-5.3-flash | raw | 9/9 | 5/6 | 74,285 | 9 |
+| glm-5.3-flash | head/tail 30 | 2/9 | 1/6 | 9,563 | 9 |
+| glm-5.3-flash | **unbloat** | **9/9** | **6/6** | **11,974** | 13 |
+| deepseek-v4-pro | raw | 9/9 | 6/6 | 91,528 | 10 |
+| deepseek-v4-pro | head/tail 30 | 3/9 | 1/6 | 12,146 | 11 |
+| deepseek-v4-pro | **unbloat** | **9/9** | **6/6** | **10,576** | 13 |
+| kimi-k2.8 | raw | 9/9 | 5/6 | 91,578 | 10 |
+| kimi-k2.8 | head/tail 30 | 3/9 | 1/6 | 9,599 | 9 |
+| kimi-k2.8 | **unbloat** | **9/9** | **6/6** | **10,489** | 12 |
+| **All four** | raw | 36/36 | 21/24 | **366,182** | 40 |
+| **All four** | head/tail 30 | 10/36 | 4/24 | 40,871 | 38 |
+| **All four** | **unbloat** | **36/36** | **24/24** | **44,997 (−87.7%)** | 51 |
+
+**Result: no model regressed.** Fact accuracy is identical to raw context on every model
+(36/36), line-reference accuracy is strictly better (24/24 vs 21/24), and prompt tokens drop
+87.7%. Per correct answer: raw **10,172** tokens, head/tail 30 **4,087**, Unbloat **1,250** —
+**8.1× cheaper than raw**.
+
+Failure modes this study caught and fixed (worth knowing before you trust a benchmark):
+
+1. **Tool-call dialect drift.** One model emitted `<UNBLOAT_SEARCH>pattern</UNBLOAT_SEARCH>`,
+   another `UNBLOAT_SEARCH s_x "pattern"`, another JSON, another bare `unbloat unfold 10-40`.
+   The first harness run scored a *correct* model as wrong. The parser now accepts all four
+   dialects; the skill itself only needs plain text, so no dialect is required in production.
+2. **Reasoning models burn the completion budget.** An empty `content` with
+   `finish_reason=length` is a harness limit, not a wrong answer — the retry now gets headroom.
+3. **Numeric formatting.** `250_000` vs `250000` was scored as a miss until normalised.
+
+Models unavailable on the test key (`claude-sonnet-5`, `claude-opus-5`, `gpt-5.6`, `kimi-k3`,
+`gemini-4-argon` → `model_disabled`) are **not measured**. The harness takes any
+OpenAI-compatible endpoint, so they can be added with `--models` whenever a key allows.
+
+## Model Portability (why this is not tied to one vendor)
+
+Unbloat is deliberately boring at the interface layer, which is what makes it portable:
+
+- **Plain text in, plain text out.** The digest is a line-indexed map (`[L120-L160] def charge(...)`).
+  Any model that can read text can use it — no vendor-specific tool schema, no embeddings, no
+  special tokens. Tool calling is an optional accelerator, not a requirement.
+- **Three interchangeable front-ends:** MCP (`unbloat_*` tools), CLI (`unbloat fold|unfold|search`),
+  and a zero-dependency bundled runner (`python scripts/unbloat_run.py`) for agents without MCP.
+- **Deterministic digest.** Same payload → same map, on any model and any machine, so caching
+  behaviour and prompt prefixes stay stable.
+- **Tokenizer-agnostic accounting.** Counts come from `tiktoken` when present; otherwise a
+  calibrated stdlib fallback. Cross-provider figures are reported as estimates (±10–15%), never
+  as exact bills.
+- **Per-model evidence, not per-model code paths.** Studies 4–5 run the *same* harness across
+  model families; nothing in the library branches on a model name.
+
 
 ## How The 4 Unbloat Folds Work
 

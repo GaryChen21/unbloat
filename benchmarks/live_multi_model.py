@@ -112,6 +112,73 @@ def build_payload(kind: str) -> tuple[str, str, list[Task]]:
     return "json", payload, tasks
 
 
+TOOL_TAG_RE = re.compile(r"<\s*(?:unbloat[_: ]?)?(search|unfold)\s*>?(.*?)(?:</\s*(?:unbloat[_: ]?)?\1\s*>|$)", re.IGNORECASE | re.DOTALL)
+TOOL_JSON_RE = re.compile(r'"name"\s*:\s*"?(?:unbloat_)?(search|unfold)"?\s*,?\s*"arguments"?\s*:\s*\{(.*?)\}', re.IGNORECASE | re.DOTALL)
+TOOL_VERB_RE = re.compile(r"(?:UNBLOAT_)?(SEARCH|UNFOLD)\b(.*)", re.IGNORECASE | re.DOTALL)
+
+
+def _parse_tool_request(reply: str, slot_id: str) -> tuple[str, Any] | None:
+    """Extract a tool intent from any of the syntaxes real models actually emit.
+
+    Models do not agree on tool-call grammar: some use tags, some JSON, some plain
+    `unbloat unfold 10-40`, some quoted searches that include the slot id. The harness
+    must speak all of them or it silently scores a correct model as wrong.
+    """
+    if not reply:
+        return None
+
+    for match in TOOL_TAG_RE.finditer(reply):
+        verb, body = match.group(1).lower(), match.group(2)
+        parsed = _parse_tool_args(verb, body)
+        if parsed:
+            return parsed
+
+    jm = TOOL_JSON_RE.search(reply)
+    if jm:
+        parsed = _parse_tool_args(jm.group(1).lower(), jm.group(2))
+        if parsed:
+            return parsed
+
+    vm = TOOL_VERB_RE.search(reply)
+    if vm:
+        parsed = _parse_tool_args(vm.group(1).lower(), vm.group(2))
+        if parsed:
+            return parsed
+    return None
+
+
+def _parse_tool_args(verb: str, body: str) -> tuple[str, Any] | None:
+    body = body.replace("\\", " ")
+    quoted = re.search(r"[`'\"]([^`'\"]{2,160})[`'\"]", body)
+    pattern_field = re.search(r'"(?:pattern|query)"\s*:\s*"([^"]{2,160})"', body)
+    if verb == "search":
+        if pattern_field:
+            return ("search", pattern_field.group(1))
+        if quoted:
+            return ("search", quoted.group(1))
+        words = [w for w in re.findall(r"[A-Za-z_][A-Za-z0-9_|.\-]{1,60}", body) if not w.startswith("s_")]
+        if words:
+            return ("search", words[0])
+        return None
+    rng = re.search(r"(\d{1,5})\s*[-–:]\s*(\d{1,5})", body)
+    if rng:
+        return ("unfold", (int(rng.group(1)), int(rng.group(2))))
+    single = re.search(r"\bL?(\d{1,5})\b", body)
+    if single:
+        start = int(single.group(1))
+        return ("unfold", (start, start + 80))
+    return None
+
+
+def _strip_tool_syntax(text: str) -> str:
+    """Remove leaked tool-call markup so the grader sees only the model's answer."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"<\s*/?\s*(?:unbloat[_: ]?)?(?:search|unfold)[^>]*>", " ", text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"</?tool_call>", " ", cleaned, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def _norm(text: str) -> str:
     """Compare answer strings ignoring formatting: spaces, thousands separators, digit underscores."""
     t = text.replace(" ", "").replace(",", "").upper()
@@ -167,40 +234,33 @@ def run_job(base: str, key: str, model: str, arm: str, payload_kind: str,
             {"role": "user", "content": f"{task.question}\n\n{fold.rendered}"},
         ]
         answer = ""
-        for _round in range(2):  # up to two tool round-trips, each billed
+        for _round in range(3):  # up to three tool round-trips, each billed
             reply = ask(convo)
             answer = reply
-            search = None
-            m_quote = re.search(r"SEARCH[^\n]*?[`'\"]([^`'\"]{2,120})[`'\"]", reply, re.IGNORECASE)
-            if m_quote:
-                search = m_quote
-            else:
-                m_bare = re.search(r"SEARCH\s+(?:s_[0-9a-f]+\s+)?([^\s`'\"]{2,120})", reply, re.IGNORECASE)
-                if m_bare and not m_bare.group(1).startswith("s_"):
-                    search = m_bare
-            unfold = re.search(r"(\d{1,5})\s*[-–:]\s*(\d{1,5})", reply)
-            if search:
-                tool_out = vault.search(fold.slot_id, query=search.group(1), context_lines=3)
-            elif unfold:
-                start, end = int(unfold.group(1)), int(unfold.group(2))
-                end = min(max(end, start), start + 200)
-                tool_out = vault.unfold(fold.slot_id, start_line=max(1, start), end_line=end)
-            elif re.search(r"\bL(\d{1,5})\b", reply) and len(reply) > 40:
-                start = int(re.search(r"\bL(\d{1,5})\b", reply).group(1))
-                tool_out = vault.unfold(fold.slot_id, start_line=start, end_line=start + 120)
-            else:
+            tool = _parse_tool_request(reply, fold.slot_id)
+            if tool is None:
                 break  # the model answered without asking for lines
+            kind, arg = tool
+            if kind == "search":
+                tool_out = vault.search(fold.slot_id, query=arg, context_lines=3)
+            else:
+                start_l, end_l = arg  # type: ignore[misc]
+                end_l = min(max(end_l, start_l), start_l + 200)
+                tool_out = vault.unfold(fold.slot_id, start_line=max(1, start_l), end_line=end_l)
             convo = convo + [
                 {"role": "assistant", "content": reply},
                 {"role": "user", "content": f"Tool result:\n{tool_out[:6000]}\n\nNow answer: {task.question}"},
             ]
         else:
-            # tool budget spent but the model is still asking for lines: force the answer
             convo = convo + [
                 {"role": "assistant", "content": answer},
-                {"role": "user", "content": "Tool budget exhausted. Answer now from what you have seen, in the required format."},
+                {"role": "user", "content": (
+                    "Tool budget exhausted. Answer now from what you have seen, in the required "
+                    "format, with no tool syntax."
+                )},
             ]
             answer = ask(convo)
+        answer = _strip_tool_syntax(answer)
 
     fact_ok, line_ok = _score(answer, task)
     return {

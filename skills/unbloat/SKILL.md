@@ -62,6 +62,13 @@ bloat and one cache rewrite.
 
 ---
 
+## Portability (works with any model)
+
+The digest is plain text: `[L120-L160] def charge(...)`. Any model that reads text can use it —
+no vendor tool schema, no embeddings, no special tokens. Tool calling is an **optional
+accelerator**: if the host exposes MCP tools use them, else use the CLI, else simply read the
+digest and answer from it. Nothing here branches on a model name.
+
 ## Tool Resolution (MCP First, CLI Fallback)
 
 Use whichever interface is available in the current host:

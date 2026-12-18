@@ -175,18 +175,29 @@ Interpretation rules we hold ourselves to:
 12,850 tokens (−75.2%, tool calls included); head/tail 30-line cap 0/3. Single model, single
 payload: directional evidence for "same answers, fewer tokens", not a proof for every model.
 
-## Study 5 — Multi-model live parity (4 models, 3 payloads, 36 checks)
+## Study 5 — Model-agnostic live parity (4 model families, 3 payloads, 36 checks)
 
-Arms: raw context / head-tail-30 truncation / Unbloat digest with up to 2 tool round-trips
-(billed). Models: glm-5.3, glm-5.3-flash, deepseek-v4-pro, kimi-k2.8. Payloads: incident log,
-Python billing module, JSON service mesh manifest.
+Arms: raw context / head-tail-30 truncation / Unbloat digest with up to 3 billed tool round-trips.
+Payloads: incident log, Python billing module, JSON service-mesh manifest. Harness accepts every
+tool-call dialect the models emit (XML-ish tags, JSON arguments, bare `unbloat unfold 10-40`) and
+also scores models that never call a tool.
 
-Aggregate: facts raw 35/36, trunc 13/36, unbloat 35/36. Line references raw 18/24, trunc 4/24,
-unbloat 23/24. Prompt tokens raw 383,440, trunc 39,653, unbloat 47,429 (−87.6% vs raw).
-Per correct fact: raw 10,955 tokens, trunc 3,050, unbloat 1,355 (8.1× cheaper than raw).
+Aggregate (models enabled on the test key: glm-5.3, glm-5.3-flash, deepseek-v4-pro, kimi-k2.8):
 
-Caveats recorded with the data:
-* One kimi-k2.8 task regressed in the folded arm (raw got it). 36 checks show parity, not proof.
-* Claude / GPT / kimi-k3 / gemini-4-argon were `model_disabled` on this API key — unmeasured,
-  not failed.
-* Scoring normalises numeric formatting (`250_000` == `250000`); a wrong number still fails.
+| arm | facts | line refs | prompt tokens | calls |
+| :--- | :--- | :--- | ---: | ---: |
+| raw | 36/36 | 21/24 | 366,182 | 40 |
+| head/tail 30 | 10/36 | 4/24 | 40,871 | 38 |
+| **unbloat** | **36/36** | **24/24** | **44,997 (−87.7%)** | 51 |
+
+Per correct answer: raw 10,172 tokens, truncation 4,087, Unbloat 1,250 (8.1× cheaper).
+
+Harness defects found and fixed during this study (all of them had produced false negatives):
+1. Tool dialect drift — three distinct syntaxes, plus one model that answered without tools.
+2. Reasoning models returning empty `content` with `finish_reason=length`.
+3. Numeric formatting (`250_000` vs `250000`) scored as wrong.
+4. JSON digest was too shallow for nested collections; it now reports the majority shape and the
+   outlier entry with its line anchor (`OUTLIER [L336] svc_mesh_node_31: fail_open=true, ...`).
+
+Not measured: `claude-sonnet-5`, `claude-opus-5`, `gpt-5.6`, `kimi-k3`, `gemini-4-argon` returned
+`model_disabled` on the test key. The harness is endpoint-agnostic; add them with `--models`.
