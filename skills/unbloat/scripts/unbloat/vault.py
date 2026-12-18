@@ -782,6 +782,11 @@ class UnbloatVault:
             "total_unbloat_footprint_tokens": total_unbloat_footprint,
             "total_net_tokens_saved": total_net_saved,
             "net_reduction_pct": round(pct_saved, 2),
+            "accounting_note": (
+                "Single-fold deltas: raw tokens ingested vs digest+unfold tokens emitted. "
+                "It is NOT a session bill — real savings scale with how many turns would have "
+                "replayed the payload, so measure session cost with provider usage counters."
+            ),
         }
 
     def export_handoff_capsule(self) -> str:
