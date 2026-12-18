@@ -1,0 +1,442 @@
+"""Cache-TTL-aware HTTP/API reverse proxy (`unbloat api-proxy`).
+
+Sits between any LLM client/agent and an upstream OpenAI-compatible or Anthropic
+Messages API endpoint (e.g. `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` or
+`OPENAI_BASE_URL=http://127.0.0.1:8787/v1`). Unlike MCP/CLI hooks, this layer can
+physically rewrite historical `messages[]` payloads before they reach the provider.
+
+Modes:
+  - `cache-safe` (default): While the provider's prompt cache is HOT
+    (`elapsed < ttl_seconds`), only folds brand-new bulky tool results *after* the
+    last assistant message so the cached prefix is never invalidated. Once the cache
+    cools (`elapsed >= ttl_seconds`) or on the first request, folds all eligible
+    bulky tool results across the conversation.
+  - `aggressive`: Folds all bulky tool results on every request (best for uncached
+    endpoints or when approaching the context window ceiling).
+  - `observe`: Never mutates requests; records and returns what would be folded.
+
+Security & streaming:
+  - Binds to `127.0.0.1` by default (loopback only).
+  - Never logs or persists request headers (`Authorization`, `x-api-key`, etc.).
+  - Streams response bytes (including SSE `text/event-stream`) directly without buffering.
+  - Zero external dependencies (Python stdlib only).
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from . import __version__
+from .tokenizer import count_tokens
+from .vault import UnbloatVault
+
+DEFAULT_API_PROXY_HOST = "127.0.0.1"
+DEFAULT_API_PROXY_PORT = 8787
+DEFAULT_API_PROXY_THRESHOLD = 400
+DEFAULT_API_PROXY_TTL = 300
+
+_HOP_BY_HOP = frozenset({
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
+    "host",
+    "content-length",
+})
+
+
+def _extract_tool_names(messages: list[dict[str, Any]]) -> dict[str, str]:
+    """Map tool_use_id / tool_call_id -> tool name for clean slot labels."""
+    mapping: dict[str, str] = {}
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        # Anthropic tool_use blocks
+        content = msg.get("content")
+        if isinstance(content, list):
+            for blk in content:
+                if isinstance(blk, dict) and blk.get("type") == "tool_use":
+                    tid = str(blk.get("id") or "")
+                    name = str(blk.get("name") or "")
+                    if tid and name:
+                        mapping[tid] = name
+        # OpenAI tool_calls array
+        tcalls = msg.get("tool_calls")
+        if isinstance(tcalls, list):
+            for tc in tcalls:
+                if isinstance(tc, dict):
+                    tid = str(tc.get("id") or "")
+                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                    name = str(fn.get("name") or "")
+                    if tid and name:
+                        mapping[tid] = name
+    return mapping
+
+
+def _last_assistant_index(messages: list[dict[str, Any]]) -> int:
+    for i in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[i], dict) and messages[i].get("role") == "assistant":
+            return i
+    return -1
+
+
+def rewrite_request_payload(
+    payload: dict[str, Any],
+    vault: UnbloatVault,
+    threshold_tokens: int = DEFAULT_API_PROXY_THRESHOLD,
+    mode: str = "cache-safe",
+    cache_is_hot: bool = False,
+) -> tuple[dict[str, Any], int, int]:
+    """Rewrite eligible bulky tool results in an OpenAI or Anthropic request payload.
+
+    Returns `(updated_payload, folded_count, saved_tokens)`.
+    """
+    messages = payload.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return payload, 0, 0
+    if mode not in ("cache-safe", "aggressive", "observe"):
+        raise ValueError(f"Unsupported mode '{mode}'. Choose cache-safe, aggressive, or observe.")
+
+    threshold = max(60, int(threshold_tokens))
+    last_asst = _last_assistant_index(messages)
+    start_idx = (last_asst + 1) if (mode == "cache-safe" and cache_is_hot) else 0
+    if start_idx >= len(messages):
+        return payload, 0, 0
+
+    tool_names = _extract_tool_names(messages)
+    updated: dict[str, Any] | None = None
+    folded_count = 0
+    saved_tokens = 0
+
+    def ensure_copy() -> list[dict[str, Any]]:
+        nonlocal updated
+        if updated is None:
+            updated = copy.deepcopy(payload)
+        return updated["messages"]
+
+    for idx in range(start_idx, len(messages)):
+        msg = messages[idx]
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role", ""))
+
+        # OpenAI format: {"role": "tool", "tool_call_id": "...", "content": "..."}
+        if role == "tool" and isinstance(msg.get("content"), str):
+            text = msg["content"]
+            if text.lstrip().startswith("[UNBLOAT:"):
+                continue
+            raw_tok = count_tokens(text)
+            if raw_tok < threshold:
+                continue
+            tid = str(msg.get("tool_call_id") or "")
+            label = f"api:{tool_names.get(tid) or msg.get('name') or 'tool'}"
+            if mode == "observe":
+                folded_count += 1
+                saved_tokens += max(0, int(raw_tok * 0.80))
+                continue
+            try:
+                res = vault.fold(content=text, label=label)
+            except Exception:
+                continue
+            if res.folded:
+                ensure_copy()[idx]["content"] = res.rendered
+                folded_count += 1
+                saved_tokens += res.saved_tokens
+            continue
+
+        # Anthropic format: {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "...", "content": ...}]}
+        content = msg.get("content")
+        if role == "user" and isinstance(content, list):
+            for b_idx, blk in enumerate(content):
+                if not isinstance(blk, dict) or blk.get("type") != "tool_result":
+                    continue
+                inner = blk.get("content")
+                if isinstance(inner, str):
+                    text = inner
+                    is_list = False
+                elif isinstance(inner, list):
+                    text_parts = [
+                        c.get("text", "")
+                        for c in inner
+                        if isinstance(c, dict) and c.get("type") == "text" and isinstance(c.get("text"), str)
+                    ]
+                    if not text_parts or len(text_parts) != len(inner):
+                        continue  # preserve mixed image/document tool_result blocks untouched
+                    text = "\n".join(text_parts)
+                    is_list = True
+                else:
+                    continue
+
+                if text.lstrip().startswith("[UNBLOAT:"):
+                    continue
+                raw_tok = count_tokens(text)
+                if raw_tok < threshold:
+                    continue
+                tid = str(blk.get("tool_use_id") or "")
+                label = f"api:{tool_names.get(tid) or 'tool_result'}"
+                if mode == "observe":
+                    folded_count += 1
+                    saved_tokens += max(0, int(raw_tok * 0.80))
+                    continue
+                try:
+                    res = vault.fold(content=text, label=label)
+                except Exception:
+                    continue
+                if res.folded:
+                    target_blk = ensure_copy()[idx]["content"][b_idx]
+                    target_blk["content"] = [{"type": "text", "text": res.rendered}] if is_list else res.rendered
+                    folded_count += 1
+                    saved_tokens += res.saved_tokens
+
+    return (updated if updated is not None else payload), folded_count, saved_tokens
+
+
+class APIProxyState:
+    """Thread-safe shared state for the HTTP reverse proxy."""
+
+    def __init__(
+        self,
+        upstream: str,
+        vault: UnbloatVault,
+        threshold_tokens: int = DEFAULT_API_PROXY_THRESHOLD,
+        mode: str = "cache-safe",
+        ttl_seconds: int = DEFAULT_API_PROXY_TTL,
+    ) -> None:
+        if not upstream.startswith(("http://", "https://")):
+            raise ValueError(f"Upstream URL must start with http:// or https://, got: {upstream}")
+        if mode not in ("cache-safe", "aggressive", "observe"):
+            raise ValueError(f"Unsupported mode '{mode}'. Choose cache-safe, aggressive, or observe.")
+        self.upstream = upstream.rstrip("/")
+        self.vault = vault
+        self.threshold_tokens = max(60, int(threshold_tokens))
+        self.mode = mode
+        self.ttl_seconds = max(0, int(ttl_seconds))
+        self._lock = threading.Lock()
+        self._last_seen: dict[str, float] = {}
+        self.requests_proxied = 0
+        self.messages_folded = 0
+        self.tokens_saved = 0
+
+    def is_cache_hot_and_touch(self, session_key: str, now: float | None = None) -> bool:
+        ts = now if now is not None else time.time()
+        with self._lock:
+            prev = self._last_seen.get(session_key)
+            self._last_seen[session_key] = ts
+            if prev is None or self.ttl_seconds <= 0:
+                return False
+            return (ts - prev) < self.ttl_seconds
+
+    def record(self, folded: int, saved: int) -> None:
+        with self._lock:
+            self.requests_proxied += 1
+            self.messages_folded += folded
+            self.tokens_saved += saved
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            proxy_info = {
+                "upstream": self.upstream,
+                "mode": self.mode,
+                "threshold_tokens": self.threshold_tokens,
+                "cache_ttl_seconds": self.ttl_seconds,
+                "requests_proxied": self.requests_proxied,
+                "messages_folded": self.messages_folded,
+                "tokens_saved_by_proxy": self.tokens_saved,
+                "active_sessions": len(self._last_seen),
+            }
+        return {"proxy": proxy_info, "vault": self.vault.stats()}
+
+
+def create_api_proxy_server(
+    host: str = DEFAULT_API_PROXY_HOST,
+    port: int = DEFAULT_API_PROXY_PORT,
+    upstream: str = "https://api.anthropic.com",
+    root_dir: str | None = None,
+    threshold_tokens: int = DEFAULT_API_PROXY_THRESHOLD,
+    mode: str = "cache-safe",
+    ttl_seconds: int = DEFAULT_API_PROXY_TTL,
+    vault: UnbloatVault | None = None,
+) -> ThreadingHTTPServer:
+    """Create (without starting) a `ThreadingHTTPServer` for `unbloat api-proxy`."""
+    state = APIProxyState(
+        upstream=upstream,
+        vault=vault or UnbloatVault(root_dir=root_dir),
+        threshold_tokens=threshold_tokens,
+        mode=mode,
+        ttl_seconds=ttl_seconds,
+    )
+
+    class ProxyHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            # Stay quiet and never risk logging sensitive headers or paths.
+            return
+
+        def _send_json(self, code: int, obj: dict[str, Any]) -> None:
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _proxy(self, method: str) -> None:
+            if method == "GET" and self.path == "/health":
+                self._send_json(200, {
+                    "status": "ok",
+                    "version": __version__,
+                    "upstream": state.upstream,
+                    "mode": state.mode,
+                })
+                return
+            if method == "GET" and self.path == "/_unbloat/stats":
+                self._send_json(200, state.stats())
+                return
+
+            content_len = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(content_len) if content_len > 0 else b""
+            folded_count = 0
+            saved_tokens = 0
+
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            is_chat_post = method == "POST" and "application/json" in ctype and (
+                self.path.rstrip("/").endswith("/messages")
+                or self.path.rstrip("/").endswith("/chat/completions")
+            )
+            if is_chat_post and body:
+                try:
+                    parsed = json.loads(body.decode("utf-8"))
+                    if isinstance(parsed, dict):
+                        sess = self.headers.get("X-Unbloat-Session") or "default"
+                        hot = state.is_cache_hot_and_touch(sess)
+                        rewritten, folded_count, saved_tokens = rewrite_request_payload(
+                            parsed,
+                            vault=state.vault,
+                            threshold_tokens=state.threshold_tokens,
+                            mode=state.mode,
+                            cache_is_hot=hot,
+                        )
+                        if rewritten is not parsed:
+                            body = json.dumps(rewritten, ensure_ascii=False).encode("utf-8")
+                except Exception:
+                    pass
+
+            fwd_headers: dict[str, str] = {}
+            for k, v in self.headers.items():
+                if k.lower() in _HOP_BY_HOP or k.lower() == "x-unbloat-session":
+                    continue
+                fwd_headers[k] = v
+            if body:
+                fwd_headers["Content-Length"] = str(len(body))
+
+            target_url = state.upstream + self.path
+            req = urllib.request.Request(
+                target_url,
+                data=body if method in ("POST", "PUT", "PATCH") else None,
+                headers=fwd_headers,
+                method=method,
+            )
+
+            try:
+                with urllib.request.urlopen(req, timeout=300) as upstream_resp:
+                    state.record(folded_count, saved_tokens)
+                    self._relay_response(upstream_resp, upstream_resp.status, folded_count, saved_tokens)
+            except urllib.error.HTTPError as err:
+                state.record(folded_count, saved_tokens)
+                self._relay_response(err, err.code, folded_count, saved_tokens)
+            except Exception as exc:
+                self._send_json(502, {"error": f"Unbloat upstream proxy error: {exc}"})
+
+        def _relay_response(self, resp: Any, status: int, folded: int, saved: int) -> None:
+            self.send_response(status)
+            resp_headers = resp.headers
+            is_sse = "text/event-stream" in (resp_headers.get("Content-Type") or "").lower()
+            for k, v in resp_headers.items():
+                if k.lower() in _HOP_BY_HOP:
+                    continue
+                self.send_header(k, v)
+            self.send_header("X-Unbloat-Mode", state.mode)
+            self.send_header("X-Unbloat-Folded", str(folded))
+            self.send_header("X-Unbloat-Saved-Tokens", str(saved))
+            if is_sse:
+                self.send_header("Connection", "close")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                while True:
+                    chunk = resp.read(4096)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                self.close_connection = True
+            else:
+                data = resp.read()
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                if data:
+                    self.wfile.write(data)
+
+        def do_GET(self) -> None:  # noqa: N802
+            self._proxy("GET")
+
+        def do_POST(self) -> None:  # noqa: N802
+            self._proxy("POST")
+
+        def do_PUT(self) -> None:  # noqa: N802
+            self._proxy("PUT")
+
+        def do_PATCH(self) -> None:  # noqa: N802
+            self._proxy("PATCH")
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            self._proxy("DELETE")
+
+    ThreadingHTTPServer.allow_reuse_address = True
+    return ThreadingHTTPServer((host, port), ProxyHandler)
+
+
+def run_api_proxy(
+    host: str = DEFAULT_API_PROXY_HOST,
+    port: int = DEFAULT_API_PROXY_PORT,
+    upstream: str = "https://api.anthropic.com",
+    root_dir: str | None = None,
+    threshold_tokens: int = DEFAULT_API_PROXY_THRESHOLD,
+    mode: str = "cache-safe",
+    ttl_seconds: int = DEFAULT_API_PROXY_TTL,
+) -> int:
+    server = create_api_proxy_server(
+        host=host,
+        port=port,
+        upstream=upstream,
+        root_dir=root_dir,
+        threshold_tokens=threshold_tokens,
+        mode=mode,
+        ttl_seconds=ttl_seconds,
+    )
+    print(
+        f"Unbloat API proxy v{__version__} listening on http://{host}:{port}\n"
+        f"  Upstream  : {upstream}\n"
+        f"  Mode      : {mode} (threshold={threshold_tokens} tok, cache_ttl={ttl_seconds}s)\n"
+        f"  Health    : http://{host}:{port}/health\n"
+        f"  Stats     : http://{host}:{port}/_unbloat/stats",
+        flush=True,
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0

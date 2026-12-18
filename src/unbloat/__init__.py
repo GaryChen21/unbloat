@@ -1,6 +1,6 @@
 """Unbloat: Lossless context-window folding and cache-aware optimization for AI agents."""
 
-__version__ = "0.5.1"
+__version__ = "0.6.0"
 
 from .tokenizer import count_tokens, tokenizer_backend
 from .vault import UnbloatVault

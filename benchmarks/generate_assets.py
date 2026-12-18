@@ -219,6 +219,7 @@ def build_02_strategy_cost() -> None:
     order = [
         ("raw_full_context", "Raw Full Context", SLATE_BAR, False),
         ("middle_out_50", "Middle-Out 50%", SLATE_BAR, False),
+        ("native_auto_truncate", "Native Agent Auto-Truncate", CYAN, False),
         ("rag_retrieval", "RAG Retrieval-Only", AMBER, False),
         ("hard_truncation_30", "Head/Tail 30 Truncation", RED, False),
         ("llm_summarization", "Periodic /compact (LLM)", INDIGO, False),
@@ -243,7 +244,7 @@ def build_02_strategy_cost() -> None:
     draw.line([(84, 260), (W - 84, 260)], fill=BORDER, width=1)
 
     max_cost = arms["raw_full_context"]["costs"]["anthropic-sonnet"]
-    y = 282
+    y = 274
     for key, label, col, hi in order:
         a = arms[key]
         cost = a["costs"]["anthropic-sonnet"]
@@ -261,7 +262,7 @@ def build_02_strategy_cost() -> None:
         if hi:
             ctxt += f" (-{(1 - cost / max_cost) * 100:.1f}%)"
         if bw > 140 and not hi:
-            draw.text((480 + 14, y + 10), ctxt, font=_font(18, bold=True, mono=True), fill=(10, 15, 25) if col == AMBER else TEXT)
+            draw.text((480 + 14, y + 10), ctxt, font=_font(18, bold=True, mono=True), fill=(10, 15, 25) if col in (AMBER, CYAN) else TEXT)
         else:
             draw.text((480 + bw + 12, y + 10), ctxt, font=_font(18, bold=True, mono=True), fill=EMERALD if hi else TEXT)
 
@@ -270,7 +271,7 @@ def build_02_strategy_cost() -> None:
 
         t_col, t_bg = (RED, RED_BG) if thrash >= 50 else ((AMBER, AMBER_BG) if thrash >= 15 else (CYAN, CYAN_BG))
         _pill(draw, 1310, y + 2, f"{thrash} invalidations", t_col, t_bg, _font(18, bold=True), pad_x=14, pad_y=6)
-        y += 66
+        y += 58
 
     # Insight callout banner
     draw.rounded_rectangle([64, 706, W - 64, 822], radius=14, fill=(22, 30, 50), outline=AMBER, width=1)

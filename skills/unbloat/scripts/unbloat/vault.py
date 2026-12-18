@@ -240,6 +240,21 @@ class UnbloatVault:
         return "\n".join([head, *spans]), changed, unchanged
 
     @staticmethod
+    def _split_lines_exact(content: str) -> tuple[list[str], bool]:
+        """Split `content` strictly on '\\n' so Unicode separators (U+2028/U+0085),
+        CRLF ('\\r\\n'), and trailing newlines survive byte-for-byte on `restore()`."""
+        has_trailing_newline = content.endswith("\n")
+        core = content[:-1] if has_trailing_newline else content
+        if core == "" and not has_trailing_newline:
+            return [], False
+        return core.split("\n"), has_trailing_newline
+
+    @staticmethod
+    def _display_line(line: str) -> str:
+        """Strip a single trailing '\\r' when displaying CRLF lines in unfold/search."""
+        return line[:-1] if line.endswith("\r") else line
+
+    @staticmethod
     def _read_bounded_file(file_path: str | Path, max_bytes: int = MAX_FOLD_BYTES) -> tuple[str, Path]:
         """Read a UTF-8 text file after checking existence and byte ceiling on disk."""
         fp = Path(file_path).expanduser()
@@ -360,7 +375,7 @@ class UnbloatVault:
                 "ceiling. Split it (e.g. `unbloat run -- head -n 50000 file.log`) or raise MAX_FOLD_BYTES."
             )
         raw_tokens = count_tokens(content)
-        lines = content.splitlines()
+        lines, has_trailing_newline = self._split_lines_exact(content)
         n_lines = len(lines)
 
         # Small payloads pass through untouched so we never add overhead where none is needed.
@@ -511,6 +526,7 @@ class UnbloatVault:
                 "created_at": now,
                 "line_count": n_lines,
                 "raw_tokens": raw_tokens,
+                "has_trailing_newline": has_trailing_newline,
                 "lines": lines,
             }
             self._atomic_write(slot_path, json.dumps(record, ensure_ascii=False))
@@ -571,7 +587,7 @@ class UnbloatVault:
             e = s + max_lines - 1
             truncated = True
 
-        sliced = [f"L{idx}: {lines[idx - 1]}" for idx in range(s, e + 1)]
+        sliced = [f"L{idx}: {self._display_line(lines[idx - 1])}" for idx in range(s, e + 1)]
         footer = (
             f"\n[truncated at {max_lines} lines: continue with `unbloat unfold {slot_id} {e + 1}-{min(n_lines, e + max_lines)}`]"
             if truncated
@@ -636,7 +652,7 @@ class UnbloatVault:
             eff_e = min(e, s + rem - 1)
             if eff_e < e:
                 truncated = True
-            blocks.append("\n".join(f"L{idx}: {lines[idx - 1]}" for idx in range(s, eff_e + 1)))
+            blocks.append("\n".join(f"L{idx}: {self._display_line(lines[idx - 1])}" for idx in range(s, eff_e + 1)))
             shown_spans.append(f"L{s}-L{eff_e}")
             total_emitted += eff_e - s + 1
 
@@ -652,6 +668,14 @@ class UnbloatVault:
             ledger["unfolds_count"] += 1
             ledger["unfold_tokens_spent"] += spent
         return out
+
+    def restore(self, slot_id: str) -> str:
+        """Reconstruct the exact original UTF-8 text of a vaulted slot (byte-for-byte
+        preserving CRLF, trailing newline, and Unicode separators such as U+2028/U+0085)."""
+        slot = self._read_slot(slot_id)
+        lines: list[str] = slot["lines"]
+        trailing = "\n" if slot.get("has_trailing_newline", False) else ""
+        return "\n".join(lines) + trailing
 
     def search(
         self,

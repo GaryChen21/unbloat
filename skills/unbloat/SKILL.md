@@ -9,7 +9,7 @@ description: >-
 license: MIT
 metadata:
   author: GaryChen21
-  version: "0.5.1"
+  version: "0.6.0"
   tags: "Context Engineering, Token Optimization, Prompt Caching, MCP, Lossless Folding"
 ---
 
@@ -146,9 +146,11 @@ See [references/cache-math.md](./references/cache-math.md) for the closed-form b
 
 ---
 
-## Zero-Touch Mode & Auditing (0.5.0)
+## Zero-Touch Mode, API Proxy & Auditing (0.6.0)
 
 - **Wrap any noisy MCP server transparently:** `unbloat proxy -- <server-cmd>` intercepts bulky `tools/call` responses above `--threshold` (default 400 tok) before they reach context, and injects `unbloat_unfold`/`unbloat_search`/`unbloat_stats` inline.
+- **Cache-safe HTTP/API reverse proxy (rewrites past `messages[]`):** `unbloat api-proxy --upstream https://api.anthropic.com --mode cache-safe` (then point `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL` to `http://127.0.0.1:8787`). Protects hot 5-minute prompt caches by folding only trailing new tool results while hot, and rewrites older bulky tool results once cold (or immediately with `--mode aggressive`).
+- **Byte-exact restore:** `unbloat restore <slot_id> [-o file]` reconstructs the exact original UTF-8 text (preserving CRLF, trailing newline, and Unicode separators `U+2028`/`U+0085`).
 - **Claude Code hooks:** run `unbloat hook snippet --client claude-code` (or `--client mcp-proxy`) for ready-to-paste `PreToolUse` (auto-wraps bulky test/build Bash commands) and `PostToolUse` (auto-folds `mcp__*` outputs) config.
 - **Audit real past sessions offline:** `unbloat audit [path-to-jsonl]` (defaults to `~/.claude/projects`) reports cumulative `O(N²)` replay, top bloat bombs, hot-cache thrash events, and estimated dollar savings without sending data over the network.
 

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-18T09:43:04Z",
+  "generated_at": "2026-12-18T13:49:44Z",
   "baseline_arm": "raw_full_context",
   "baseline_tokens": 2882473,
   "arms": {
@@ -192,6 +192,103 @@
             "uncached-generic": 0.0241,
             "openai-frontier": 0.0125,
             "anthropic-sonnet": 0.0129
+          },
+          "cache_invalidations": 0
+        }
+      ]
+    },
+    "native_auto_truncate": {
+      "strategy": "native_auto_truncate",
+      "cumulative_input_tokens": 1431686,
+      "peak_context_tokens": 28107,
+      "evidence_total": 24,
+      "evidence_accessible": 24,
+      "tool_calls": 16,
+      "strategy_overhead_tokens": 20019,
+      "costs": {
+        "uncached-generic": 2.8634,
+        "openai-frontier": 1.2303,
+        "anthropic-sonnet": 1.0469
+      },
+      "cache_invalidations": 0,
+      "workloads": [
+        {
+          "workload": "incident_triage",
+          "strategy": "native_auto_truncate",
+          "cumulative_input_tokens": 433316,
+          "peak_context_tokens": 28107,
+          "evidence_total": 5,
+          "evidence_accessible": 5,
+          "tool_calls": 5,
+          "strategy_overhead_tokens": 8234,
+          "costs": {
+            "uncached-generic": 0.8666,
+            "openai-frontier": 0.3751,
+            "anthropic-sonnet": 0.3218
+          },
+          "cache_invalidations": 0
+        },
+        {
+          "workload": "feature_engineering",
+          "strategy": "native_auto_truncate",
+          "cumulative_input_tokens": 275258,
+          "peak_context_tokens": 18289,
+          "evidence_total": 4,
+          "evidence_accessible": 4,
+          "tool_calls": 4,
+          "strategy_overhead_tokens": 2975,
+          "costs": {
+            "uncached-generic": 0.5505,
+            "openai-frontier": 0.2458,
+            "anthropic-sonnet": 0.2184
+          },
+          "cache_invalidations": 0
+        },
+        {
+          "workload": "spec_synthesis",
+          "strategy": "native_auto_truncate",
+          "cumulative_input_tokens": 369490,
+          "peak_context_tokens": 22320,
+          "evidence_total": 4,
+          "evidence_accessible": 4,
+          "tool_calls": 4,
+          "strategy_overhead_tokens": 4600,
+          "costs": {
+            "uncached-generic": 0.739,
+            "openai-frontier": 0.318,
+            "anthropic-sonnet": 0.2711
+          },
+          "cache_invalidations": 0
+        },
+        {
+          "workload": "bursty_hot_cache",
+          "strategy": "native_auto_truncate",
+          "cumulative_input_tokens": 337233,
+          "peak_context_tokens": 19852,
+          "evidence_total": 3,
+          "evidence_accessible": 3,
+          "tool_calls": 3,
+          "strategy_overhead_tokens": 4210,
+          "costs": {
+            "uncached-generic": 0.6745,
+            "openai-frontier": 0.2743,
+            "anthropic-sonnet": 0.2181
+          },
+          "cache_invalidations": 0
+        },
+        {
+          "workload": "reread_coding_loop",
+          "strategy": "native_auto_truncate",
+          "cumulative_input_tokens": 16389,
+          "peak_context_tokens": 3648,
+          "evidence_total": 8,
+          "evidence_accessible": 8,
+          "tool_calls": 0,
+          "strategy_overhead_tokens": 0,
+          "costs": {
+            "uncached-generic": 0.0328,
+            "openai-frontier": 0.0171,
+            "anthropic-sonnet": 0.0175
           },
           "cache_invalidations": 0
         }

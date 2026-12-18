@@ -9,6 +9,13 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .api_proxy import (
+    DEFAULT_API_PROXY_HOST,
+    DEFAULT_API_PROXY_PORT,
+    DEFAULT_API_PROXY_THRESHOLD,
+    DEFAULT_API_PROXY_TTL,
+    run_api_proxy,
+)
 from .audit import audit_transcripts, discover_default_transcripts, format_audit_report
 from .hooks import (
     DEFAULT_HOOK_THRESHOLD_TOKENS,
@@ -65,6 +72,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("slot_id", help="Slot ID.")
     p_search.add_argument("query", help="Regex or keyword query.")
     p_search.add_argument("-C", "--context", type=int, default=2, help="Context lines around hits.")
+
+    # restore
+    p_restore = sub.add_parser("restore", help="Reconstruct the exact byte-for-byte UTF-8 text of a slot.")
+    p_restore.add_argument("slot_id", help="Slot ID (e.g. s_1a2b3c4d).")
+    p_restore.add_argument("-o", "--output", default=None, help="Write restored bytes to file instead of stdout.")
 
     # board
     p_board = sub.add_parser("board", help="Single-version Living Whiteboard for iterative drafts.")
@@ -136,6 +148,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_proxy.add_argument("--tool-prefix", default="", help="Optional prefix for injected unbloat_unfold/search/stats tools.")
     p_proxy.add_argument("command", nargs=argparse.REMAINDER, help="Downstream MCP server command (prefix with --).")
 
+    # api-proxy
+    p_ap = sub.add_parser("api-proxy", help="Run a cache-TTL-aware HTTP reverse proxy for OpenAI/Anthropic APIs.")
+    p_ap.add_argument("--upstream", default="https://api.anthropic.com", help="Upstream API base URL.")
+    p_ap.add_argument("--host", default=DEFAULT_API_PROXY_HOST, help="Bind host (default 127.0.0.1).")
+    p_ap.add_argument("--port", type=int, default=DEFAULT_API_PROXY_PORT, help="Bind port (default 8787).")
+    p_ap.add_argument("--mode", choices=["cache-safe", "aggressive", "observe"], default="cache-safe")
+    p_ap.add_argument("--threshold", type=int, default=DEFAULT_API_PROXY_THRESHOLD, help="Min tokens before folding (default 400).")
+    p_ap.add_argument("--ttl", type=int, default=DEFAULT_API_PROXY_TTL, help="Prompt-cache TTL in seconds (default 300).")
+
     # hook
     p_hook = sub.add_parser("hook", help="Zero-touch PreToolUse/PostToolUse hook handlers and config snippets.")
     h_sub = p_hook.add_subparsers(dest="hook_cmd", required=True)
@@ -183,6 +204,17 @@ def main(argv: list[str] | None = None) -> int:
             passthrough_tools=passthrough,
             server_label=args.label,
             tool_prefix=args.tool_prefix,
+        )
+
+    if args.cmd == "api-proxy":
+        return run_api_proxy(
+            host=args.host,
+            port=args.port,
+            upstream=args.upstream,
+            root_dir=args.dir,
+            threshold_tokens=args.threshold,
+            mode=args.mode,
+            ttl_seconds=args.ttl,
         )
 
     if args.cmd == "hook":
@@ -289,6 +321,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "search":
         print(vault.search(args.slot_id, query=args.query, context_lines=args.context))
+        return 0
+
+    if args.cmd == "restore":
+        restored = vault.restore(args.slot_id)
+        if args.output:
+            Path(args.output).write_bytes(restored.encode("utf-8"))
+        else:
+            buf = getattr(sys.stdout, "buffer", None)
+            if buf is not None:
+                buf.write(restored.encode("utf-8"))
+                buf.flush()
+            else:
+                sys.stdout.write(restored)
         return 0
 
     if args.cmd == "board":

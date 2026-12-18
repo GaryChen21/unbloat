@@ -52,6 +52,7 @@ PRESETS = ["uncached-generic", "openai-frontier", "anthropic-sonnet"]
 ARMS = [
     "raw_full_context",
     "hard_truncation_30",
+    "native_auto_truncate",
     "middle_out_50",
     "llm_summarization",
     "rag_retrieval",
@@ -236,6 +237,14 @@ def run_arm(turns: list[SimTurn], arm: str) -> ArmResult:
                     txt, kept = _truncate_head_tail(turn.payload)
                     append("USER", f"{turn.user_prompt}\n\n{txt}")
                     ok = turn.evidence_line is None or turn.evidence_line in kept
+                elif arm == "native_auto_truncate":
+                    # Simulates modern coding agents: head-25 + tail-15 inline + full file saved to temp path
+                    # (lossless on disk, but no X-Ray map, outlier anchor, or delta re-read digest).
+                    payload_store[turn.payload_label or "payload"] = turn.payload
+                    txt, _kept = _truncate_head_tail(turn.payload, head=25, tail=15)
+                    note = f"\n[full output saved to /tmp/tool_out_{idx}.txt ({n_lines} lines)]" if n_lines > 40 else ""
+                    append("USER", f"{turn.user_prompt}\n\n{txt}{note}")
+                    ok = turn.evidence_line is None or 1 <= turn.evidence_line <= n_lines
                 elif arm == "middle_out_50":
                     txt, kept = _truncate_middle_out(turn.payload)
                     append("USER", f"{turn.user_prompt}\n\n{txt}")
@@ -281,6 +290,20 @@ def run_arm(turns: list[SimTurn], arm: str) -> ArmResult:
                     res.tool_calls += 1
                     res.strategy_overhead_tokens += count_tokens(slice_txt)
                     reclaimable += count_tokens(slice_txt)
+                elif arm == "native_auto_truncate" and turn.payload_label in payload_store and turn.unfold_range:
+                    # Without a line-indexed X-Ray map, the agent runs grep + read_file (generously billed
+                    # as 1 wider 60-line slice around the target span).
+                    raw_src = payload_store[turn.payload_label]
+                    s, e = turn.unfold_range
+                    pad_s = max(1, s - 15)
+                    pad_e = max(e + 15, pad_s + 59)
+                    append("USER", turn.user_prompt)
+                    bill(turn.delta_seconds, first)
+                    append("ASSISTANT_TOOL_CALL", f"read_file('{turn.payload_label}', {pad_s}, {pad_e})")
+                    slice_txt = _slice_lines(raw_src, pad_s, pad_e)
+                    append("TOOL_RESULT", slice_txt)
+                    res.tool_calls += 1
+                    res.strategy_overhead_tokens += count_tokens(slice_txt)
                 elif arm == "rag_retrieval" and turn.payload_label:
                     append("USER", turn.user_prompt)
                     bill(turn.delta_seconds, first)

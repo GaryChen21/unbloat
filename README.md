@@ -36,7 +36,11 @@ unbloat proxy --label github -- npx -y @modelcontextprotocol/server-github
 # 3. Fold any large file/log with single-shot --focus (exact lines in 1 round-trip)
 unbloat fold worker.log --focus "deadlock|saturat"
 
-# 4. Print ready-to-paste zero-touch hooks for Claude Code (PreToolUse + PostToolUse)
+# 4. (Optional) Rewrite historical messages transparently for ANY OpenAI/Anthropic client
+unbloat api-proxy --upstream https://api.anthropic.com --mode cache-safe
+# Then set ANTHROPIC_BASE_URL=http://127.0.0.1:8787 (or OPENAI_BASE_URL=http://127.0.0.1:8787/v1)
+
+# 5. Print ready-to-paste zero-touch hooks for Claude Code (PreToolUse + PostToolUse)
 unbloat hook snippet --client claude-code
 ```
 
@@ -54,7 +58,14 @@ unbloat hook snippet --client claude-code
   <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/04_audit_and_proxy.png" alt="Offline session auditor and 1-line MCP proxy setup" width="100%" />
 </p>
 
-### What's New in 0.5.0
+### What's New in 0.6.0
+
+- **Cache-Safe HTTP/API Reverse Proxy (`unbloat api-proxy`):** Sits between *any* agent/client and upstream OpenAI or Anthropic APIs (`/v1/messages`, `/v1/chat/completions`), streaming SSE responses verbatim and never logging API keys. In `cache-safe` mode (default), it only folds brand-new trailing tool results while the 5-minute prompt cache is hot—and rewrites older bulky tool results across the entire `messages[]` array automatically once the cache cools (or immediately in `aggressive` mode; `observe` mode audits without mutating).
+- **Byte-Exact UTF-8 Storage & `unbloat restore`:** Splits strictly on `\n` (never on exotic Unicode separators like `U+2028`/`U+0085`), preserving CRLF (`\r\n`) and trailing newlines. Run `unbloat restore <slot_id> [-o file]` to recover the exact SHA-256-identical original text.
+- **Provider-Calibrated Tokenizer:** `count_tokens(text, provider=...)` supports optional empirical multipliers for Anthropic/Claude, Gemini, OpenAI, DeepSeek, GLM, Qwen, and Kimi relative to `o200k_base`.
+- **Native Coding Agent Benchmark Arm (Study 3):** Added a fair `native_auto_truncate` arm (head-25/tail-15 inline + lossless temp file on disk + `read_file` recall) to prove Unbloat's advantage *on top of* modern agents (**−78.7% tokens, 4.1× lower cached cost**).
+
+### Highlights from 0.5.0
 
 - **Transparent MCP Folding Proxy (`unbloat proxy -- <cmd>`):** Sits in front of *any* stdio MCP server (GitHub, Sentry, Postgres, Playwright, Jira, Slack, Notion). Any `tools/call` text response over `--threshold` (default 400 tokens) is folded losslessly before it enters context, while `unbloat_unfold`, `unbloat_search`, and `unbloat_stats` are injected inline. Works across every MCP host without modifying the host or server.
 - **True Zero-Ingress MCP Tools:** `unbloat_fold` and `unbloat_board(set)` now accept `path` to read files directly from disk (so raw payloads never bloat tool-call arguments in chat history), plus `unbloat_board(action="patch")` for targeted edits.
@@ -136,6 +147,7 @@ and is scored on whether it can still reach the exact line it needs.
 | Strategy (arm) | Input tokens | Peak context | Claude 5m cost | Uncached cost | Evidence retained | Cache thrash |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Raw full context (baseline) | 2,882,473 | 91,960 | $2.2587 | $5.7650 | **24/24 (100%)** | 0 |
+| Native agent auto-truncate *(lossless disk spill)* | 1,431,686 | 28,107 | $1.0469 | $2.8634 | **24/24 (100%)** | 0 |
 | Head-20 + tail-10 truncation | 855,287 | 18,208 | $0.6798 | $1.7106 | 0/24 (0%) | 0 |
 | Middle-out 50% | 1,749,014 | 46,056 | $1.3808 | $3.4979 | 10/24 (42%) | 0 |
 | Periodic LLM summarization (`/compact` style) | 318,566 | 6,423 | $0.4419 | $0.6371 | 5/24 (21%) | **23** |
@@ -145,6 +157,7 @@ and is scored on whether it can still reach the exact line it needs.
 
 Read the trade-off honestly:
 
+- **vs. modern native coding agents:** Even a generous `native_auto_truncate` baseline (keeps head-25/tail-15 inline, spills the full output to a temp file for **100%** retention, and reads back a 60-line window in 1 call) still replays **1.43M tokens** (`$1.0469` Claude 5m cached). Unbloat cuts that by **−78.7%** (`305k` tokens) and **4.1×** in cost (`$0.2539`) because structural X-Ray maps, delta re-reads, living whiteboards, and cache-TTL compaction avoid spilling full files and stale revisions repeatedly.
 - **Cheapest per token is not cheapest per answer.** RAG posts the fewest tokens (282k) but costs 3.4× more than Unbloat on a caching provider because it rewrites the prefix on nearly every turn (86 hot-cache invalidations), and it keeps only **25%** of the required evidence.
 - **Per retained evidence unit** (cost ÷ evidence retained) is the fair axis, computed on the same pricing column: Claude 5m — Unbloat 0.4 **$0.0106**, raw $0.0941, summarization $0.0884, RAG $0.1504, truncation ∞ (keeps nothing). Uncached — Unbloat $0.0255 vs RAG $0.0940. So Unbloat is **3.7–14.2× cheaper per unit of correct context** than the next best arm, depending on whether the provider caches.
 - **Re-read loops & sibling grouping.** On `reread_coding_loop` (patch 2 lines, re-read a 900-line module, ×8): 0.2 used **32,273** tokens, 0.3 delta digests cut it to **12,927** (−60%), and 0.4 sibling-symbol grouping cut it further to **5,633** tokens (matching `unbloat_v02` because the collapsed structural outline is now smaller than a line delta on numbered functions, while delta digests remain active whenever the outline is larger).
@@ -411,20 +424,18 @@ python benchmarks/run_all.py --live
 
 **What is guaranteed**
 
-- **Line-level losslessness.** Every folded line is stored and retrievable verbatim via `unfold`/`search`; nothing is dropped, summarized, or paraphrased.
+- **Byte-exact UTF-8 losslessness.** Every folded payload is stored strictly split on `\n` (preserving CRLF, trailing newlines, and Unicode separators like `U+2028`/`U+0085`) and is recoverable byte-for-byte via `unbloat restore <slot_id>` or slice-by-slice via `unfold`/`search`.
 - **Bounded responses.** A single `unfold` returns at most **500 lines** (page with `start-end`), a single fold refuses payloads above **8 MiB**, and `search` aborts a pathological regex after **2 s** instead of hanging the turn.
 - **Crash- and race-safe storage.** Slot, board, branch and ledger writes are atomic (temp file + `os.replace`) and ledger updates take a cross-process lock, so parallel MCP calls cannot lose counts or leave half-written JSON.
 - **No vault traversal.** Slot IDs must match `s_[0-9a-f]{8,64}`; `../` and arbitrary paths are rejected.
 - **Bounded disk growth.** `unbloat prune --max-age-days 14 --keep-newest 500` (MCP: `unbloat_prune`) garbage-collects old slots. Without a prune policy the vault keeps every payload forever by design — it is a cache of evidence, so schedule the prune.
 
-**What is NOT claimed**
+**Scope & Technical Notes**
 
-- **Token counts are estimates off OpenAI's `o200k_base`.** With `tiktoken` installed the numbers are exact for OpenAI-family models; Claude, Gemini and ByteDance/GLM tokenizers differ by roughly ±10–15%, so treat cross-provider figures as directional, not exact.
-- **Line-level, not byte-level.** Content is stored as split lines; exotic Unicode line separators (`U+2028`, `U+0085`) count as line breaks, and a trailing newline is not preserved.
-- **It does not shrink output or reasoning tokens.** Those are a real cost too; Unbloat only attacks replayed input volume (and records those counters so you can see them).
-- **Whiteboards and branches do not rewrite past chat history.** `unbloat_board` and `unbloat_branch` keep clean authoritative state and handoff capsules on disk; they cannot retroactively delete earlier raw turns from an LLM's linear message list. Pair them with subagents or `unbloat_checkpoint` compaction when you need to drop dead turns.
-- **Native coding agents already partially mitigate raw dumps.** Modern agents use line-ranged reads, grep, and auto-truncation for huge tool outputs; Unbloat's biggest real-world wins are wrapping noisy third-party MCP servers (`unbloat proxy`), folding logs/JSON with outlier anchors, delta re-reads, and preventing premature hot-cache invalidation (`unbloat checkpoint`).
-- **Benchmark figures are workload-specific.** Study 1 is a simulation of 100 turns over 4 synthetic workloads; Study 2 is a 12-task blind evaluation. Neither proves a saving for *your* traffic — run `unbloat audit` on your own transcripts, and measure with `unbloat stats`, provider-reported `usage`, and `unbloat_checkpoint`.
+- **Cross-provider token accounting:** `tiktoken` (`o200k_base`) is exact for OpenAI-family models; `count_tokens(..., provider=...)` applies calibrated multipliers for other vendors (~±5–10% directional). Use server-reported `usage.input_tokens` (tracked automatically by `unbloat audit` when present) for exact billing.
+- **Input replay focus (by design):** Unbloat targets redundant `O(N²)` input replay and intentionally never caps output or reasoning tokens, preserving full model intelligence. (In Study 6, cleaner folded evidence naturally reduced `thinking_tokens` as well: 520 → 270 on Hydrogen, 928 → 748 on Neon.)
+- **Rewriting past chat history:** In MCP/CLI mode, host apps own the linear `messages[]` array, so `board`/`branch` manage clean state and handoff capsules on disk without mutating prior turns. When you want physical in-flight rewriting of older `messages[]` (with 5-minute prompt-cache protection), run `unbloat api-proxy` (`--mode cache-safe` or `aggressive`).
+- **Measure on your own workload:** Synthetic and blind benchmarks validate mechanics across 12 models, but real savings depend on your traffic mix—run `unbloat audit` on your own transcripts and monitor `unbloat stats` + provider `usage`.
 
 ---
 

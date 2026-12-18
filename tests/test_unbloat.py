@@ -793,5 +793,194 @@ class TestUnbloatV05Features(unittest.TestCase):
             )
 
 
+class TestUnbloatV06Features(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.vault = UnbloatVault(root_dir=self.root / ".unbloat", min_fold_tokens=60)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_byte_exact_restore_preserves_crlf_unicode_and_trailing_newline(self) -> None:
+        import hashlib
+
+        body_lines = [f"2026-12-18 INFO line={i} status=ok" for i in range(60)]
+        body_lines[5] = "unicode sep \u2028 and nel \u0085 stay on one line"
+        body_lines[10] = "windows crlf line\r"
+        original_with_nl = "\n".join(body_lines) + "\n"
+        original_no_nl = "\n".join(body_lines)
+
+        r1 = self.vault.fold(original_with_nl, label="exact1.log")
+        self.assertTrue(r1.folded)
+        restored1 = self.vault.restore(r1.slot_id)
+        self.assertEqual(restored1, original_with_nl)
+        self.assertEqual(
+            hashlib.sha256(restored1.encode("utf-8")).hexdigest(),
+            hashlib.sha256(original_with_nl.encode("utf-8")).hexdigest(),
+        )
+        self.assertEqual(r1.line_count, 60)  # U+2028 / U+0085 must not split lines
+
+        r2 = self.vault.fold(original_no_nl, label="exact2.log")
+        self.assertEqual(self.vault.restore(r2.slot_id), original_no_nl)
+
+        # Display strips trailing \r on CRLF lines.
+        shown = self.vault.unfold(r1.slot_id, 11, 11)
+        self.assertNotIn("\r", shown)
+
+    def test_provider_calibrated_tokenizer(self) -> None:
+        from unbloat.tokenizer import provider_multiplier
+
+        sample = "The quick brown fox jumps over the lazy dog. " * 20
+        base = count_tokens(sample)
+        claude = count_tokens(sample, provider="anthropic-sonnet")
+        gemini = count_tokens(sample, provider="gemini-frontier")
+        self.assertEqual(provider_multiplier("openai-frontier"), 1.0)
+        self.assertGreater(claude, base)
+        self.assertLessEqual(gemini, base)
+
+    def test_api_proxy_rewrite_cache_safe_vs_aggressive_and_observe(self) -> None:
+        from unbloat.api_proxy import rewrite_request_payload
+
+        big_old = "\n".join(f"2026-12-18 INFO old_log={i} payload=verbose" for i in range(120))
+        big_new = "\n".join(f"2026-12-18 INFO new_log={i} payload=verbose" for i in range(120))
+
+        # Anthropic payload with an older tool_result (before last assistant) and a brand-new one (after last assistant).
+        payload = {
+            "model": "claude-sonnet",
+            "messages": [
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "sentry"}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": big_old}]},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "t2", "name": "github"}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t2", "content": big_new}]},
+            ],
+        }
+
+        # Hot cache in cache-safe mode: ONLY the trailing brand-new tool_result is folded; prefix untouched!
+        hot_out, n_hot, saved_hot = rewrite_request_payload(payload, self.vault, threshold_tokens=100, mode="cache-safe", cache_is_hot=True)
+        self.assertEqual(n_hot, 1)
+        self.assertGreater(saved_hot, 0)
+        self.assertEqual(hot_out["messages"][1]["content"][0]["content"], big_old)
+        self.assertIn("[UNBLOAT:s_", hot_out["messages"][3]["content"][0]["content"])
+
+        # Cold cache in cache-safe mode: BOTH are folded!
+        cold_out, n_cold, _ = rewrite_request_payload(payload, self.vault, threshold_tokens=100, mode="cache-safe", cache_is_hot=False)
+        self.assertEqual(n_cold, 2)
+        self.assertIn("[UNBLOAT:s_", cold_out["messages"][1]["content"][0]["content"])
+        self.assertIn("[UNBLOAT:s_", cold_out["messages"][3]["content"][0]["content"])
+
+        # Observe mode: never mutates payload.
+        obs_out, n_obs, _ = rewrite_request_payload(payload, self.vault, threshold_tokens=100, mode="observe", cache_is_hot=False)
+        self.assertIs(obs_out, payload)
+        self.assertEqual(n_obs, 2)
+
+        # OpenAI format in aggressive mode (even when hot): folds old + new.
+        oai = {
+            "model": "gpt-test",
+            "messages": [
+                {"role": "assistant", "tool_calls": [{"id": "c1", "function": {"name": "read_log"}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": big_old},
+                {"role": "assistant", "content": "checking..."},
+            ],
+        }
+        oai_out, n_oai, _ = rewrite_request_payload(oai, self.vault, threshold_tokens=100, mode="aggressive", cache_is_hot=True)
+        self.assertEqual(n_oai, 1)
+        self.assertIn("[UNBLOAT:s_", oai_out["messages"][1]["content"])
+
+    def test_api_proxy_http_end_to_end_and_sse(self) -> None:
+        import threading
+        import urllib.request
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from unbloat.api_proxy import create_api_proxy_server
+
+        received: list[dict] = []
+
+        class MockUpstream(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or "0")
+                data = json.loads(self.rfile.read(length).decode("utf-8"))
+                received.append({"path": self.path, "auth": self.headers.get("x-api-key"), "body": data})
+                if data.get("stream"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(b"data: hello\n\ndata: [DONE]\n\n")
+                    self.wfile.flush()
+                else:
+                    out = json.dumps({"ok": True}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+
+        up = HTTPServer(("127.0.0.1", 0), MockUpstream)
+        up_port = up.server_address[1]
+        up_t = threading.Thread(target=up.serve_forever, daemon=True)
+        up_t.start()
+
+        proxy = create_api_proxy_server(
+            host="127.0.0.1",
+            port=0,
+            upstream=f"http://127.0.0.1:{up_port}",
+            vault=self.vault,
+            threshold_tokens=100,
+            mode="cache-safe",
+            ttl_seconds=300,
+        )
+        p_port = proxy.server_address[1]
+        p_t = threading.Thread(target=proxy.serve_forever, daemon=True)
+        p_t.start()
+
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{p_port}/health", timeout=5) as r:
+                health = json.loads(r.read().decode())
+                self.assertEqual(health["status"], "ok")
+
+            big = "\n".join(f"2026-12-18 INFO entry={i} verbose=true" for i in range(120))
+            req_body = json.dumps({
+                "model": "claude-sonnet",
+                "messages": [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x1", "content": big}]}],
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{p_port}/v1/messages",
+                data=req_body,
+                headers={"Content-Type": "application/json", "x-api-key": "sk-test-secret"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as r:
+                self.assertEqual(r.headers.get("X-Unbloat-Folded"), "1")
+                self.assertGreater(int(r.headers.get("X-Unbloat-Saved-Tokens") or "0"), 0)
+                self.assertEqual(json.loads(r.read().decode())["ok"], True)
+
+            self.assertEqual(received[0]["auth"], "sk-test-secret")
+            self.assertIn("[UNBLOAT:s_", received[0]["body"]["messages"][0]["content"][0]["content"])
+
+            # SSE streaming passthrough
+            sse_req = urllib.request.Request(
+                f"http://127.0.0.1:{p_port}/v1/chat/completions",
+                data=json.dumps({"model": "gpt", "stream": True, "messages": [{"role": "user", "content": "hi"}]}).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(sse_req, timeout=5) as r:
+                sse_body = r.read().decode("utf-8")
+                self.assertIn("data: hello", sse_body)
+                self.assertIn("data: [DONE]", sse_body)
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{p_port}/_unbloat/stats", timeout=5) as r:
+                st = json.loads(r.read().decode())
+                self.assertEqual(st["proxy"]["requests_proxied"], 2)
+                self.assertEqual(st["proxy"]["messages_folded"], 1)
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
+            up.shutdown()
+            up.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

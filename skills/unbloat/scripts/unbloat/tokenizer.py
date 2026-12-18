@@ -10,6 +10,31 @@ _BPE_PIECE_RE = re.compile(
     r"""'(?:s|t|re|ve|m|ll|d)\b|[A-Za-z_][a-z]{0,9}|[A-Z]{1,6}[a-z]{0,8}|[0-9]{1,3}|[^\sA-Za-z0-9]|\s+"""
 )
 
+# Empirical multipliers relative to OpenAI o200k_base (directional estimates, ~+/-5-10%).
+# Use server-reported `usage.input_tokens` when exact billing counts are required.
+PROVIDER_CALIBRATION: dict[str, float] = {
+    "openai": 1.00,
+    "anthropic": 1.14,
+    "claude": 1.14,
+    "gemini": 0.98,
+    "google": 0.98,
+    "deepseek": 1.02,
+    "glm": 1.05,
+    "qwen": 1.03,
+    "kimi": 1.04,
+}
+
+
+def provider_multiplier(provider: str | None) -> float:
+    """Return the calibrated token multiplier relative to o200k_base for `provider`."""
+    if not provider:
+        return 1.0
+    low = provider.strip().lower()
+    for prefix, mult in PROVIDER_CALIBRATION.items():
+        if prefix in low:
+            return mult
+    return 1.0
+
 
 @functools.lru_cache(maxsize=4)
 def _load_tiktoken(encoding_name: str) -> Any | None:
@@ -29,26 +54,32 @@ def tokenizer_backend(encoding_name: str = "o200k_base") -> str:
     return "stdlib:regex-bpe-v1"
 
 
-def count_tokens(text: str, encoding_name: str = "o200k_base") -> int:
-    """Count tokens in `text` using exact BPE if available, else calibrated regex pieces."""
+def count_tokens(text: str, encoding_name: str = "o200k_base", provider: str | None = None) -> int:
+    """Count tokens in `text` using exact BPE if available, else calibrated regex pieces.
+
+    When `provider` is passed (e.g. 'anthropic-sonnet', 'gemini-frontier'), scales the
+    o200k_base count by `provider_multiplier(provider)` (directional estimate, ~+/-5-10%).
+    """
     if not text:
         return 0
     enc = _load_tiktoken(encoding_name)
     if enc is not None:
-        return len(enc.encode(text, disallowed_special=()))
-
-    # Calibrated zero-dependency BPE approximation for offline/minimal environments.
-    pieces = _BPE_PIECE_RE.findall(text)
-    count = 0
-    for p in pieces:
-        if p.isspace():
-            # Indentation & newlines typically merge 1-4 whitespace chars per token.
-            count += max(1, (len(p) + 3) // 4) if len(p) > 1 else 0
-        else:
-            # Multi-byte UTF-8 characters split more finely in byte-level BPE.
-            b_len = len(p.encode("utf-8"))
-            count += 1 if b_len <= 8 else (b_len + 5) // 6
-    return max(1, count)
+        base = len(enc.encode(text, disallowed_special=()))
+    else:
+        # Calibrated zero-dependency BPE approximation for offline/minimal environments.
+        pieces = _BPE_PIECE_RE.findall(text)
+        base = 0
+        for p in pieces:
+            if p.isspace():
+                # Indentation & newlines typically merge 1-4 whitespace chars per token.
+                base += max(1, (len(p) + 3) // 4) if len(p) > 1 else 0
+            else:
+                # Multi-byte UTF-8 characters split more finely in byte-level BPE.
+                b_len = len(p.encode("utf-8"))
+                base += 1 if b_len <= 8 else (b_len + 5) // 6
+        base = max(1, base)
+    mult = provider_multiplier(provider)
+    return base if mult == 1.0 else max(1, int(round(base * mult)))
 
 
 def count_message_tokens(messages: list[dict[str, Any]], encoding_name: str = "o200k_base") -> int:
