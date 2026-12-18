@@ -9,7 +9,7 @@ description: >-
 license: MIT
 metadata:
   author: GaryChen21
-  version: "0.1.0"
+  version: "0.5.0"
   tags: "Context Engineering, Token Optimization, Prompt Caching, MCP, Lossless Folding"
 ---
 
@@ -97,13 +97,17 @@ Raw logs, bulky command outputs, large source files, and big JSON payloads repla
 - **Re-reading a file you already folded:** fold it with the **same `label`**. The digest
   automatically becomes a DELTA view (`Changed vs s_<old>`), which typically costs a third of
   the full outline. Keep the label stable (`billing.py`, not `billing.py (2)`).
-- **Iterating on a draft:** `unbloat_board(action="set")` keeps one authoritative version; when
-  you need the latest state, ask for the delta (`since_version=<v-1>`) instead of re-pasting the
-  whole artifact.
+- **Iterating on a draft:** prefer `unbloat_board(action="set", name=..., path="<file>")` or
+  `unbloat_board(action="patch", name=..., old_text=..., new_text=...)` so full drafts are not
+  re-sent in tool-call arguments. When reading, pass `since_version=<v-1>` for a delta.
 - **Tight budget:** pass `budget_tokens` to `unbloat_fold`; the outline shrinks to fit.
+- **Zero-ingress & single-shot folding:** always pass `path` (not raw `content`) to `unbloat_fold`
+  when the file is on disk so raw bytes never enter tool-call arguments. When you already know
+  what to inspect, pass `focus="<regex>"` to inline matching verbatim snippets in the **same**
+  round-trip (eliminating a second unfold call).
 - **Targeted verbatim recall:**
   Read the `[Lstart-Lend]` structural coordinates in the digest, then call:
-  - `unbloat_unfold(slot_id, start_line, end_line)` / `unbloat unfold <slot_id> <start>-<end>`
+  - `unbloat_unfold(slot_id, start_line, end_line)` or `ranges=[[10,25],[180,210]]` (single-turn multi-slice) / `unbloat unfold <slot_id> 10-25,180-210`
   - `unbloat_search(slot_id, query)` / `unbloat search <slot_id> "<pattern>"`
 
 **Rule:** Never run blind `head -30` on a 500-line log and risk missing an error on line 312. Fold the full output losslessly so every error hotspot and symbol span is indexed and retrievable.
@@ -112,8 +116,8 @@ Raw logs, bulky command outputs, large source files, and big JSON payloads repla
 
 When iterating on a spec, plan, document, schema, or multi-revision artifact across 2+ turns, do not re-paste full superseded drafts repeatedly into linear chat:
 
-- Update the authoritative single state:
-  `unbloat_board(action="set", name="<slug>", content="<full_latest>", note="<what_changed>")`
+- Update the authoritative single state without dumping full text into chat:
+  `unbloat_board(action="set", name="<slug>", path="<file>", note="<what_changed>")` (or `action="patch"` with `old_text`/`new_text` for small edits; use `content` only when no file exists on disk).
 - Read the single latest revision when needed:
   `unbloat_board(action="get", name="<slug>")`
 - In chat replies, show only the **focused diff or changed section** plus the board receipt unless the user asks for the full text printed inline.
@@ -126,7 +130,7 @@ Multi-step debugging and open-ended exploration generate failed hypotheses that 
   1. `unbloat_branch(action="start", name="<slug>", text="<goal>")`
   2. `unbloat_branch(action="note", name="<slug>", text="<failed_hypothesis_and_why>")`
   3. `unbloat_branch(action="resolve", name="<slug>", text="<verified_root_cause_and_fix>")`
-- Raw dead-end notes remain archived in a vault slot so you never repeat a failed experiment, while active context carries only the clean resolution.
+- Raw dead-end notes remain archived in a vault slot for handoff capsules and preventing repeated experiments. **Note:** logging to a branch does not retroactively delete earlier tool calls from linear chat history — use a subagent or `unbloat_checkpoint` handoff when you need to physically drop dead turns.
 
 ### Fold 4: Prompt-Cache-TTL-Aware Compaction (The 5-Minute Rule)
 
@@ -141,6 +145,12 @@ Mutating or compacting early conversation messages while the provider's 5-minute
 See [references/cache-math.md](./references/cache-math.md) for the closed-form break-even proof and provider parameters.
 
 ---
+
+## Zero-Touch Mode & Auditing (0.5.0)
+
+- **Wrap any noisy MCP server transparently:** `unbloat proxy -- <server-cmd>` intercepts bulky `tools/call` responses above `--threshold` (default 400 tok) before they reach context, and injects `unbloat_unfold`/`unbloat_search`/`unbloat_stats` inline.
+- **Claude Code hooks:** run `unbloat hook snippet --client claude-code` (or `--client mcp-proxy`) for ready-to-paste `PreToolUse` (auto-wraps bulky test/build Bash commands) and `PostToolUse` (auto-folds `mcp__*` outputs) config.
+- **Audit real past sessions offline:** `unbloat audit [path-to-jsonl]` (defaults to `~/.claude/projects`) reports cumulative `O(N²)` replay, top bloat bombs, hot-cache thrash events, and estimated dollar savings without sending data over the network.
 
 ## Reporting Savings
 

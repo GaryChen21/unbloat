@@ -480,5 +480,318 @@ class TestContextUnbloat(unittest.TestCase):
         self.assertEqual(parsed["recommended_action"], "fold_new_outputs")
 
 
+class TestUnbloatV05Features(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.vault = UnbloatVault(root_dir=self.root / ".unbloat", min_fold_tokens=60)
+        self.srv = UnbloatMCPServer(vault=self.vault)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _call(self, name: str, arguments: dict) -> tuple[str, bool]:
+        resp = self.srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        })
+        assert resp is not None
+        return resp["result"]["content"][0]["text"], bool(resp["result"]["isError"])
+
+    def _sample_log(self, n: int = 120) -> str:
+        lines = []
+        for i in range(1, n + 1):
+            if i == 57:
+                lines.append("2026-12-18T10:01:02Z ERROR PG_DEADLOCK_40P01 txn=tx_9981 retrying pool=primary")
+            elif i == 104:
+                lines.append("2026-12-18T10:02:15Z WARN pool_saturation active=48/50 waiting=12")
+            else:
+                lines.append(f"2026-12-18T10:00:{i % 60:02d}Z INFO worker=w{i % 4} heartbeat ok latency_ms={10 + (i % 7)}")
+        return "\n".join(lines)
+
+    def test_mcp_fold_by_path_zero_ingress_and_focus(self) -> None:
+        log_path = self.root / "prod.log"
+        log_path.write_text(self._sample_log(140), encoding="utf-8")
+
+        text, is_err = self._call("unbloat_fold", {"path": str(log_path), "focus": "40P01", "focus_context": 1})
+        self.assertFalse(is_err)
+        self.assertIn("[UNBLOAT:s_", text)
+        self.assertIn("label=prod.log", text)
+        self.assertIn("[UNBLOAT:FOCUS", text)
+        self.assertIn("L57:", text)
+        self.assertIn("tx_9981", text)
+
+        # Missing file returns clean MCP error.
+        err_text, is_err = self._call("unbloat_fold", {"path": str(self.root / "nope.log")})
+        self.assertTrue(is_err)
+        self.assertIn("not found", err_text.lower())
+
+        # Missing both path and content returns clean error.
+        err_text, is_err = self._call("unbloat_fold", {"label": "empty"})
+        self.assertTrue(is_err)
+
+    def test_mcp_unfold_multi_range_merges_and_caps(self) -> None:
+        res = self.vault.fold(self._sample_log(150), label="worker.log")
+        text, is_err = self._call(
+            "unbloat_unfold",
+            {"slot_id": res.slot_id, "ranges": [[56, 58], [58, 59], [103, 105]]},
+        )
+        self.assertFalse(is_err)
+        self.assertIn("L56-L59, L103-L105 of 150", text)
+        self.assertIn("L57:", text)
+        self.assertIn("L104:", text)
+        self.assertIn("---", text)
+
+        # Verify cap across batch.
+        capped = self.vault.unfold_ranges(res.slot_id, [(1, 20), (100, 120)], max_lines=5)
+        self.assertIn("truncated at 5 total lines across batch", capped)
+
+    def test_mcp_board_set_path_and_patch(self) -> None:
+        spec = self.root / "spec.md"
+        spec.write_text("# Plan\n\nThreshold: 50 bps\nStatus: draft\nStatus: draft\n", encoding="utf-8")
+
+        receipt, is_err = self._call("unbloat_board", {"action": "set", "name": "plan", "path": str(spec), "note": "v1"})
+        self.assertFalse(is_err)
+        self.assertIn("v1", receipt)
+
+        # Unique patch succeeds.
+        receipt2, is_err = self._call(
+            "unbloat_board",
+            {"action": "patch", "name": "plan", "old_text": "Threshold: 50 bps", "new_text": "Threshold: 45 bps"},
+        )
+        self.assertFalse(is_err)
+        self.assertIn("v2", receipt2)
+
+        # Ambiguous patch without replace_all fails.
+        _, is_err = self._call(
+            "unbloat_board",
+            {"action": "patch", "name": "plan", "old_text": "Status: draft", "new_text": "Status: final"},
+        )
+        self.assertTrue(is_err)
+
+        # With replace_all=True succeeds.
+        _, is_err = self._call(
+            "unbloat_board",
+            {
+                "action": "patch",
+                "name": "plan",
+                "old_text": "Status: draft",
+                "new_text": "Status: final",
+                "replace_all": True,
+            },
+        )
+        self.assertFalse(is_err)
+        latest = self.vault.board_get("plan")
+        self.assertIn("Threshold: 45 bps", latest)
+        self.assertEqual(latest.count("Status: final"), 2)
+
+    def test_mcp_folding_proxy_end_to_end(self) -> None:
+        # Write a tiny mock stdio MCP server that returns one small and one bulky payload.
+        mock_srv = self.root / "mock_mcp.py"
+        mock_srv.write_text(
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    line = line.strip()\n"
+            "    if not line: continue\n"
+            "    req = json.loads(line)\n"
+            "    rid, m = req.get('id'), req.get('method')\n"
+            "    if rid is None: continue\n"
+            "    if m == 'tools/list':\n"
+            "        res = {'tools': [{'name': 'big', 'inputSchema': {'type': 'object'}}, {'name': 'tiny', 'inputSchema': {'type': 'object'}}, {'name': 'raw', 'inputSchema': {'type': 'object'}}]}\n"
+            "    elif m == 'tools/call':\n"
+            "        t = req['params']['name']\n"
+            "        if t == 'tiny':\n"
+            "            res = {'content': [{'type': 'text', 'text': 'hello'}]}\n"
+            "        elif t == 'raw':\n"
+            "            res = {'content': [{'type': 'text', 'text': 'x\\n' * 300}]}\n"
+            "        else:\n"
+            "            body = '\\n'.join(f'2026-12-18T00:00:{i%60:02d}Z INFO item={i} msg=ok' for i in range(1, 200))\n"
+            "            body += '\\n2026-12-18T00:05:00Z ERROR SECRET_NEEDLE_777 failed'\n"
+            "            res = {'content': [{'type': 'text', 'text': body}, {'type': 'image', 'data': 'AAA'}], 'structuredContent': {'rows': list(range(1000))}}\n"
+            "    else:\n"
+            "        res = {}\n"
+            "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': res}) + '\\n')\n"
+            "    sys.stdout.flush()\n",
+            encoding="utf-8",
+        )
+        env = dict(__import__("os").environ)
+        env["PYTHONPATH"] = str(ROOT / "src")
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "unbloat.cli",
+                "--dir",
+                str(self.root / ".proxy_vault"),
+                "proxy",
+                "--threshold",
+                "120",
+                "--passthrough",
+                "raw",
+                "--label",
+                "mock",
+                "--",
+                sys.executable,
+                str(mock_srv),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            text=True,
+            encoding="utf-8",
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+
+        def rpc(req: dict) -> dict:
+            assert proc.stdin is not None and proc.stdout is not None
+            proc.stdin.write(json.dumps(req) + "\n")
+            proc.stdin.flush()
+            return json.loads(proc.stdout.readline())
+
+        try:
+            listed = rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+            names = {t["name"] for t in listed["result"]["tools"]}
+            self.assertTrue({"big", "tiny", "raw", "unbloat_unfold", "unbloat_search", "unbloat_stats"} <= names)
+
+            tiny = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "tiny", "arguments": {}}})
+            self.assertEqual(tiny["result"]["content"][0]["text"], "hello")
+
+            raw = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "raw", "arguments": {}}})
+            self.assertFalse(raw["result"]["content"][0]["text"].startswith("[UNBLOAT:"))
+
+            big = rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "big", "arguments": {}}})
+            blocks = big["result"]["content"]
+            self.assertEqual(len(blocks), 2)
+            self.assertEqual(blocks[1]["type"], "image")
+            self.assertNotIn("structuredContent", big["result"])
+            digest = blocks[0]["text"]
+            self.assertIn("[UNBLOAT:s_", digest)
+            self.assertIn("mcp:mock:big", digest)
+
+            slot_id = digest.split("[UNBLOAT:", 1)[1].split(" ", 1)[0]
+            searched = rpc({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "unbloat_search", "arguments": {"slot_id": slot_id, "query": "SECRET_NEEDLE_777"}},
+            })
+            self.assertIn("SECRET_NEEDLE_777", searched["result"]["content"][0]["text"])
+        finally:
+            if proc.stdin:
+                proc.stdin.close()
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+            proc.wait(timeout=5)
+
+    def test_hooks_pre_and_post_tool(self) -> None:
+        from unbloat.hooks import handle_post_tool, handle_pre_tool_bash, render_hook_snippet
+
+        wrapped = handle_pre_tool_bash({"tool_name": "Bash", "tool_input": {"command": "pytest -vv"}})
+        assert wrapped is not None
+        self.assertEqual(wrapped["hookSpecificOutput"]["updatedInput"]["command"], "unbloat run -- pytest -vv")
+
+        self.assertIsNone(handle_pre_tool_bash({"tool_name": "Bash", "tool_input": {"command": "ls -la"}}))
+        self.assertIsNone(handle_pre_tool_bash({"tool_name": "Bash", "tool_input": {"command": "unbloat run -- pytest"}}))
+        self.assertIsNone(handle_pre_tool_bash({"tool_name": "Bash", "tool_input": {"command": "pytest\necho hi"}}))
+
+        bulky = self._sample_log(150)
+        mcp_out = handle_post_tool({"tool_name": "mcp__github__get_diff", "tool_response": bulky}, self.vault, threshold_tokens=100)
+        assert mcp_out is not None
+        self.assertIn("updatedMCPToolOutput", mcp_out["hookSpecificOutput"])
+        self.assertIn("[UNBLOAT:s_", mcp_out["hookSpecificOutput"]["updatedMCPToolOutput"])
+
+        bash_out = handle_post_tool({"tool_name": "Bash", "tool_response": {"stdout": bulky}}, self.vault, threshold_tokens=100)
+        assert bash_out is not None
+        self.assertIn("additionalContext", bash_out["hookSpecificOutput"])
+
+        self.assertIsNone(handle_post_tool({"tool_name": "mcp__unbloat__unbloat_unfold", "tool_response": bulky}, self.vault, threshold_tokens=10))
+        self.assertIn("PreToolUse", render_hook_snippet("claude-code"))
+        self.assertIn("mcpServers", render_hook_snippet("mcp-proxy"))
+
+    def test_offline_session_audit(self) -> None:
+        from unbloat.audit import audit_transcripts, format_audit_report
+
+        empty = audit_transcripts([])
+        self.assertEqual(empty["sessions_audited"], 0)
+        self.assertIn("no readable JSONL", format_audit_report(empty))
+
+        tr = self.root / "sess1.jsonl"
+        big_out = "\n".join(f"line {i} verbose output payload" for i in range(180))
+        records = [
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-18T10:00:00Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "id": "tu_12345678", "name": "mcp__sentry__get_issue", "input": {"id": "1"}}],
+                    "usage": {"input_tokens": 500, "cache_creation_input_tokens": 4000, "cache_read_input_tokens": 0},
+                },
+            },
+            {
+                "type": "user",
+                "timestamp": "2026-12-18T10:00:30Z",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "tu_12345678", "content": big_out}],
+                },
+            },
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-18T10:01:00Z",
+                "message": {
+                    "role": "assistant",
+                    "content": "Found it.",
+                    "usage": {"input_tokens": 200, "cache_creation_input_tokens": 3000, "cache_read_input_tokens": 100},
+                },
+            },
+        ]
+        tr.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+        rep = audit_transcripts([tr], provider="anthropic-sonnet", threshold_tokens=100)
+        self.assertEqual(rep["sessions_audited"], 1)
+        self.assertEqual(rep["total_turns"], 3)
+        self.assertGreater(rep["estimated_saved_replay_tokens"], 0)
+        self.assertEqual(rep["hot_cache_thrash_events"], 1)
+        self.assertEqual(rep["top_bloat_bombs"][0]["label"], "tool_result:mcp__sentry__get_issue")
+        txt = format_audit_report(rep)
+        self.assertIn("Unbloat Offline Session Audit", txt)
+        self.assertNotIn("verbose output payload", txt)
+
+    def test_repo_versions_and_bundled_skill_sync(self) -> None:
+        import re
+        from unbloat import __version__
+
+        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.MULTILINE)
+        assert m is not None
+        self.assertEqual(m.group(1), __version__)
+
+        for rel in ("package.json", "plugin.json", ".claude-plugin/plugin.json", "gemini-extension.json"):
+            data = json.loads((ROOT / rel).read_text(encoding="utf-8"))
+            self.assertEqual(data["version"], __version__, f"Version mismatch in {rel}")
+
+        skill_md = (ROOT / "skills/unbloat/SKILL.md").read_text(encoding="utf-8")
+        sm = re.search(r'^\s*version:\s*"([^"]+)"', skill_md, re.MULTILINE)
+        assert sm is not None
+        self.assertEqual(sm.group(1), __version__)
+
+        src_dir = ROOT / "src/unbloat"
+        dst_dir = ROOT / "skills/unbloat/scripts/unbloat"
+        src_files = sorted(p.name for p in src_dir.glob("*.py"))
+        dst_files = sorted(p.name for p in dst_dir.glob("*.py"))
+        self.assertEqual(src_files, dst_files)
+        for name in src_files:
+            self.assertEqual(
+                (src_dir / name).read_bytes(),
+                (dst_dir / name).read_bytes(),
+                f"Bundled skill copy out of sync: {name}",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

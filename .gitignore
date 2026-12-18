@@ -9,8 +9,9 @@ dist/
 .venv/
 venv/
 
-# Local Unbloat runtime vault
+# Local Unbloat runtime vault (and legacy context-origami directory)
 .unbloat/
+.origami/
 
 # Node
 node_modules/

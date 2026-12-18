@@ -8,9 +8,32 @@
 [![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%202025--03--26-00A67E.svg)](./mcp_config.json)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skill-Universal-orange.svg)](./skills/unbloat/SKILL.md)
 
-**Unbloat** is a universal Agent Skill (`SKILL.md`), Model Context Protocol (`MCP`) server, and CLI (`unbloat`) that attacks the **90% of your AI bill caused by quadratic $O(T^2)$ input context replay**—without restricting `thinking` tokens, dumbing down prose, or losing middle-of-file evidence.
+**Unbloat** is a **zero-touch context firewall** and universal Agent Skill (`SKILL.md`), Model Context Protocol (`MCP`) server & **transparent folding proxy**, and CLI (`unbloat`) that attacks the **90% of your AI bill caused by quadratic $O(T^2)$ input context replay**—without restricting `thinking` tokens, dumbing down prose, or losing middle-of-file evidence.
 
 Works with **Claude Code, Google Antigravity, Cursor, Codex, Gemini CLI, Claude Desktop, Windsurf, VS Code Copilot, Cline, and Hermes**.
+
+---
+
+## Try It in 5 Seconds (See What You Actually Wasted)
+
+```bash
+# 1. Audit your real past sessions 100% offline (defaults to ~/.claude/projects)
+unbloat audit
+
+# 2. Wrap ANY noisy MCP server transparently — zero code changes, zero LLM cooperation needed
+unbloat proxy --label github -- npx -y @modelcontextprotocol/server-github
+
+# 3. Print ready-to-paste zero-touch hooks for Claude Code (PreToolUse + PostToolUse)
+unbloat hook snippet --client claude-code
+```
+
+### What's New in 0.5.0
+
+- **Transparent MCP Folding Proxy (`unbloat proxy -- <cmd>`):** Sits in front of *any* stdio MCP server (GitHub, Sentry, Postgres, Playwright, Jira, Slack, Notion). Any `tools/call` text response over `--threshold` (default 400 tokens) is folded losslessly before it enters context, while `unbloat_unfold`, `unbloat_search`, and `unbloat_stats` are injected inline. Works across every MCP host without modifying the host or server.
+- **True Zero-Ingress MCP Tools:** `unbloat_fold` and `unbloat_board(set)` now accept `path` to read files directly from disk (so raw payloads never bloat tool-call arguments in chat history), plus `unbloat_board(action="patch")` for targeted edits.
+- **Single-Shot Latency Elimination:** Pass `focus="<regex>"` to `unbloat_fold` / `unbloat fold --focus` to inline matching verbatim snippets in the **same** round-trip, and pass `ranges=[[10,25],[180,210]]` to `unbloat_unfold` (or `unbloat unfold <id> 10-25,180-210`) to pull multiple non-contiguous spans in one call.
+- **Zero-Touch Agent Hooks (`unbloat hook`):** `PreToolUse` automatically wraps bulky non-interactive test/build/diff Bash commands (`pytest`, `npm test`, `cargo test`, `git diff`, etc.) with `unbloat run --`; `PostToolUse` folds bulky `mcp__*` outputs via `updatedMCPToolOutput`.
+- **Offline Session Bloat Auditor (`unbloat audit`):** Scans local Claude Code or generic JSONL transcripts offline (never prints raw content) and shows exact cumulative replay, top "bloat bombs" (`tokens × remaining_turns`), hot-cache thrash events, and conservative estimated savings.
 
 ---
 
@@ -341,7 +364,9 @@ python benchmarks/run_all.py --live
 - **Token counts are estimates off OpenAI's `o200k_base`.** With `tiktoken` installed the numbers are exact for OpenAI-family models; Claude, Gemini and ByteDance/GLM tokenizers differ by roughly ±10–15%, so treat cross-provider figures as directional, not exact.
 - **Line-level, not byte-level.** Content is stored as split lines; exotic Unicode line separators (`U+2028`, `U+0085`) count as line breaks, and a trailing newline is not preserved.
 - **It does not shrink output or reasoning tokens.** Those are a real cost too; Unbloat only attacks replayed input volume (and records those counters so you can see them).
-- **Benchmark figures are workload-specific.** Study 1 is a simulation of 100 turns over 4 synthetic workloads; Study 2 is a 12-task blind evaluation. Neither proves a saving for *your* traffic — measure with `unbloat stats`, provider-reported `usage`, and `unbloat_checkpoint`.
+- **Whiteboards and branches do not rewrite past chat history.** `unbloat_board` and `unbloat_branch` keep clean authoritative state and handoff capsules on disk; they cannot retroactively delete earlier raw turns from an LLM's linear message list. Pair them with subagents or `unbloat_checkpoint` compaction when you need to drop dead turns.
+- **Native coding agents already partially mitigate raw dumps.** Modern agents use line-ranged reads, grep, and auto-truncation for huge tool outputs; Unbloat's biggest real-world wins are wrapping noisy third-party MCP servers (`unbloat proxy`), folding logs/JSON with outlier anchors, delta re-reads, and preventing premature hot-cache invalidation (`unbloat checkpoint`).
+- **Benchmark figures are workload-specific.** Study 1 is a simulation of 100 turns over 4 synthetic workloads; Study 2 is a 12-task blind evaluation. Neither proves a saving for *your* traffic — run `unbloat audit` on your own transcripts, and measure with `unbloat stats`, provider-reported `usage`, and `unbloat_checkpoint`.
 
 ---
 

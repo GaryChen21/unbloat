@@ -9,7 +9,15 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .audit import audit_transcripts, discover_default_transcripts, format_audit_report
+from .hooks import (
+    DEFAULT_HOOK_THRESHOLD_TOKENS,
+    handle_post_tool,
+    handle_pre_tool_bash,
+    render_hook_snippet,
+)
 from .mcp_server import run_mcp_server
+from .proxy import DEFAULT_PROXY_THRESHOLD_TOKENS, run_mcp_proxy
 from .scheduler import CacheAwareScheduler, PRICING_PRESETS
 from .vault import UnbloatVault
 
@@ -37,16 +45,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_fold = sub.add_parser("fold", help="Fold a file or stdin into the lossless vault.")
     p_fold.add_argument("file", nargs="?", default="-", help="File path to fold, or '-' for stdin.")
     p_fold.add_argument("--label", default=None, help="Display label / filename hint.")
+    p_fold.add_argument("--budget", type=int, default=None, help="Optional digest token ceiling.")
+    p_fold.add_argument("--focus", default=None, help="Regex/keyword to inline matching verbatim snippets in one shot.")
+    p_fold.add_argument("--focus-context", type=int, default=3, help="Context lines around each --focus match.")
 
     # run
     p_run = sub.add_parser("run", help="Run a command and automatically fold bulky stdout/stderr.")
     p_run.add_argument("--label", default=None, help="Optional label for command output.")
+    p_run.add_argument("--focus", default=None, help="Regex/keyword to inline matching lines from command output.")
     p_run.add_argument("command", nargs=argparse.REMAINDER, help="Command to execute (prefix with --).")
 
     # unfold
     p_unfold = sub.add_parser("unfold", help="Unfold exact 1-based verbatim lines from a slot.")
     p_unfold.add_argument("slot_id", help="Slot ID (e.g. s_1a2b3c4d).")
-    p_unfold.add_argument("lines", nargs="?", default="1-80", help="Line span START-END (default 1-80).")
+    p_unfold.add_argument("lines", nargs="?", default="1-80", help="Line span(s) START-END, comma-separated (default 1-80).")
 
     # search
     p_search = sub.add_parser("search", help="Search verbatim lines inside a folded slot.")
@@ -62,6 +74,12 @@ def build_parser() -> argparse.ArgumentParser:
     b_set.add_argument("file", nargs="?", default="-", help="File containing content, or '-' for stdin.")
     b_set.add_argument("--text", default=None, help="Inline text content instead of file/stdin.")
     b_set.add_argument("--note", default="", help="One-line revision note.")
+    b_patch = b_sub.add_parser("patch", help="Patch a whiteboard via targeted text replacement.")
+    b_patch.add_argument("name", help="Board name.")
+    b_patch.add_argument("--old", required=True, help="Exact existing snippet to replace.")
+    b_patch.add_argument("--new", required=True, help="Replacement text.")
+    b_patch.add_argument("--all", dest="replace_all", action="store_true", help="Replace all occurrences.")
+    b_patch.add_argument("--note", default="", help="One-line revision note.")
     b_get = b_sub.add_parser("get", help="Read latest whiteboard state (or delta since a prior version).")
     b_get.add_argument("name", help="Board name.")
     b_get.add_argument("--since-version", type=int, default=None, help="Return diff since this version (last 3 kept).")
@@ -109,6 +127,34 @@ def build_parser() -> argparse.ArgumentParser:
 
     # mcp
     sub.add_parser("mcp", help="Launch the Unbloat stdio MCP server.")
+
+    # proxy
+    p_proxy = sub.add_parser("proxy", help="Wrap any stdio MCP server and auto-fold bulky tool responses.")
+    p_proxy.add_argument("--threshold", type=int, default=DEFAULT_PROXY_THRESHOLD_TOKENS, help="Min tokens before folding (default 400).")
+    p_proxy.add_argument("--passthrough", default="", help="Comma-separated downstream tool names to never fold.")
+    p_proxy.add_argument("--label", default=None, help="Optional server label prefix for folded slots.")
+    p_proxy.add_argument("--tool-prefix", default="", help="Optional prefix for injected unbloat_unfold/search/stats tools.")
+    p_proxy.add_argument("command", nargs=argparse.REMAINDER, help="Downstream MCP server command (prefix with --).")
+
+    # hook
+    p_hook = sub.add_parser("hook", help="Zero-touch PreToolUse/PostToolUse hook handlers and config snippets.")
+    h_sub = p_hook.add_subparsers(dest="hook_cmd", required=True)
+    h_pre = h_sub.add_parser("pre-tool", help="Read PreToolUse JSON on stdin; wrap bulky Bash commands.")
+    h_pre.add_argument("--runner", default="unbloat", help="Command prefix used to invoke unbloat.")
+    h_post = h_sub.add_parser("post-tool", help="Read PostToolUse JSON on stdin; fold bulky MCP responses.")
+    h_post.add_argument("--threshold", type=int, default=DEFAULT_HOOK_THRESHOLD_TOKENS, help="Min tokens before folding.")
+    h_snip = h_sub.add_parser("snippet", help="Print ready-to-paste JSON hook or MCP proxy config.")
+    h_snip.add_argument("--client", choices=["claude-code", "mcp-proxy"], default="claude-code")
+    h_snip.add_argument("--runner", default="unbloat", help="Command prefix used to invoke unbloat.")
+
+    # audit
+    p_audit = sub.add_parser("audit", help="Offline session bloat & prompt-cache waste auditor for JSONL transcripts.")
+    p_audit.add_argument("paths", nargs="*", help="JSONL files or directories (defaults to ~/.claude/projects).")
+    p_audit.add_argument("--provider", choices=list(PRICING_PRESETS.keys()), default="anthropic-sonnet")
+    p_audit.add_argument("--threshold", type=int, default=400, help="Min tokens for an item to count as foldable.")
+    p_audit.add_argument("--top", type=int, default=5, help="Number of top bloat bombs to list.")
+    p_audit.add_argument("--limit", type=int, default=25, help="Max transcripts when scanning default directory.")
+    p_audit.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
     return p
 
 
@@ -123,17 +169,84 @@ def main(argv: list[str] | None = None) -> int:
         run_mcp_server(root_dir=args.dir)
         return 0
 
+    if args.cmd == "proxy":
+        cmd_tokens = list(args.command)
+        if cmd_tokens and cmd_tokens[0] == "--":
+            cmd_tokens = cmd_tokens[1:]
+        if not cmd_tokens:
+            parser.error("Provide a downstream MCP server command after `unbloat proxy -- <cmd>`")
+        passthrough = {t.strip() for t in args.passthrough.split(",") if t.strip()}
+        return run_mcp_proxy(
+            command=cmd_tokens,
+            root_dir=args.dir,
+            threshold_tokens=args.threshold,
+            passthrough_tools=passthrough,
+            server_label=args.label,
+            tool_prefix=args.tool_prefix,
+        )
+
+    if args.cmd == "hook":
+        if args.hook_cmd == "snippet":
+            print(render_hook_snippet(client=args.client, runner=args.runner))
+            return 0
+        raw_in = sys.stdin.read().strip()
+        if not raw_in:
+            return 0
+        try:
+            payload = json.loads(raw_in)
+        except json.JSONDecodeError:
+            return 0
+        if not isinstance(payload, dict):
+            return 0
+        if args.hook_cmd == "pre-tool":
+            out = handle_pre_tool_bash(payload, runner=args.runner)
+        else:
+            vault = UnbloatVault(root_dir=args.dir)
+            out = handle_post_tool(payload, vault=vault, threshold_tokens=args.threshold)
+        if out is not None:
+            print(json.dumps(out, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "audit":
+        targets: list[Path] = []
+        if args.paths:
+            for raw_p in args.paths:
+                p = Path(raw_p).expanduser()
+                if p.is_dir():
+                    targets.extend(sorted(p.rglob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True))
+                elif p.is_file():
+                    targets.append(p)
+        else:
+            targets = discover_default_transcripts(limit=args.limit)
+        report = audit_transcripts(
+            targets,
+            provider=args.provider,
+            threshold_tokens=args.threshold,
+            top_n=args.top,
+        )
+        print(json.dumps(report, indent=2) if args.json else format_audit_report(report))
+        return 0
+
     vault = UnbloatVault(root_dir=args.dir)
 
     if args.cmd == "fold":
         if args.file == "-":
             content = sys.stdin.read()
-            label = args.label or "stdin"
+            res = vault.fold(
+                content=content,
+                label=args.label or "stdin",
+                budget_tokens=args.budget,
+                focus=args.focus,
+                focus_context=args.focus_context,
+            )
         else:
-            fp = Path(args.file)
-            content = fp.read_text(encoding="utf-8", errors="replace")
-            label = args.label or fp.name
-        res = vault.fold(content=content, label=label)
+            res = vault.fold_file(
+                path=args.file,
+                label=args.label,
+                budget_tokens=args.budget,
+                focus=args.focus,
+                focus_context=args.focus_context,
+            )
         print(res.rendered)
         return 0
 
@@ -158,15 +271,20 @@ def main(argv: list[str] | None = None) -> int:
         if proc.stderr:
             combined = (combined + "\n" if combined else "") + proc.stderr
         label = args.label or f"cmd:{cmd_tokens[0]}"
-        res = vault.fold(content=combined, label=label)
+        res = vault.fold(content=combined, label=label, focus=args.focus)
         print(f"[exit={proc.returncode}]")
         if res.rendered:
             print(res.rendered)
         return proc.returncode
 
     if args.cmd == "unfold":
-        s, e = _parse_range(args.lines)
-        print(vault.unfold(args.slot_id, start_line=s, end_line=e))
+        parts = [p.strip() for p in args.lines.split(",") if p.strip()]
+        if len(parts) > 1:
+            parsed = [_parse_range(p) for p in parts]
+            print(vault.unfold_ranges(args.slot_id, parsed))
+        else:
+            s, e = _parse_range(args.lines)
+            print(vault.unfold(args.slot_id, start_line=s, end_line=e))
         return 0
 
     if args.cmd == "search":
@@ -179,6 +297,16 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.board_cmd == "get":
             print(vault.board_get(args.name, since_version=args.since_version))
+            return 0
+        if args.board_cmd == "patch":
+            info = vault.board_patch(
+                args.name,
+                old_text=args.old,
+                new_text=args.new,
+                note=args.note,
+                replace_all=args.replace_all,
+            )
+            print(info["receipt"])
             return 0
         if args.board_cmd == "set":
             if args.text is not None:

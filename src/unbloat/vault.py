@@ -23,6 +23,7 @@ MAX_FOLD_BYTES = 8 * 1024 * 1024      # single payload ceiling (8 MiB)
 MAX_UNFOLD_LINES = 500                # one unfold reply ceiling (page with start/end)
 MAX_SEARCH_SECONDS = 2.0              # ReDoS / pathological-regex wall clock
 DEFAULT_MAX_VAULT_BYTES = 50 * 1024 * 1024  # auto-prune threshold (50 MiB; 0 disables)
+DEFAULT_FOCUS_MAX_LINES = 40          # bounded inline snippet for single-shot focus folding
 BOARD_SNAPSHOT_KEEP = 3               # retain last N prior board generations for delta views
 SLOT_ID_RE = re.compile(r"^s_[0-9a-f]{8,64}$")
 
@@ -238,6 +239,105 @@ class UnbloatVault:
         )
         return "\n".join([head, *spans]), changed, unchanged
 
+    @staticmethod
+    def _read_bounded_file(file_path: str | Path, max_bytes: int = MAX_FOLD_BYTES) -> tuple[str, Path]:
+        """Read a UTF-8 text file after checking existence and byte ceiling on disk."""
+        fp = Path(file_path).expanduser()
+        if not fp.exists():
+            raise FileNotFoundError(f"File not found: {file_path}")
+        if not fp.is_file():
+            raise IsADirectoryError(f"Expected a file path, got: {file_path}")
+        size = fp.stat().st_size
+        if size > max_bytes:
+            raise ValueError(
+                f"File '{fp.name}' is {size / 1048576:.1f} MiB, above the {max_bytes // 1048576} MiB fold "
+                "ceiling. Split it (e.g. `unbloat run -- head -n 50000 file.log`) or raise MAX_FOLD_BYTES."
+            )
+        return fp.read_text(encoding="utf-8", errors="replace"), fp
+
+    @staticmethod
+    def _match_windows(
+        lines: list[str],
+        query: str,
+        context_lines: int = 2,
+        max_matches: int = 12,
+        max_lines: int | None = None,
+    ) -> tuple[list[int], list[str], bool, bool]:
+        """Return (hit_indices, rendered_blocks, timed_out, lines_capped) with a ReDoS wall-clock guard."""
+        n_lines = len(lines)
+        if len(query) > 500:
+            raise ValueError("Search query longer than 500 characters; narrow the pattern.")
+        try:
+            pattern = re.compile(query, re.IGNORECASE)
+        except re.error:
+            pattern = re.compile(re.escape(query), re.IGNORECASE)
+
+        hit_indices: list[int] = []
+        timed_out = False
+        started = time.monotonic()
+        for i, ln in enumerate(lines):
+            if pattern.search(ln):
+                hit_indices.append(i)
+            if (i & 0x3FF) == 0x3FF and time.monotonic() - started > MAX_SEARCH_SECONDS:
+                timed_out = True
+                break
+
+        if not hit_indices:
+            return hit_indices, [], timed_out, False
+
+        shown = hit_indices[:max_matches]
+        windows: list[tuple[int, int]] = []
+        for idx in shown:
+            ws = max(0, idx - context_lines)
+            we = min(n_lines - 1, idx + context_lines)
+            if windows and ws <= windows[-1][1] + 1:
+                windows[-1] = (windows[-1][0], max(windows[-1][1], we))
+            else:
+                windows.append((ws, we))
+
+        blocks: list[str] = []
+        emitted = 0
+        lines_capped = False
+        for ws, we in windows:
+            if max_lines is not None and emitted >= max_lines:
+                lines_capped = True
+                break
+            chunk: list[str] = []
+            for k in range(ws, we + 1):
+                if max_lines is not None and emitted >= max_lines:
+                    lines_capped = True
+                    break
+                chunk.append(f"{'>' if pattern.search(lines[k]) else ' '}L{k + 1}: {lines[k]}")
+                emitted += 1
+            if chunk:
+                blocks.append("\n".join(chunk))
+
+        return hit_indices, blocks, timed_out, lines_capped
+
+    def fold_file(
+        self,
+        path: str | Path,
+        label: str | None = None,
+        max_outline_items: int = 26,
+        timestamp: float | None = None,
+        budget_tokens: int | None = None,
+        focus: str | None = None,
+        focus_context: int = 3,
+        focus_max_lines: int = DEFAULT_FOCUS_MAX_LINES,
+    ) -> FoldResult:
+        """Read a file directly from disk and fold it so raw bytes never enter tool-call arguments."""
+        content, fp = self._read_bounded_file(path)
+        return self.fold(
+            content=content,
+            label=label or fp.name,
+            max_outline_items=max_outline_items,
+            timestamp=timestamp,
+            budget_tokens=budget_tokens,
+            focus=focus,
+            focus_context=focus_context,
+            focus_max_lines=focus_max_lines,
+        )
+
     def fold(
         self,
         content: str,
@@ -245,6 +345,9 @@ class UnbloatVault:
         max_outline_items: int = 26,
         timestamp: float | None = None,
         budget_tokens: int | None = None,
+        focus: str | None = None,
+        focus_context: int = 3,
+        focus_max_lines: int = DEFAULT_FOCUS_MAX_LINES,
     ) -> FoldResult:
         """Fold `content` into a lossless vault slot and return a line-indexed structural map."""
         now = timestamp if timestamp is not None else time.time()
@@ -371,6 +474,31 @@ class UnbloatVault:
             f"| {n_lines} lines | {raw_tokens} -> {emitted_tokens} tok (-{pct:.1f}%)]",
             1,
         )
+
+        # Optional single-shot focus slice: inline top matching verbatim lines right inside
+        # the fold reply to avoid a second unfold round-trip when the target is already known.
+        if focus and focus.strip():
+            hits, blocks, timed_out, capped = self._match_windows(
+                lines,
+                focus.strip(),
+                context_lines=max(0, focus_context),
+                max_matches=8,
+                max_lines=max(1, min(focus_max_lines, MAX_UNFOLD_LINES)),
+            )
+            if hits and blocks:
+                suffix = " (capped)" if capped else ""
+                if timed_out:
+                    suffix += " (partial: timeout)"
+                focus_block = (
+                    f"\n[UNBLOAT:FOCUS {slot_id} | query={focus.strip()!r} | {len(hits)} matches{suffix}]\n"
+                    + "\n---\n".join(blocks)
+                )
+            else:
+                focus_block = f"\n[UNBLOAT:FOCUS {slot_id} | query={focus.strip()!r} | 0 matches]"
+            candidate_with_focus = final_rendered + focus_block
+            if count_tokens(candidate_with_focus) < raw_tokens:
+                final_rendered = candidate_with_focus
+
         emitted_tokens = count_tokens(final_rendered)
         saved = max(0, raw_tokens - emitted_tokens)
 
@@ -462,6 +590,69 @@ class UnbloatVault:
             ledger["unfold_tokens_spent"] += spent
         return out
 
+    def unfold_ranges(
+        self,
+        slot_id: str,
+        ranges: list[tuple[int, int | None]],
+        timestamp: float | None = None,
+        max_lines: int = MAX_UNFOLD_LINES,
+    ) -> str:
+        """Retrieve multiple non-contiguous 1-based line ranges in a single call (bounded by max_lines)."""
+        if not ranges:
+            raise ValueError("Provide at least one (start_line, end_line) range.")
+        if len(ranges) == 1:
+            return self.unfold(slot_id, ranges[0][0], ranges[0][1], timestamp=timestamp, max_lines=max_lines)
+
+        slot = self._read_slot(slot_id)
+        lines: list[str] = slot["lines"]
+        n_lines = len(lines)
+
+        # Normalize, sort, and merge overlapping/adjacent intervals.
+        norm: list[tuple[int, int]] = []
+        for raw_s, raw_e in ranges:
+            s = max(1, int(raw_s))
+            e = min(n_lines, int(raw_e) if raw_e is not None else min(n_lines, s + 79))
+            if s > e:
+                s = max(1, min(s, n_lines))
+                e = s
+            norm.append((s, e))
+        norm.sort()
+        merged: list[tuple[int, int]] = []
+        for s, e in norm:
+            if merged and s <= merged[-1][1] + 1:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+            else:
+                merged.append((s, e))
+
+        blocks: list[str] = []
+        total_emitted = 0
+        truncated = False
+        shown_spans: list[str] = []
+        for s, e in merged:
+            if max_lines and total_emitted >= max_lines:
+                truncated = True
+                break
+            rem = (max_lines - total_emitted) if max_lines else (e - s + 1)
+            eff_e = min(e, s + rem - 1)
+            if eff_e < e:
+                truncated = True
+            blocks.append("\n".join(f"L{idx}: {lines[idx - 1]}" for idx in range(s, eff_e + 1)))
+            shown_spans.append(f"L{s}-L{eff_e}")
+            total_emitted += eff_e - s + 1
+
+        footer = f"\n[truncated at {max_lines} total lines across batch]" if truncated else ""
+        out = (
+            f"[UNBLOAT:UNFOLD {slot_id} ({slot['label']}) | {', '.join(shown_spans)} of {n_lines}]\n"
+            + "\n---\n".join(blocks)
+            + footer
+        )
+        spent = count_tokens(out)
+        with self._ledger_update() as ledger:
+            ledger["last_turn_at"] = timestamp if timestamp is not None else time.time()
+            ledger["unfolds_count"] += 1
+            ledger["unfold_tokens_spent"] += spent
+        return out
+
     def search(
         self,
         slot_id: str,
@@ -475,23 +666,9 @@ class UnbloatVault:
         lines: list[str] = slot["lines"]
         n_lines = len(lines)
 
-        if len(query) > 500:
-            raise ValueError("Search query longer than 500 characters; narrow the pattern.")
-        try:
-            pattern = re.compile(query, re.IGNORECASE)
-        except re.error:
-            pattern = re.compile(re.escape(query), re.IGNORECASE)
-
-        # Wall-clock guard: a pathological regex must never hang the agent's turn.
-        hit_indices: list[int] = []
-        timed_out = False
-        started = time.monotonic()
-        for i, ln in enumerate(lines):
-            if pattern.search(ln):
-                hit_indices.append(i)
-            if (i & 0x3FF) == 0x3FF and time.monotonic() - started > MAX_SEARCH_SECONDS:
-                timed_out = True
-                break
+        hit_indices, blocks, timed_out, _ = self._match_windows(
+            lines, query, context_lines=context_lines, max_matches=max_matches
+        )
 
         timeout_note = ""
         if timed_out:
@@ -502,24 +679,6 @@ class UnbloatVault:
         if not hit_indices:
             out = f"[UNBLOAT:SEARCH {slot_id} | query={query!r} | 0 matches across {n_lines} lines]"
         else:
-            shown = hit_indices[:max_matches]
-            windows: list[tuple[int, int]] = []
-            for idx in shown:
-                ws = max(0, idx - context_lines)
-                we = min(n_lines - 1, idx + context_lines)
-                if windows and ws <= windows[-1][1] + 1:
-                    windows[-1] = (windows[-1][0], max(windows[-1][1], we))
-                else:
-                    windows.append((ws, we))
-
-            blocks: list[str] = []
-            for ws, we in windows:
-                chunk = [
-                    f"{'>' if pattern.search(lines[k]) else ' '}L{k + 1}: {lines[k]}"
-                    for k in range(ws, we + 1)
-                ]
-                blocks.append("\n".join(chunk))
-
             more = (
                 f"\n... (+{len(hit_indices) - max_matches} additional matches omitted)"
                 if len(hit_indices) > max_matches
@@ -573,6 +732,45 @@ class UnbloatVault:
     # -------------------------------------------------------------------------
     # Fold 2: Single Living Whiteboard (`board_set`, `board_get`, `board_list`)
     # -------------------------------------------------------------------------
+
+    def board_set_file(
+        self,
+        name: str,
+        path: str | Path,
+        note: str = "",
+        timestamp: float | None = None,
+    ) -> dict[str, Any]:
+        """Update a whiteboard directly from a file on disk without re-sending the full draft in chat."""
+        content, _ = self._read_bounded_file(path)
+        return self.board_set(name=name, content=content, note=note, timestamp=timestamp)
+
+    def board_patch(
+        self,
+        name: str,
+        old_text: str,
+        new_text: str,
+        note: str = "",
+        replace_all: bool = False,
+        timestamp: float | None = None,
+    ) -> dict[str, Any]:
+        """Apply a targeted text replacement to an existing whiteboard without re-sending the full draft."""
+        if not old_text:
+            raise ValueError("old_text must be non-empty for board patch.")
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip()).strip("-").lower() or "default"
+        path = self.boards_dir / f"{slug}.json"
+        if not path.exists():
+            raise FileNotFoundError(f"Whiteboard '{name}' does not exist.")
+        board = json.loads(path.read_text(encoding="utf-8"))
+        current = str(board["current_content"])
+        count = current.count(old_text)
+        if count == 0:
+            raise ValueError(f"old_text not found in whiteboard '{slug}'.")
+        if count > 1 and not replace_all:
+            raise ValueError(
+                f"old_text matched {count} times in whiteboard '{slug}'; include more context or pass replace_all=true."
+            )
+        updated = current.replace(old_text, new_text) if replace_all else current.replace(old_text, new_text, 1)
+        return self.board_set(name=slug, content=updated, note=note or "patched", timestamp=timestamp)
 
     def board_set(
         self,
