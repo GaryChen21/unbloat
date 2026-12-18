@@ -1,0 +1,111 @@
+{
+  "model": "glm-5.3",
+  "baseline_digest_tokens": 418,
+  "payload_tokens": 16261,
+  "summary": {
+    "raw": {
+      "fact_accuracy": 3,
+      "line_accuracy": 3,
+      "tasks": 3,
+      "prompt_tokens": 51721,
+      "api_calls": 3
+    },
+    "trunc30": {
+      "fact_accuracy": 0,
+      "line_accuracy": 0,
+      "tasks": 3,
+      "prompt_tokens": 5557,
+      "api_calls": 3
+    },
+    "unbloat": {
+      "fact_accuracy": 3,
+      "line_accuracy": 3,
+      "tasks": 3,
+      "prompt_tokens": 12850,
+      "api_calls": 6
+    }
+  },
+  "rows": [
+    {
+      "arm": "raw",
+      "task": "deadlock_code",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 17240,
+      "calls": 1,
+      "answer": "40P01@L194"
+    },
+    {
+      "arm": "raw",
+      "task": "txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 17239,
+      "calls": 1,
+      "answer": "tx_88419c@L194"
+    },
+    {
+      "arm": "raw",
+      "task": "pool_saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 17242,
+      "calls": 1,
+      "answer": "96%@L268"
+    },
+    {
+      "arm": "trunc30",
+      "task": "deadlock_code",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1852,
+      "calls": 1,
+      "answer": "No PostgreSQL error code appears in the provided logs \u2014 the excerpt is truncated (`... [TRUNCATED] ...`), and every visible record is either an HTTP ingress line or the final `worker_cycle_complete status=DEGRADED failed_batches=1`. That supervisor line indicates a failed batch but contains no SQLST"
+    },
+    {
+      "arm": "trunc30",
+      "task": "txn_id",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1851,
+      "calls": 1,
+      "answer": "No transaction ID can be determined from the provided logs. All visible requests returned **status=200**, and the only anomaly is the final line `[supervisor] worker_cycle_complete status=DEGRADED failed_batches=1`, which contains no transaction ID. Because the log is truncated (`... [TRUNCATED] ..."
+    },
+    {
+      "arm": "trunc30",
+      "task": "pool_saturation",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1854,
+      "calls": 1,
+      "answer": "The provided logs contain no connection-pool saturation metric \u2014 every visible line is an HTTP request record, and the only non-request line (`worker_cycle_complete status=DEGRADED`) reports no pool percentage. The content between the first and last blocks is truncated, so the value may exist there,"
+    },
+    {
+      "arm": "unbloat",
+      "task": "deadlock_code",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 4973,
+      "calls": 2,
+      "answer": "40P01@L194"
+    },
+    {
+      "arm": "unbloat",
+      "task": "txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 3961,
+      "calls": 2,
+      "answer": "tx_88419c@L194"
+    },
+    {
+      "arm": "unbloat",
+      "task": "pool_saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 3916,
+      "calls": 2,
+      "answer": "96%@L268"
+    }
+  ]
+}

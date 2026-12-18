@@ -132,6 +132,7 @@ class UnbloatVault:
             "searches_count": 0,
             "raw_tokens_ingested": 0,
             "folded_tokens_emitted": 0,
+            "delta_folds_count": 0,
             "unfold_tokens_spent": 0,
             "board_updates": 0,
             "board_tokens_avoided": 0,
@@ -159,12 +160,74 @@ class UnbloatVault:
     # Fold 1: Ingress Lossless Accordion Folding (`fold`, `unfold`, `search`)
     # -------------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # Fold 1.5: Delta digests (re-read a file that barely changed)
+    # ------------------------------------------------------------------
+
+    @property
+    def _label_index_path(self) -> Path:
+        return self.root / "labels.json"
+
+    def _load_label_index(self) -> dict[str, Any]:
+        try:
+            return json.loads(self._label_index_path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def _remember_label(self, label: str, slot_id: str) -> None:
+        if not label or label.startswith("branch:"):
+            return
+        with self._ledger_update() as ledger:  # reuse the lock; index write is cheap
+            index = self._load_label_index()
+            index[label] = {"slot_id": slot_id, "updated_at": ledger.get("last_turn_at", time.time())}
+            self._atomic_write(self._label_index_path, json.dumps(index))
+
+    def _previous_slot_for_label(self, label: str) -> dict[str, Any] | None:
+        entry = self._load_label_index().get(label)
+        if not entry:
+            return None
+        path = self.slots_dir / f"{entry.get('slot_id', '')}.json"
+        if not path.exists():
+            return None
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+
+    @staticmethod
+    def _delta_outline(prev_lines: list[str], new_lines: list[str], prev_slot: str, max_items: int = 12) -> tuple[str, int, int]:
+        """Return (outline_block, changed_line_count, unchanged_line_count).
+
+        A re-read of a 900-line file where 4 lines moved should not pay for a 900-line
+        outline: content addressing already knows the old body, so the digest only has to
+        describe what changed and point at the spans that did not.
+        """
+        sm = difflib.SequenceMatcher(None, prev_lines, new_lines, autojunk=False)
+        changed = 0
+        unchanged = 0
+        spans: list[str] = []
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                unchanged += i2 - i1
+                continue
+            changed += (i2 - i1) + (j2 - j1)
+            if len(spans) < max_items and j2 > j1:
+                sample = new_lines[j1].strip()[:88] if j1 < len(new_lines) else ""
+                spans.append(f"  [L{j1 + 1}-L{j2}] {tag} +{i2 - i1}/-{j2 - j1} lines | {sample}")
+        if not spans:
+            return "", 0, unchanged
+        head = (
+            f"Changed vs `{prev_slot}` ({changed} line edits, {unchanged} unchanged):"
+        )
+        return "\n".join([head, *spans]), changed, unchanged
+
     def fold(
         self,
         content: str,
         label: str = "payload",
         max_outline_items: int = 26,
         timestamp: float | None = None,
+        budget_tokens: int | None = None,
     ) -> FoldResult:
         """Fold `content` into a lossless vault slot and return a line-indexed structural map."""
         now = timestamp if timestamp is not None else time.time()
@@ -215,13 +278,57 @@ class UnbloatVault:
                 f"or `unbloat search {slot_id} \"<pattern>\"`"
             )
         else:
-            outline_block = "\n".join(digest.summary_lines)
-            body = (
-                f"[UNBLOAT:{slot_id} | label={label} | type={digest.content_type} | {n_lines} lines]\n"
-                f"{outline_block}\n"
-                f"Recall verbatim lines on demand: `unbloat unfold {slot_id} <start>-<end>` "
-                f"| Search: `unbloat search {slot_id} \"<query>\"`"
-            )
+            # Candidate 1: full structural outline (optionally shrunk to a token budget).
+            def _full_body(items: int) -> str:
+                d = digest if items >= max_outline_items else build_structural_digest(
+                    content, source_hint=label, max_outline_items=items
+                )
+                return (
+                    f"[UNBLOAT:{slot_id} | label={label} | type={digest.content_type} | {n_lines} lines]\n"
+                    + "\n".join(d.summary_lines)
+                    + f"\nRecall verbatim lines on demand: `unbloat unfold {slot_id} <start>-<end>` "
+                    + f"| Search: `unbloat search {slot_id} \"<query>\"`"
+                )
+
+            candidates: list[str] = [_full_body(max_outline_items)]
+            budget_met = True
+            if budget_tokens:
+                ladder = [i for i in (13, 7, 3, 1, 0) if i < max_outline_items]
+                for items in ladder:
+                    cand = _full_body(items)
+                    if count_tokens(cand) <= budget_tokens:
+                        candidates[0] = cand
+                        break
+                else:
+                    candidates[0] = _full_body(0)
+                if count_tokens(candidates[0]) > budget_tokens:
+                    # The header + recall footer is the irreducible floor; say so instead of lying.
+                    candidates[0] = candidates[0].replace(
+                        f"| {n_lines} lines]",
+                        f"| {n_lines} lines | budget {budget_tokens} exceeded: floor is "
+                        f"{count_tokens(candidates[0])} tok]",
+                        1,
+                    )
+                    budget_met = False
+
+            # Candidate 2: delta digest — the payload is mostly a re-read of a known slot.
+            prev_slot = self._previous_slot_for_label(label)
+            if prev_slot and prev_slot.get("lines") and prev_slot.get("slot_id") != slot_id:
+                delta_block, changed, unchanged = self._delta_outline(
+                    prev_slot["lines"], lines, prev_slot["slot_id"]
+                )
+                if delta_block and unchanged >= 0.5 * max(1, n_lines) and changed:
+                    candidates.append(
+                        f"[UNBLOAT:{slot_id} | label={label} | type={digest.content_type} | {n_lines} lines]\n"
+                        f"{delta_block}\n"
+                        f"Unchanged lines are already indexed in `{prev_slot['slot_id']}`; new/changed lines "
+                        f"live in `{slot_id}`. Unfold either slot with `unbloat unfold <slot> <start>-<end>`."
+                    )
+
+            body = min(candidates, key=count_tokens)
+            if budget_tokens:
+                budgeted = [c for c in candidates if count_tokens(c) <= budget_tokens]
+                body = budgeted[0] if budgeted else min(candidates, key=count_tokens)
 
         emitted_tokens = count_tokens(body)
         # Safety check: if structural map is somehow not smaller than raw, return raw inline
@@ -264,11 +371,14 @@ class UnbloatVault:
             }
             self._atomic_write(slot_path, json.dumps(record, ensure_ascii=False))
 
+        self._remember_label(label, slot_id)
         with self._ledger_update() as ledger:
             ledger["last_turn_at"] = now
             ledger["folds_count"] += 1
             ledger["raw_tokens_ingested"] += raw_tokens
             ledger["folded_tokens_emitted"] += emitted_tokens
+            if body.startswith(f"[UNBLOAT:{slot_id} |") and "Changed vs" in body:
+                ledger["delta_folds_count"] = int(ledger.get("delta_folds_count", 0)) + 1
 
         return FoldResult(
             slot_id=slot_id,
@@ -449,10 +559,11 @@ class UnbloatVault:
         path = self.boards_dir / f"{slug}.json"
         new_tokens = count_tokens(content)
 
+        prev_content: str | None = None
         if path.exists():
             board = json.loads(path.read_text(encoding="utf-8"))
 
-            prev_content: str = board["current_content"]
+            prev_content = board["current_content"]
             prev_tokens: int = board["current_tokens"]
             version = int(board["version"]) + 1
             diff_lines = list(
@@ -493,6 +604,7 @@ class UnbloatVault:
             "line_count": len(content.splitlines()),
             "delta_summary": delta_summary,
             "current_content": content,
+            "previous_content": prev_content,
             "history": history[-15:],
         }
         self._atomic_write(path, json.dumps(record, indent=2, ensure_ascii=False))
@@ -517,15 +629,53 @@ class UnbloatVault:
             "receipt": receipt,
         }
 
-    def board_get(self, name: str) -> str:
+    def board_get(self, name: str, since_version: int | None = None) -> str:
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip()).strip("-").lower() or "default"
         path = self.boards_dir / f"{slug}.json"
         if not path.exists():
             raise KeyError(f"Whiteboard '{slug}' not found.")
         board = json.loads(path.read_text(encoding="utf-8"))
+        if since_version is not None:
+            return self._board_delta(slug, board, int(since_version))
         return (
             f"[UNBLOAT:BOARD {slug} v{board['version']} (latest) | {board['line_count']} lines]\n"
             f"{board['current_content']}"
+        )
+
+    def _board_delta(self, slug: str, board: dict[str, Any], since_version: int) -> str:
+        """Return only what changed since v<since_version>, not the whole artifact again.
+
+        Re-pasting a 400-line draft to read its 6 changed lines is the same quadratic tax
+        the fold removes from logs — boards deserve the same treatment. Only the previous
+        generation is retained, so an older `since` falls back to the full state and says so.
+        """
+        current = int(board["version"])
+        if since_version >= current:
+            return f"[UNBLOAT:BOARD {slug} v{current} | no changes since v{since_version}]"
+        prev_content = board.get("previous_content")
+        if since_version != current - 1 or prev_content is None:
+            return (
+                f"[UNBLOAT:BOARD {slug} v{current} | FULL STATE (delta only available for v{current - 1})\n"
+                f"{board['current_content']}"
+            )
+        diff_lines = [
+            ln
+            for ln in difflib.unified_diff(
+                prev_content.splitlines(),
+                board["current_content"].splitlines(),
+                fromfile=f"v{since_version}",
+                tofile=f"v{current}",
+                lineterm="",
+                n=1,
+            )
+            if not ln.startswith(("---", "+++"))
+        ]
+        if not diff_lines:
+            return f"[UNBLOAT:BOARD {slug} v{current} | no textual delta vs v{since_version}]"
+        return (
+            f"[UNBLOAT:BOARD {slug} v{current} | DELTA v{since_version} -> v{current} "
+            f"({board.get('delta_summary', '')} | full latest: board_get {slug})]\n"
+            + "\n".join(diff_lines)
         )
 
     def list_boards(self) -> list[dict[str, Any]]:
@@ -771,6 +921,7 @@ class UnbloatVault:
             "active_boards": len(list(self.boards_dir.glob("*.json"))),
             "branches_tracked": len(list(self.branches_dir.glob("*.json"))),
             "folds_count": int(ledger["folds_count"]),
+            "delta_folds_count": int(ledger.get("delta_folds_count", 0)),
             "unfolds_count": int(ledger["unfolds_count"]),
             "searches_count": int(ledger["searches_count"]),
             "raw_tokens_ingested": raw_in,

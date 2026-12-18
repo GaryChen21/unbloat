@@ -78,6 +78,44 @@ Full methodology, mathematical proofs, datasets, and raw JSON outputs are publis
 
 ---
 
+### Study 3: Head-to-Head Strategy Comparison (same harness, 5 workloads, 24 evidence checks)
+
+Every arm below runs through **one** simulator, bills its own tool calls and summarization calls,
+and is scored on whether it can still reach the exact line it needs.
+
+| Strategy (arm) | Input tokens | Peak context | Claude 5m cost | Uncached cost | Evidence retained | Cache thrash |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Raw full context (baseline) | 2,882,473 | 91,960 | $2.2587 | $5.7650 | **24/24 (100%)** | 0 |
+| Head-20 + tail-10 truncation | 855,287 | 18,208 | $0.6798 | $1.7106 | 0/24 (0%) | 0 |
+| Middle-out 50% | 1,749,014 | 46,056 | $1.3808 | $3.4979 | 10/24 (42%) | 0 |
+| Periodic LLM summarization (`/compact` style) | 318,566 | 6,423 | $0.4419 | $0.6371 | 5/24 (21%) | **23** |
+| Retrieval-only RAG context | **282,036** | 8,490 | $0.9021 | **$0.5641** | 6/24 (25%) | **86** |
+| **Unbloat 0.2 (fold/unfold/board/branch)** | 332,702 | 7,176 | $0.2849 | $0.6654 | **24/24 (100%)** | 7 |
+| **Unbloat 0.3 (+ delta digests, board deltas)** | **313,356** | **4,826** | **$0.2625** | $0.6268 | **24/24 (100%)** | 7 |
+
+Read the trade-off honestly:
+
+- **Cheapest per token is not cheapest per answer.** RAG posts the fewest tokens (282k) but costs 3.4× more than Unbloat on a caching provider because it rewrites the prefix on nearly every turn (86 hot-cache invalidations), and it keeps only **25%** of the required evidence.
+- **Per retained evidence unit** (cost ÷ evidence retained) is the fair axis, computed on the same pricing column: Claude 5m — Unbloat 0.3 **$0.0109**, raw $0.0941, summarization $0.0884, RAG $0.1504, truncation ∞ (keeps nothing). Uncached — Unbloat $0.0261 vs RAG $0.0940. So Unbloat is **3.6–13.8× cheaper per unit of correct context** than the next best arm, depending on whether the provider caches.
+- **Re-read loops are where delta digests pay.** On the dedicated `reread_coding_loop` workload (patch 2 lines, re-read a 900-line module, ×8): Unbloat 0.2 used **32,273** tokens, Unbloat 0.3 **12,927** (−60%) — same 100% evidence retention, and matching the *lossy* summarization arm's cost while keeping every line.
+
+*Arms 2–5 are faithful re-implementations of the documented strategies (head/tail, middle-out, `/compact`-style summarization, retrieval-only context management) executed in this harness. No vendor binary is bundled or benchmarked; if you want your tool measured here, the arm interface is one function.*
+
+### Study 4: Live Blind Parity Check (`glm-5.3`, server-reported usage)
+
+Same 340-line incident log, three forensic questions (error code, transaction id, pool saturation — each requiring both the fact and its exact line number). The folded arm gets the digest plus **one** `unfold` round-trip, and both calls are billed.
+
+| Arm | Correct answers | Prompt tokens | API calls |
+| :--- | :--- | ---: | ---: |
+| Raw full log | **3/3** | 51,721 | 3 |
+| Head/tail 30 lines | 0/3 | 5,557 | 3 |
+| **Unbloat (digest + unfold)** | **3/3** | **12,850 (−75.2%)** | 6 |
+
+Reproduce: `python benchmarks/compare_strategies.py` and `LIVE_BASE_URL=... LIVE_API_KEY=... python benchmarks/live_parity_check.py`.
+Raw JSON: [`benchmarks/results/strategy_comparison.json`](./benchmarks/results/strategy_comparison.json), [`benchmarks/results/live_parity_check.json`](./benchmarks/results/live_parity_check.json).
+
+---
+
 ## How The 4 Unbloat Folds Work
 
 ```mermaid

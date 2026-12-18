@@ -26,7 +26,8 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "content": {"type": "string", "description": "Raw payload to fold losslessly."},
-                "label": {"type": "string", "description": "Source filename, command, or label (e.g. 'server.log' or 'auth.py')."},
+                "label": {"type": "string", "description": "Source filename, command, or label (e.g. 'server.log' or 'auth.py'). Re-folding the same label emits a DELTA digest instead of a full outline."},
+                "budget_tokens": {"type": "integer", "description": "Optional hard ceiling for the returned digest; the outline shrinks to fit."},
             },
             "required": ["content"],
         },
@@ -70,6 +71,7 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "name": {"type": "string", "description": "Board identifier (required for 'set' and 'get')."},
                 "content": {"type": "string", "description": "Latest full artifact content (required for 'set')."},
                 "note": {"type": "string", "description": "Optional one-line revision summary."},
+                "since_version": {"type": "integer", "description": "For 'get': return only the diff since this version (previous generation only)."},
             },
             "required": ["action"],
         },
@@ -203,9 +205,11 @@ class UnbloatMCPServer:
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> str:
         if name == "unbloat_fold":
+            budget = args.get("budget_tokens")
             res = self.vault.fold(
                 content=str(args.get("content", "")),
                 label=str(args.get("label", "payload")),
+                budget_tokens=int(budget) if budget else None,
             )
             return res.rendered
 
@@ -228,7 +232,8 @@ class UnbloatMCPServer:
                 return json.dumps(self.vault.list_boards(), indent=2)
             bname = str(args.get("name", "default"))
             if action == "get":
-                return self.vault.board_get(bname)
+                since = args.get("since_version")
+                return self.vault.board_get(bname, since_version=int(since) if since is not None else None)
             if action == "set":
                 info = self.vault.board_set(
                     name=bname,

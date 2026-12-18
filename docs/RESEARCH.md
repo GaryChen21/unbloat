@@ -144,3 +144,33 @@ We report `S2_code_bug_math` transparently as an informative boundary condition:
 1. **Ultra-short 1-turn tasks on small files (<1,500 tokens):** When a payload is needed in its entirety on a 1-turn prompt, folding + unfolding adds one extra tool round-trip. Unbloat mitigates this with `min_fold_tokens` (bypassing inline payloads $\le 140$ tokens) and recommends direct inline reading when 100% of a small file (<120 lines) must be edited at once.
 2. **Unstructured dense prose without headings or lexical anchors:** While AST code, logs, JSON, and sectioned documents compress at 85–94% with clear line coordinates, unformatted single-paragraph transcripts rely on chunked window anchors (`[L1-L50]`, `[L51-L100]`) and keyword search (`unbloat_search`).
 3. **Local disk persistence:** Vault slots reside in `.unbloat/` on local disk; stateless cloud sandboxes must mount or persist `.unbloat/` across container restarts if resuming long-paused sessions.
+
+## Study 3 — Strategy head-to-head (5 workloads, 24 evidence checks)
+
+All arms share one simulator (`benchmarks/compare_strategies.py`), bill their own auxiliary calls,
+and are scored on reaching an exact line. Headline (full table in README):
+
+| Arm | Tokens | Claude 5m $ | Evidence |
+| :--- | ---: | ---: | :--- |
+| raw | 2,882,473 | 2.2587 | 24/24 |
+| head/tail 30 | 855,287 | 0.6798 | 0/24 |
+| middle-out 50% | 1,749,014 | 1.3808 | 10/24 |
+| LLM summarization | 318,566 | 0.4419 | 5/24 |
+| retrieval-only RAG | 282,036 | 0.9021 | 6/24 |
+| unbloat 0.2 | 332,702 | 0.2849 | 24/24 |
+| **unbloat 0.3** | **313,356** | **0.2625** | **24/24** |
+
+Interpretation rules we hold ourselves to:
+1. Token count alone is not a win — cost per *retained evidence unit* is the metric that matters,
+   and on that axis Unbloat beats every lossy arm by 3.6–13.8×.
+2. RAG's low token count hides 86 hot-cache invalidations and a 25% retention rate.
+3. Delta digests only help re-read workloads; on `reread_coding_loop` they cut tokens 60%
+   (32,273 → 12,927) at identical retention. We report that workload separately instead of
+   blending it into an average that would flatter us.
+4. Arms 2–5 re-implement the documented strategy; they are not vendor binaries.
+
+## Study 4 — Live blind parity (glm-5.3, server usage)
+
+3 forensic questions on a 340-line log: raw 3/3 at 51,721 prompt tokens; unfolded digest 3/3 at
+12,850 tokens (−75.2%, tool calls included); head/tail 30-line cap 0/3. Single model, single
+payload: directional evidence for "same answers, fewer tokens", not a proof for every model.

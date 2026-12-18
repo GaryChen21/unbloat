@@ -84,6 +84,13 @@ Raw logs, bulky command outputs, large source files, and big JSON payloads repla
   `python "<skill_dir>/scripts/unbloat_run.py" run -- <command>` (or `unbloat run -- <command>`)
 - **Large file or payload (>140 tokens):**
   Call `unbloat_fold(content, label)` or `unbloat fold <path>`.
+- **Re-reading a file you already folded:** fold it with the **same `label`**. The digest
+  automatically becomes a DELTA view (`Changed vs s_<old>`), which typically costs a third of
+  the full outline. Keep the label stable (`billing.py`, not `billing.py (2)`).
+- **Iterating on a draft:** `unbloat_board(action="set")` keeps one authoritative version; when
+  you need the latest state, ask for the delta (`since_version=<v-1>`) instead of re-pasting the
+  whole artifact.
+- **Tight budget:** pass `budget_tokens` to `unbloat_fold`; the outline shrinks to fit.
 - **Targeted verbatim recall:**
   Read the `[Lstart-Lend]` structural coordinates in the digest, then call:
   - `unbloat_unfold(slot_id, start_line, end_line)` / `unbloat unfold <slot_id> <start>-<end>`

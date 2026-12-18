@@ -264,6 +264,48 @@ class TestContextUnbloat(unittest.TestCase):
                 f"{name} differs between src/ and the bundled skill copy",
             )
 
+    def test_reread_emits_delta_digest_and_stays_lossless(self) -> None:
+        base = "\n".join(f"def fn_{i}(x):\n    return x + {i}\n" for i in range(90))
+        first = self.vault.fold(base, label="mod.py")
+        self.assertTrue(first.folded)
+        edited = base.replace("return x + 7", "return x + 777")
+        second = self.vault.fold(edited, label="mod.py")
+        self.assertTrue(second.folded)
+        self.assertIn("Changed vs", second.rendered)
+        self.assertLess(second.emitted_tokens, first.emitted_tokens)
+        # lossless: the edited line is retrievable verbatim from the new slot
+        self.assertIn("return x + 777", self.vault.unfold(second.slot_id, start_line=1, end_line=400))
+        # ...and the original line from the first slot
+        self.assertIn("return x + 7", self.vault.unfold(first.slot_id, start_line=1, end_line=400))
+
+    def test_first_fold_of_a_label_is_not_a_delta(self) -> None:
+        payload = self._big_payload("fresh")
+        res = self.vault.fold(payload, label="fresh.txt")
+        self.assertNotIn("Changed vs", res.rendered)
+
+    def test_budget_tokens_shrinks_the_digest(self) -> None:
+        payload = "\n".join(f"def handler_{i}(event):\n    return event + {i}" for i in range(200))
+        tight = self.vault.fold(payload, label="big.py", budget_tokens=180)
+        roomy = self.vault.fold(payload + "\n# variant", label="big2.py")
+        self.assertLessEqual(tight.emitted_tokens, 180)
+        self.assertLess(tight.emitted_tokens, roomy.emitted_tokens)
+        # an impossible budget is reported as a floor, never silently ignored
+        tiny = self.vault.fold(payload + "\n# tiny", label="big3.py", budget_tokens=40)
+        self.assertTrue(tiny.emitted_tokens <= 40 or "budget 40 exceeded" in tiny.rendered)
+
+    def test_board_delta_view_is_smaller_than_full_state(self) -> None:
+        v1 = "\n".join(f"line {i}" for i in range(80))
+        v2 = v1.replace("line 40", "line 40 CHANGED")
+        self.vault.board_set("spec", v1, note="v1")
+        self.vault.board_set("spec", v2, note="v2")
+        delta = self.vault.board_get("spec", since_version=1)
+        full = self.vault.board_get("spec")
+        self.assertIn("DELTA v1 -> v2", delta)
+        self.assertIn("+line 40 CHANGED", delta)
+        self.assertLess(count_tokens(delta), count_tokens(full))
+        # an unavailable generation falls back to the full state, never a wrong diff
+        self.assertIn("FULL STATE", self.vault.board_get("spec", since_version=1 - 1))
+
     def test_cli_roundtrip(self) -> None:
         sample = Path(self.tmp.name) / "sample.md"
         sample.write_text(
