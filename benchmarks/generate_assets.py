@@ -123,7 +123,7 @@ def build_01_gemini4_hero() -> None:
     img, draw = _new_canvas()
     _header(
         draw,
-        "STUDY 6  ·  LIVE GEMINI 4 BENCHMARK",
+        "STUDY 6  ·  SINGLE-SHOT LIVE PARITY",
         f"Unbloat 0.5.0: -{red_pct}% Prompt Tokens, 100% Accuracy",
         "3 payloads (340-line log · 203-line Python · 502-line JSON) · 9 forensic questions · 1 single-shot call per model",
     )

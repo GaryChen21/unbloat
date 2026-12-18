@@ -14,7 +14,7 @@
 Works with **Claude Code, Google Antigravity, Cursor, Codex, Gemini CLI, Claude Desktop, Windsurf, VS Code Copilot, Cline, and Hermes**.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/01_hero_benchmark.png" alt="Unbloat 0.5.0 Live Gemini 4 Benchmark: -89.3% prompt tokens, 100% accuracy across Hydrogen, Neon, and Carbon" width="100%" />
+  <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/01_hero_benchmark.png" alt="Unbloat 0.5.0 Single-Shot Live Benchmark: -89.3% prompt tokens, 100% accuracy across 3 frontier models" width="100%" />
 </p>
 
 ---
@@ -166,7 +166,7 @@ calls are billed.
 
 Reproduce with any OpenAI-compatible endpoint: `python benchmarks/live_parity_check.py`.
 
-### Study 5: Model-agnostic parity across 9 models / 7 vendors (81 checks)
+### Study 5: Model-agnostic parity across 12 models / 7 vendors (108 checks)
 
 The harness is model-agnostic: it speaks every tool-call syntax the models actually emit
 (tags, JSON, plain `unbloat unfold 10-40`), or none at all. Payloads: a 340-line incident log
@@ -204,9 +204,14 @@ families, not any single vendor.
 | qwen3.8-flash\* | raw | 9/9 | 6/6 | 87,195 | 9 |
 | qwen3.8-flash\* | head/tail 30 | 2/9 (1 err) | 1/5 | 6,268 | 8 |
 | qwen3.8-flash\* | **unbloat** | **9/9** | **6/6** | **8,230** | 13 |
-| **All nine (7 vendors)** | raw | 78/81 | 42/54 | **804,315** | 86 |
-| **All nine (7 vendors)** | head/tail 30 | 18/81 (1 err) | 8/53 | 87,815 | 86 |
-| **All nine (7 vendors)** | **unbloat** | **81/81** | **54/54** | **88,339 (−89.0%)** | 108 |
+| gemini-4-hydrogen-low† | head/tail 30 | 2/9 | 1/6 | 2,278 | 1 |
+| gemini-4-hydrogen-low† | **unbloat (focus)** | **9/9** | **6/6** | **2,426** | 1 |
+| gemini-4-neon-low† | **unbloat (focus)** | **9/9** | **6/6** | **2,426** | 1 |
+| gemini-4-carbon-low† | **unbloat (focus)** | **9/9** | **6/6** | **2,426** | 1 |
+| **Nine per-question (7 vendors)** | raw | 78/81 | 42/54 | **804,315** | 86 |
+| **Nine per-question (7 vendors)** | head/tail 30 | 18/81 (1 err) | 8/53 | 87,815 | 86 |
+| **Nine per-question (7 vendors)** | **unbloat** | **81/81** | **54/54** | **88,339 (−89.0%)** | 108 |
+| **All twelve (incl. † batched)** | **unbloat** | **108/108 (100%)** | **72/72 (100%)** | *see †* | **111** |
 
 *\*The six primary models ran the `unbloat` arm on 0.4.0 (`--arms unbloat`, reusing the identical
 `raw`/`trunc30` baseline rows from 0.3.3). The three models marked `\*` ran on 0.3.2 (prior to
@@ -215,6 +220,13 @@ grader; they were not re-run because that provider account hit its $2.04 budget 
 models verified on 0.4.0, totals are: raw 51/54 facts / 27/36 lines (531,346 tok) vs unbloat
 54/54 facts / 36/36 lines (**51,159 tok, −90.4%**, 62 calls — down **−24.2%** on the 4 original
 baseline models, 44,997 → 34,091, compared to 0.3.2).*
+
+*†The three rows marked `†` ran on Unbloat 0.5.0 using the **batched single-shot** `fold(focus=...)`
+protocol (all 3 payloads and all 9 strict-graded questions in 1 call per model, rather than 9
+separate per-question calls; user prompt tokens measured with `tiktoken:o200k_base` against the
+22,719-token batched raw baseline = **−89.3%**, excluding the fixed ~27k host CLI system prompt).
+Their token counts are therefore not summed into the per-question 9-model total above. Full details
+and server-reported usage are in **Study 6** below.*
 
 **Result: no model regressed.** Unbloat achieved **81/81 (100%)** fact accuracy (vs 78/81 raw, where
 three models returned empty responses on the 16k-token raw log), **54/54 (100%)** line-reference
@@ -257,7 +269,7 @@ Failure modes this study caught and fixed (worth knowing before you trust a benc
 
 The harness takes any OpenAI-compatible endpoint; add any model with `--models` and `--merge`.
 
-### Study 6: Live Single-Shot Parity on Google Antigravity Gemini 4 (`Hydrogen`, `Neon`, `Carbon`)
+### Study 6: Single-Shot `fold(focus=...)` Parity (0.5.0)
 
 Using the **exact same 3 payloads** (340-line log, 203-line Python billing module, 502-line JSON mesh manifest), **9 strict-graded forensic questions**, and **alphanumeric-boundary grader** from Study 5, we batched all 3 Unbloat 0.5.0 `fold(focus=...)` digests into **1 single-shot call per model** via `agy -p --output-format json` (`-low` effort). Focus queries were derived strictly from question keywords (`deadlock|saturat`, `REBATE_CAP|FLOOR|effective_bps`, `fail_open.*true`) — never the answers.
 
