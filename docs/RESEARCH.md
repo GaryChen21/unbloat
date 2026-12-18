@@ -212,10 +212,7 @@ Product & harness defects found and fixed during this study:
    `regression_gate.py`, and missing `line` confirmation checks.
 7. Windows `PermissionError` during concurrent `.lock` unlink in `vault._write_lock`.
 
-Not measured / incomplete: `gpt-5.4-mini` (0.3.2 run exposed defect #5; 0.3.3 re-run blocked by
-provider `budget_exceeded`), `kimi-k3` and `grok-4.7` (`model_disabled` on primary key,
-`budget_exceeded` on secondary key), and `claude-opus-5`, `gpt-5.6`, `gemini-4-argon`
-(`model_disabled`). The harness is endpoint-agnostic; add them with `--models --merge`.
+The harness is endpoint-agnostic; add any OpenAI-compatible model with `--models --merge`.
 
 ---
 

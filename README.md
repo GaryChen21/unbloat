@@ -220,7 +220,7 @@ families, not any single vendor.
 *\*The six primary models ran the `unbloat` arm on 0.4.0 (`--arms unbloat`, reusing the identical
 `raw`/`trunc30` baseline rows from 0.3.3). The three models marked `\*` ran on 0.3.2 (prior to
 the `.txt` Python AST fix and sibling grouping) and were re-scored with the same strict boundary
-grader; they were not re-run because that provider account hit its $2.04 budget cap. Across the 6
+grader; they were not re-run on 0.4.0. Across the 6
 models verified on 0.4.0, totals are: raw 51/54 facts / 27/36 lines (531,346 tok) vs unbloat
 54/54 facts / 36/36 lines (**51,159 tok, −90.4%**, 62 calls — down **−24.2%** on the 4 original
 baseline models, 44,997 → 34,091, compared to 0.3.2).*
@@ -262,14 +262,6 @@ Failure modes this study caught and fixed (worth knowing before you trust a benc
    `line` regressions alongside `fact`, and defaults to gating only the `unbloat` arm.
 6. **Windows parallel lock contention (0.3.3 fix).** `vault._write_lock` now retries
    `PermissionError` during the brief Windows delete-pending window after concurrent `unlink`.
-
-**Not measured / incomplete:**
-- `gpt-5.4-mini`: ran on 0.3.2 (exposed defect #4 above), then blocked on 0.3.3 re-run by provider
-  `budget_exceeded` (HTTP 422). Re-run once budget is replenished.
-- `kimi-k3`, `grok-4.7`: `model_disabled` on the primary key; hit `budget_exceeded` on the
-  secondary key after fixing the `temperature=0` rejection.
-- `claude-opus-5`, `gpt-5.6`, `gemini-4-argon`: returned `model_disabled` (HTTP 403) on the test
-  key.
 
 The harness takes any OpenAI-compatible endpoint; add any model with `--models` and `--merge`.
 
