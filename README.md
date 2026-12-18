@@ -101,6 +101,36 @@ Read the trade-off honestly:
 
 *Arms 2–5 are faithful re-implementations of the documented strategies (head/tail, middle-out, `/compact`-style summarization, retrieval-only context management) executed in this harness. No vendor binary is bundled or benchmarked; if you want your tool measured here, the arm interface is one function.*
 
+### Study 5: Multi-Model Live Parity (4 models × 3 payloads × 3 questions = 36 checks)
+
+Same harness for every arm; folded arms get up to two tool round-trips (`unfold`/`search`) and are billed for them. Payloads: a 340-line incident log (16,261 tok), a 203-line Python billing module, and a 45-service JSON mesh manifest.
+
+| Model | Arm | Facts correct | Line refs correct | Prompt tokens | Calls |
+| :--- | :--- | :--- | :--- | ---: | ---: |
+| glm-5.3 | raw | 9/9 | 5/6 | 91,538 | 10 |
+| glm-5.3 | head/tail 30 | 3/9 | 1/6 | 9,563 | 9 |
+| glm-5.3 | **unbloat** | **9/9** | **6/6** | **10,084** | 12 |
+| glm-5.3-flash | raw | 8/9 | 3/6 | 108,791 | 11 |
+| glm-5.3-flash | head/tail 30 | 4/9 | 1/6 | 10,937 | 11 |
+| glm-5.3-flash | **unbloat** | **9/9** | **6/6** | **12,760** | 13 |
+| deepseek-v4-pro | raw | 9/9 | 5/6 | 74,276 | 9 |
+| deepseek-v4-pro | head/tail 30 | 3/9 | 1/6 | 9,554 | 9 |
+| deepseek-v4-pro | **unbloat** | **9/9** | **6/6** | **14,139** | 15 |
+| kimi-k2.8 | raw | 9/9 | 5/6 | 108,835 | 11 |
+| kimi-k2.8 | head/tail 30 | 3/9 | 1/6 | 9,599 | 9 |
+| kimi-k2.8 | **unbloat** | 8/9 | 5/6 | **10,446** | 12 |
+| **All four** | raw | 35/36 | 18/24 | **383,440** | 41 |
+| **All four** | head/tail 30 | 13/36 | 4/24 | 39,653 | 38 |
+| **All four** | **unbloat** | **35/36** | **23/24** | **47,429 (−87.6%)** | 52 |
+
+What this says, including the parts that are not flattering:
+
+- **Parity on facts (35/36 vs 35/36) with 87.6% fewer prompt tokens, and better line precision (23/24 vs 18/24)** — the folded arm points at (or unfolds) the right line more often than the raw arm, because the digest hands it explicit `[Lstart-Lend]` anchors.
+- **It is not 36/36.** One kimi-k2.8 question came back wrong in the folded arm while the raw arm got it. Sample size 36 is enough to show parity, not to prove it for every task.
+- **Tool calls cost tokens**: 52 vs 41 calls. The win is that each call carries 400–1,200 tokens instead of 16,000.
+- **Claude and GPT arms could not run**: the API key used for this run returned `model_disabled` for `claude-sonnet-5`, `claude-opus-5`, `gpt-5.6`, `kimi-k3`, and `gemini-4-argon`. Those cells are empty because they were **not measured**, not because they failed the task.
+- Normalised per correct fact: raw **10,955** tokens, head/tail 30 **3,050**, Unbloat **1,355** — **8.1× cheaper per correct answer than raw context**.
+
 ### Study 4: Live Blind Parity Check (`glm-5.3`, server-reported usage)
 
 Same 340-line incident log, three forensic questions (error code, transaction id, pool saturation — each requiring both the fact and its exact line number). The folded arm gets the digest plus **one** `unfold` round-trip, and both calls are billed.

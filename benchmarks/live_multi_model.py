@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Multi-model, multi-payload live parity check for Unbloat.
+
+For every (model, payload, question) it compares three arms:
+
+  raw      – whole payload in the prompt
+  trunc30  – head 20 + tail 10 lines
+  unbloat  – folded digest, plus ONE unfold round-trip when the model asks for exact lines
+             (both calls billed, so the arm pays for its own tool use)
+
+Ground truth is extracted mechanically from the payload. Nothing is hard-coded per model.
+
+Usage:
+  LIVE_BASE_URL=https://api.tokenflow.id/v1 LIVE_API_KEY=... \
+  python benchmarks/live_multi_model.py --models glm-5.3,claude-sonnet-5 --payloads log,code,json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "benchmarks"))
+
+from unbloat.tokenizer import count_tokens  # noqa: E402
+from unbloat.vault import UnbloatVault  # noqa: E402
+
+from datasets.workloads import (  # noqa: E402
+    make_json_cluster_manifest,
+    make_microservice_log,
+    make_python_billing_module,
+)
+
+
+@dataclass
+class Task:
+    name: str
+    question: str
+    needle: str
+    line_no: int | None = None
+
+
+def _post(url: str, key: str, model: str, messages: list[dict], max_tokens: int = 3000) -> dict:
+    body = json.dumps(
+        {"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
+    ).encode()
+    req = urllib.request.Request(
+        url.rstrip("/") + "/chat/completions",
+        data=body,
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "User-Agent": "unbloat-parity/0.3 (+https://github.com/GaryChen21/unbloat)",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=240) as fh:
+        return json.loads(fh.read().decode())
+
+
+def _lineno(lines: list[str], predicate) -> int:
+    for i, ln in enumerate(lines, start=1):
+        if predicate(ln):
+            return i
+    return 1
+
+
+def build_payload(kind: str) -> tuple[str, str, list[Task]]:
+    if kind == "log":
+        payload = make_microservice_log(340, 194, "PG_DEADLOCK_40P01", "tx_88419c", 4750, 268, 96)
+        lines = payload.splitlines()
+        tasks = [
+            Task("log.deadlock_code", "Which exact PostgreSQL error code appears, and on which line? Answer strictly as <code>@L<number>.", "40P01",
+                 _lineno(lines, lambda l: "40P01" in l)),
+            Task("log.txn_id", "Which transaction id is implicated, and on which line? Answer strictly as <transaction_id>@L<number>.", "tx_88419c",
+                 _lineno(lines, lambda l: "tx_88419c" in l)),
+            Task("log.saturation", "What connection-pool saturation percentage is reported, and on which line? Answer strictly as NN%@L<number>.", "96%",
+                 _lineno(lines, lambda l: "96%" in l and "saturat" in l.lower())),
+        ]
+        return "log", payload, tasks
+
+    if kind == "code":
+        payload = make_python_billing_module()
+        lines = payload.splitlines()
+        tasks = [
+            Task("code.cap", "Which constant caps the rebate and what is its exact integer value? Answer strictly as NAME=VALUE@L<number>.", "MAX_REBATE_CAP_CENTS=250000",
+                 _lineno(lines, lambda l: "MAX_REBATE_CAP_CENTS" in l and "=" in l)),
+            Task("code.divisor", "In compute_tiered_rebate, what integer divisor is applied to gross_subtotal_cents * effective_bps? Answer strictly as DIVISOR=<n>@L<number>.", "DIVISOR=1000",
+                 _lineno(lines, lambda l: "cls" not in l and ("// 1000" in l or "/ 1000" in l))),
+            Task("code.floor", "What is the enterprise floor unit count? Answer strictly as FLOOR=<n>.", "FLOOR=10000", None),
+        ]
+        return "code", payload, tasks
+
+    payload = make_json_cluster_manifest(31)
+    lines = payload.splitlines()
+    tasks = [
+        Task("json.anomalous_service", "Which service node is misconfigured with fail_open=true? Answer strictly as SERVICE=svc_mesh_node_<nn>@L<line>.", "SERVICE=svc_mesh_node_31",
+             _lineno(lines, lambda l: '"svc_mesh_node_31"' in l)),
+        Task("json.retries", "What max_retries value does that anomalous service declare? Answer strictly as RETRIES=<n>.", "RETRIES=19", None),
+        Task("json.tls", "What tls_policy string does that anomalous service declare? Answer strictly as POLICY=<STRING>.", "POLICY=PLAINTEXT_LEGACY_OVERRIDE", None),
+    ]
+    return "json", payload, tasks
+
+
+def _norm(text: str) -> str:
+    """Compare answer strings ignoring formatting: spaces, thousands separators, digit underscores."""
+    t = text.replace(" ", "").replace(",", "").upper()
+    return re.sub(r"(\d)_(?=\d)", r"\1", t)
+
+
+def _score(answer: str, task: Task) -> tuple[bool, bool | None]:
+    compact = _norm(answer)
+    needle = _norm(task.needle)
+    fact_ok = needle in compact
+    if task.line_no is None:
+        return fact_ok, None
+    return fact_ok, bool(re.search(rf"L{task.line_no}\b", answer))
+
+
+def run_job(base: str, key: str, model: str, arm: str, payload_kind: str,
+            payload: str, task: Task, fold, vault) -> dict:
+    started = time.time()
+    calls = 0
+    prompt_tokens = 0
+
+    def ask(msgs: list[dict]) -> str:
+        nonlocal calls, prompt_tokens
+        resp = _post(base, key, model, msgs)
+        calls += 1
+        prompt_tokens += resp.get("usage", {}).get("prompt_tokens", 0)
+        choice = resp["choices"][0]
+        out = (choice["message"].get("content") or "").strip()
+        # Reasoning models can burn the whole completion budget on thinking and return an
+        # empty content field (finish_reason=length). That is a harness limit, not a model
+        # failure, so retry once with headroom and a strict instruction.
+        if len(out) < 3 or choice.get("finish_reason") == "length":
+            resp = _post(base, key, model, msgs + [
+                {"role": "user", "content": "Reply with ONLY the answer token, nothing else."}],
+                max_tokens=4000)
+            calls += 1
+            prompt_tokens += resp.get("usage", {}).get("prompt_tokens", 0)
+            out = (resp["choices"][0]["message"].get("content") or "").strip()
+        return out
+
+    if arm == "raw":
+        answer = ask([{"role": "user", "content": f"{task.question}\n\n{payload}"}])
+    elif arm == "trunc30":
+        lines = payload.splitlines()
+        trunc = "\n".join(lines[:20]) + "\n... [TRUNCATED] ...\n" + "\n".join(lines[-10:])
+        answer = ask([{"role": "user", "content": f"{task.question}\n\n{trunc}"}])
+    else:
+        convo = [
+            {"role": "system", "content": (
+                "You may request UNBLOAT_UNFOLD <start>-<end> or UNBLOAT_SEARCH <pattern> to read "
+                "exact lines from the folded payload. Ask, then answer."
+            )},
+            {"role": "user", "content": f"{task.question}\n\n{fold.rendered}"},
+        ]
+        answer = ""
+        for _round in range(2):  # up to two tool round-trips, each billed
+            reply = ask(convo)
+            answer = reply
+            search = None
+            m_quote = re.search(r"SEARCH[^\n]*?[`'\"]([^`'\"]{2,120})[`'\"]", reply, re.IGNORECASE)
+            if m_quote:
+                search = m_quote
+            else:
+                m_bare = re.search(r"SEARCH\s+(?:s_[0-9a-f]+\s+)?([^\s`'\"]{2,120})", reply, re.IGNORECASE)
+                if m_bare and not m_bare.group(1).startswith("s_"):
+                    search = m_bare
+            unfold = re.search(r"(\d{1,5})\s*[-–:]\s*(\d{1,5})", reply)
+            if search:
+                tool_out = vault.search(fold.slot_id, query=search.group(1), context_lines=3)
+            elif unfold:
+                start, end = int(unfold.group(1)), int(unfold.group(2))
+                end = min(max(end, start), start + 200)
+                tool_out = vault.unfold(fold.slot_id, start_line=max(1, start), end_line=end)
+            elif re.search(r"\bL(\d{1,5})\b", reply) and len(reply) > 40:
+                start = int(re.search(r"\bL(\d{1,5})\b", reply).group(1))
+                tool_out = vault.unfold(fold.slot_id, start_line=start, end_line=start + 120)
+            else:
+                break  # the model answered without asking for lines
+            convo = convo + [
+                {"role": "assistant", "content": reply},
+                {"role": "user", "content": f"Tool result:\n{tool_out[:6000]}\n\nNow answer: {task.question}"},
+            ]
+        else:
+            # tool budget spent but the model is still asking for lines: force the answer
+            convo = convo + [
+                {"role": "assistant", "content": answer},
+                {"role": "user", "content": "Tool budget exhausted. Answer now from what you have seen, in the required format."},
+            ]
+            answer = ask(convo)
+
+    fact_ok, line_ok = _score(answer, task)
+    return {
+        "model": model, "arm": arm, "payload": payload_kind, "task": task.name,
+        "fact_ok": fact_ok, "line_ok": line_ok, "prompt_tokens": prompt_tokens,
+        "calls": calls, "seconds": round(time.time() - started, 1),
+        "answer": answer[:220],
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--models", default=os.environ.get("LIVE_MODELS", "glm-5.3"))
+    ap.add_argument("--payloads", default="log,code,json")
+    ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--out", default=str(ROOT / "benchmarks" / "results" / "live_multi_model.json"))
+    args = ap.parse_args()
+
+    base = os.environ.get("LIVE_BASE_URL")
+    key = os.environ.get("LIVE_API_KEY")
+    if not (base and key):
+        print("SKIP: set LIVE_BASE_URL and LIVE_API_KEY.")
+        return 2
+
+    models = [m.strip() for m in args.models.split(",") if m.strip()]
+    payload_kinds = [p.strip() for p in args.payloads.split(",") if p.strip()]
+
+    bundles = {}
+    for kind in payload_kinds:
+        pk, payload, tasks = build_payload(kind)
+        vault = UnbloatVault(root_dir=tempfile.mkdtemp(), min_fold_tokens=100)
+        fold = vault.fold(payload, label=f"{pk}.txt")
+        bundles[kind] = (payload, tasks, fold, vault)
+        print(f"{kind:5s} payload={count_tokens(payload):>6,} tok digest={fold.emitted_tokens:>5,} tok "
+              f"({fold.emitted_tokens / max(1, count_tokens(payload)) * 100:.1f}%) tasks={len(tasks)}")
+
+    jobs = []
+    for model in models:
+        for kind, (payload, tasks, fold, vault) in bundles.items():
+            for arm in ("raw", "trunc30", "unbloat"):
+                for task in tasks:
+                    jobs.append((model, kind, payload, task, arm, fold, vault))
+
+    def _run(j):
+        model, kind, payload, task, arm, fold, vault = j
+        try:
+            return run_job(base, key, model, arm, kind, payload, task, fold, vault)
+        except Exception as exc:  # noqa: BLE001 - one bad call must not kill the run
+            return {"model": model, "arm": arm, "payload": kind, "task": task.name,
+                    "error": f"{type(exc).__name__}: {exc}", "fact_ok": False, "line_ok": None,
+                    "prompt_tokens": 0, "calls": 0, "seconds": 0, "answer": ""}
+
+    print(f"running {len(jobs)} jobs across {len(models)} models…")
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        rows = list(pool.map(_run, jobs))
+
+    summary: dict[str, dict] = {}
+    for model in models:
+        summary[model] = {}
+        for arm in ("raw", "trunc30", "unbloat"):
+            rr = [r for r in rows if r["model"] == model and r["arm"] == arm]
+            facts = sum(1 for r in rr if r.get("fact_ok"))
+            line_rows = [r for r in rr if r.get("line_ok") is not None]
+            lines_ok = sum(1 for r in line_rows if r.get("line_ok"))
+            summary[model][arm] = {
+                "tasks": len(rr),
+                "fact_correct": facts,
+                "line_checked": len(line_rows),
+                "line_correct": lines_ok,
+                "prompt_tokens": sum(r.get("prompt_tokens", 0) for r in rr),
+                "api_calls": sum(r.get("calls", 0) for r in rr),
+                "errors": sum(1 for r in rr if r.get("error")),
+            }
+            s = summary[model][arm]
+            print(f"{model:18s} {arm:8s} fact={s['fact_correct']}/{s['tasks']} "
+                  f"line={s['line_correct']}/{s['line_checked']} "
+                  f"tok={s['prompt_tokens']:>8,} calls={s['api_calls']:>3} err={s['errors']}")
+
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"models": models, "summary": summary, "rows": rows}, indent=2), encoding="utf-8")
+    print(f"Wrote {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

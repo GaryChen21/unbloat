@@ -323,6 +323,7 @@ def _digest_json(text: str, lines: list[str], max_items: int) -> list[str]:
             v = data[k]
             l_tag = f"[L{key_anchors[k]}] " if k in key_anchors else ""
             out.append(f"  {l_tag}{k}: {_describe_json_value(v)}")
+        out.extend(_json_collection_shape(data, lines, key_anchors, max_items))
         if len(data) > max_items:
             out.append(f"  ... (+{len(data) - max_items} more keys)")
     elif isinstance(data, list):
@@ -406,4 +407,67 @@ def _head_tail_anchors(lines: list[str]) -> list[str]:
         for i in range(max(6, len(lines) - 2), len(lines) + 1):
             if lines[i - 1].strip():
                 out.append(f"  [L{i}] {lines[i - 1].strip()[:95]}")
+    return out
+
+
+def _json_collection_shape(
+    data: dict[str, Any], lines: list[str], anchors: dict[str, int], max_items: int
+) -> list[str]:
+    """Surface the odd one out in a homogeneous collection.
+
+    A 45-service manifest is 300 lines of near-identical JSON; the only thing a reader needs
+    is `which one differs, and how`. Only *categorical* fields (few distinct values across the
+    collection) participate in the comparison — per-item fields like `port` are unique by
+    design and would otherwise make every entry look like an outlier.
+    """
+    out: list[str] = []
+    for parent, value in data.items():
+        if not isinstance(value, dict) or len(value) < 3:
+            continue
+        children = [(k, v) for k, v in value.items() if isinstance(v, dict)]
+        if len(children) < 3:
+            continue
+
+        # categorical leaf fields: flattened key -> value, kept only when value repeats
+        flat: list[dict[str, Any]] = []
+        for _, child in children:
+            row: dict[str, Any] = {}
+            for k, v in child.items():
+                if isinstance(v, dict):
+                    for kk, vv in v.items():
+                        row[f"{k}.{kk}"] = vv
+                elif isinstance(v, (bool, int, float, str)) and not isinstance(v, bool) or isinstance(v, bool):
+                    row[k] = v
+            flat.append(row)
+
+        categorical: dict[str, set] = {}
+        for field in {k for row in flat for k in row}:
+            vals = {json.dumps(row.get(field), sort_keys=True) for row in flat if field in row}
+            if 1 < len(vals) <= 3:  # repeated category, not a per-item identifier
+                categorical[field] = vals
+        if not categorical:
+            continue
+
+        sigs: dict[tuple, list[str]] = {}
+        for (child_name, _), row in zip(children, flat):
+            sig = tuple((f, json.dumps(row.get(f), sort_keys=True)) for f in sorted(categorical))
+            sigs.setdefault(sig, []).append(child_name)
+        if len(sigs) < 2:
+            continue
+
+        common_sig, common_children = max(sigs.items(), key=lambda kv: len(kv[1]))
+        rare = [(sig, kids) for sig, kids in sigs.items() if sig is not common_sig]
+        out.append(
+            f"  {parent}: {len(children)} entries; {len(common_children)} share one shape, "
+            f"{sum(len(k) for _, k in rare)} differ ({len(rare)} odd shape(s)) on "
+            f"{', '.join(sorted(categorical)[:6])}"
+        )
+        for sig, kids in rare[: min(4, len(rare))]:
+            child = kids[0]
+            child_line = _find_json_key_lines(lines, [child]).get(child)
+            loc = f"[L{child_line}] " if child_line else ""
+            diffs = [f"{f}={v}" for f, v in sig if (f, v) not in common_sig]
+            out.append(f"    OUTLIER {loc}{child}: " + ", ".join(diffs[:6]))
+        if len(rare) > 4:
+            out.append(f"    ... (+{len(rare) - 4} more odd shapes)")
     return out

@@ -306,6 +306,20 @@ class TestContextUnbloat(unittest.TestCase):
         # an unavailable generation falls back to the full state, never a wrong diff
         self.assertIn("FULL STATE", self.vault.board_get("spec", since_version=1 - 1))
 
+    def test_json_collection_outlier_is_surfaced(self) -> None:
+        sys.path.insert(0, str(ROOT / "benchmarks"))
+        from datasets.workloads import make_json_cluster_manifest
+        from unbloat.parser import build_structural_digest
+
+        payload = make_json_cluster_manifest(31)
+        digest = build_structural_digest(payload, source_hint="mesh.json", max_outline_items=26)
+        text = "\n".join(digest.summary_lines)
+        self.assertIn("OUTLIER", text)
+        self.assertIn("svc_mesh_node_31", text)
+        self.assertIn("fail_open=true", text)
+        # the outlier report must be a small fraction of the payload it replaces
+        self.assertLess(count_tokens(text), count_tokens(payload) // 5)
+
     def test_cli_roundtrip(self) -> None:
         sample = Path(self.tmp.name) / "sample.md"
         sample.write_text(

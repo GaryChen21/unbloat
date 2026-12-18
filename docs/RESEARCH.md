@@ -174,3 +174,19 @@ Interpretation rules we hold ourselves to:
 3 forensic questions on a 340-line log: raw 3/3 at 51,721 prompt tokens; unfolded digest 3/3 at
 12,850 tokens (−75.2%, tool calls included); head/tail 30-line cap 0/3. Single model, single
 payload: directional evidence for "same answers, fewer tokens", not a proof for every model.
+
+## Study 5 — Multi-model live parity (4 models, 3 payloads, 36 checks)
+
+Arms: raw context / head-tail-30 truncation / Unbloat digest with up to 2 tool round-trips
+(billed). Models: glm-5.3, glm-5.3-flash, deepseek-v4-pro, kimi-k2.8. Payloads: incident log,
+Python billing module, JSON service mesh manifest.
+
+Aggregate: facts raw 35/36, trunc 13/36, unbloat 35/36. Line references raw 18/24, trunc 4/24,
+unbloat 23/24. Prompt tokens raw 383,440, trunc 39,653, unbloat 47,429 (−87.6% vs raw).
+Per correct fact: raw 10,955 tokens, trunc 3,050, unbloat 1,355 (8.1× cheaper than raw).
+
+Caveats recorded with the data:
+* One kimi-k2.8 task regressed in the folded arm (raw got it). 36 checks show parity, not proof.
+* Claude / GPT / kimi-k3 / gemini-4-argon were `model_disabled` on this API key — unmeasured,
+  not failed.
+* Scoring normalises numeric formatting (`250_000` == `250000`); a wrong number still fails.

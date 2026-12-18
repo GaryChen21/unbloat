@@ -84,6 +84,9 @@ Raw logs, bulky command outputs, large source files, and big JSON payloads repla
   `python "<skill_dir>/scripts/unbloat_run.py" run -- <command>` (or `unbloat run -- <command>`)
 - **Large file or payload (>140 tokens):**
   Call `unbloat_fold(content, label)` or `unbloat fold <path>`.
+- **Homogeneous JSON (service lists, manifests):** the digest reports the shared shape and
+  names the outlier entries with their line anchors (`OUTLIER [L336] svc_mesh_node_31:
+  fail_open=true, ...`) — read that before unfolding 300 lines of identical config.
 - **Re-reading a file you already folded:** fold it with the **same `label`**. The digest
   automatically becomes a DELTA view (`Changed vs s_<old>`), which typically costs a third of
   the full outline. Keep the label stable (`billing.py`, not `billing.py (2)`).
