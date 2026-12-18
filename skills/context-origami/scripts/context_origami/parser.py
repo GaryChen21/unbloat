@@ -1,0 +1,409 @@
+"""Deterministic structural outline extractor for lossless Origami digests.
+
+Instead of blind head/tail truncation (which permanently hides evidence in the middle
+of files and logs), the structural parser emits a compact, line-indexed X-Ray map so an
+LLM agent knows exact 1-based `[Lstart-Lend]` coordinates to unfold on demand.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+_LOG_LINE_RE = re.compile(
+    r"(\b(?:ERROR|CRITICAL|FATAL|WARN|WARNING|INFO|DEBUG|TRACE|FAIL|FAILED|PANIC)\b"
+    r"|Traceback \(most recent call last\)"
+    r"|\b(?:[A-Z][A-Za-z0-9_]*(?:Error|Exception|Fault))\b"
+    r"|\bHTTP/\d\.\d\"\s+[45]\d{2}\b)",
+    re.IGNORECASE,
+)
+_SEVERE_LOG_RE = re.compile(
+    r"(\b(?:ERROR|CRITICAL|FATAL|FAIL|FAILED|PANIC)\b"
+    r"|Traceback \(most recent call last\)"
+    r"|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception|Fault):?"
+    r"|\bstatus[=:\s]+[45]\d{2}\b"
+    r"|\bHTTP/\d\.\d\"\s+[45]\d{2}\b)"
+)
+_WARN_LOG_RE = re.compile(r"\b(?:WARN|WARNING|RETRY|TIMEOUT|DEPRECATED)\b", re.IGNORECASE)
+
+_CODE_DEF_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
+    r"(?:(class|interface|type|enum|struct|trait|impl)\s+([A-Za-z_][A-Za-z0-9_]*)"
+    r"|(def|function|fn|func)\s+([A-Za-z_][A-Za-z0-9_]*)"
+    r"|(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)\s*=>)"
+)
+_MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+_NUMBERED_SEC_RE = re.compile(r"^(\d+(?:\.\d+){0,3})[.)]\s+([A-Z][^\n]{3,90})$")
+_CODE_EXTENSIONS = {
+    ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
+    ".go", ".rs", ".java", ".kt", ".c", ".cpp", ".h", ".hpp",
+    ".cs", ".rb", ".php", ".swift", ".scala", ".sh", ".ps1",
+}
+
+
+@dataclass(frozen=True)
+class StructuralDigest:
+    content_type: str
+    line_count: int
+    summary_lines: list[str]
+
+
+def detect_content_type(text: str, source_hint: str = "") -> str:
+    """Classify payload into `python`, `code`, `json`, `log`, or `document`."""
+    ext = Path(source_hint).suffix.lower() if source_hint else ""
+    stripped = text.lstrip()
+
+    if ext == ".py":
+        return "python"
+    if ext == ".json" or (stripped.startswith(("{", "[")) and _looks_like_json(stripped)):
+        return "json"
+    if ext in {".log", ".out", ".err"}:
+        return "log"
+    if ext in _CODE_EXTENSIONS:
+        return "code"
+    if ext in {".md", ".rst", ".txt", ".adoc"}:
+        # Check if a .txt file is actually a log dump
+        if _log_density(text) >= 0.18:
+            return "log"
+        return "document"
+
+    if _log_density(text) >= 0.16:
+        return "log"
+    if _looks_like_python(text):
+        return "python"
+    if _code_density(text) >= 0.06:
+        return "code"
+    return "document"
+
+
+def _looks_like_json(stripped: str) -> bool:
+    if len(stripped) > 2_000_000:
+        return False
+    try:
+        json.loads(stripped)
+        return True
+    except Exception:
+        return False
+
+
+def _looks_like_python(text: str) -> bool:
+    hits = sum(
+        1 for ln in text.splitlines()[:120]
+        if ln.lstrip().startswith(("def ", "async def ", "class ", "from ", "import "))
+    )
+    return hits >= 3
+
+
+def _log_density(text: str) -> float:
+    sample = text.splitlines()[:200]
+    if not sample:
+        return 0.0
+    hits = sum(1 for ln in sample if _LOG_LINE_RE.search(ln))
+    return hits / len(sample)
+
+
+def _code_density(text: str) -> float:
+    sample = text.splitlines()[:200]
+    if not sample:
+        return 0.0
+    hits = sum(1 for ln in sample if _CODE_DEF_RE.match(ln))
+    return hits / len(sample)
+
+
+def build_structural_digest(
+    text: str,
+    source_hint: str = "",
+    max_outline_items: int = 28,
+) -> StructuralDigest:
+    """Build a compact, line-indexed structural X-Ray digest of `text`."""
+    lines = text.splitlines()
+    n_lines = len(lines)
+    ctype = detect_content_type(text, source_hint=source_hint)
+
+    if ctype == "python":
+        outline = _digest_python(text, lines, max_outline_items)
+    elif ctype == "code":
+        outline = _digest_generic_code(lines, max_outline_items)
+    elif ctype == "json":
+        outline = _digest_json(text, lines, max_outline_items)
+    elif ctype == "log":
+        outline = _digest_log(lines, max_outline_items)
+    else:
+        outline = _digest_document(lines, max_outline_items)
+
+    return StructuralDigest(
+        content_type=ctype,
+        line_count=n_lines,
+        summary_lines=outline,
+    )
+
+
+def _digest_python(text: str, lines: list[str], max_items: int) -> list[str]:
+    out: list[str] = []
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return _digest_generic_code(lines, max_items)
+
+    imports: list[str] = []
+    symbols: list[str] = []
+
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            imports.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or "."
+            imports.append(mod)
+        elif isinstance(node, ast.ClassDef):
+            end = getattr(node, "end_lineno", node.lineno)
+            methods = [
+                f"{m.name}(L{m.lineno}-{getattr(m, 'end_lineno', m.lineno)})"
+                for m in node.body
+                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
+            ]
+            m_preview = ", ".join(methods[:6])
+            if len(methods) > 6:
+                m_preview += f", +{len(methods) - 6} more"
+            doc = ast.get_docstring(node)
+            doc_snip = f" — {doc.splitlines()[0][:65]}" if doc else ""
+            symbols.append(
+                f"  [L{node.lineno}-L{end}] class {node.name}{doc_snip}"
+                + (f" | methods: {m_preview}" if m_preview else "")
+            )
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            end = getattr(node, "end_lineno", node.lineno)
+            args = [a.arg for a in node.args.args[:5]]
+            arg_str = ", ".join(args) + (", ..." if len(node.args.args) > 5 else "")
+            prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
+            doc = ast.get_docstring(node)
+            doc_snip = f" — {doc.splitlines()[0][:60]}" if doc else ""
+            symbols.append(f"  [L{node.lineno}-L{end}] {prefix} {node.name}({arg_str}){doc_snip}")
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id.isupper():
+                    val_preview = lines[node.lineno - 1].strip()[:80]
+                    symbols.append(f"  [L{node.lineno}] const {val_preview}")
+
+    if imports:
+        uniq = list(dict.fromkeys(imports))
+        imp_str = ", ".join(uniq[:10]) + (f" (+{len(uniq) - 10} more)" if len(uniq) > 10 else "")
+        out.append(f"Imports: {imp_str}")
+
+    if symbols:
+        out.append("Symbols & Line Spans:")
+        out.extend(symbols[:max_items])
+        if len(symbols) > max_items:
+            out.append(f"  ... (+{len(symbols) - max_items} additional symbols; use `search` to locate)")
+    else:
+        out.extend(_head_tail_anchors(lines))
+
+    return out
+
+
+def _digest_generic_code(lines: list[str], max_items: int) -> list[str]:
+    out: list[str] = []
+    defs: list[tuple[int, str]] = []
+    imports_count = 0
+
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if stripped.startswith(("import ", "from ", "#include ", "use ", "require(")):
+            imports_count += 1
+            continue
+        m = _CODE_DEF_RE.match(line)
+        if m:
+            sig = stripped.rstrip("{").strip()[:92]
+            defs.append((idx, sig))
+
+    if imports_count:
+        out.append(f"Header/Imports: {imports_count} import/include statements")
+
+    if defs:
+        out.append("Definitions & Line Anchors:")
+        for i, (lineno, sig) in enumerate(defs[:max_items]):
+            next_line = defs[i + 1][0] - 1 if i + 1 < len(defs) else len(lines)
+            out.append(f"  [L{lineno}-L{next_line}] {sig}")
+        if len(defs) > max_items:
+            out.append(f"  ... (+{len(defs) - max_items} more definitions)")
+    else:
+        out.extend(_head_tail_anchors(lines))
+
+    return out
+
+
+def _digest_log(lines: list[str], max_items: int) -> list[str]:
+    out: list[str] = []
+    level_counts: Counter[str] = Counter()
+    severe_groups: dict[str, list[int]] = {}
+    severe_samples: dict[str, str] = {}
+    warn_groups: dict[str, list[int]] = {}
+    warn_samples: dict[str, str] = {}
+
+    for idx, line in enumerate(lines, start=1):
+        up = line.upper()
+        if "ERROR" in up or "FATAL" in up or "CRITICAL" in up or "FAIL" in up or "EXCEPTION" in up:
+            level_counts["ERROR/FAIL"] += 1
+        elif "WARN" in up:
+            level_counts["WARN"] += 1
+        elif "INFO" in up:
+            level_counts["INFO"] += 1
+        elif "DEBUG" in up:
+            level_counts["DEBUG"] += 1
+
+        if _SEVERE_LOG_RE.search(line):
+            norm = _normalize_log_signature(line)
+            severe_groups.setdefault(norm, []).append(idx)
+            severe_samples.setdefault(norm, line.strip()[:115])
+        elif _WARN_LOG_RE.search(line):
+            norm = _normalize_log_signature(line)
+            warn_groups.setdefault(norm, []).append(idx)
+            warn_samples.setdefault(norm, line.strip()[:105])
+
+    counts_str = ", ".join(f"{k}={v}" for k, v in level_counts.most_common()) or "unstructured output"
+    out.append(f"Log Telemetry ({len(lines)} lines): {counts_str}")
+
+    if severe_groups:
+        out.append("Error / Failure Hotspots (deduplicated with exact line coords):")
+        budget = max(8, (max_items * 2) // 3)
+        for sig, locs in list(severe_groups.items())[:budget]:
+            loc_str = _format_line_locs(locs)
+            out.append(f"  {loc_str} {severe_samples[sig]}")
+        if len(severe_groups) > budget:
+            out.append(f"  ... (+{len(severe_groups) - budget} more unique error patterns)")
+
+    if warn_groups and len(out) < max_items:
+        out.append("Warning / Anomaly Hotspots:")
+        rem = max(3, max_items - len(out))
+        for sig, locs in list(warn_groups.items())[:rem]:
+            loc_str = _format_line_locs(locs)
+            out.append(f"  {loc_str} {warn_samples[sig]}")
+
+    # Always include final 3 non-empty lines (exit summary / test verdict)
+    non_empty_tail = [(i + 1, ln.strip()) for i, ln in enumerate(lines) if ln.strip()][-3:]
+    if non_empty_tail:
+        out.append("Tail Verdict:")
+        for lineno, txt in non_empty_tail:
+            out.append(f"  [L{lineno}] {txt[:115]}")
+
+    return out
+
+
+def _normalize_log_signature(line: str) -> str:
+    # Strip timestamps, hex addresses, UUIDs, and volatile numbers to group identical errors.
+    s = re.sub(r"\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?Z?", "<TS>", line.strip())
+    s = re.sub(r"0x[0-9a-fA-F]+", "<HEX>", s)
+    s = re.sub(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "<UUID>", s)
+    return s[:95]
+
+
+def _format_line_locs(locs: list[int]) -> str:
+    if len(locs) == 1:
+        return f"[L{locs[0]}]"
+    if len(locs) <= 3:
+        return "[" + ", ".join(f"L{x}" for x in locs) + "]"
+    return f"[L{locs[0]}..L{locs[-1]} x{len(locs)}]"
+
+
+def _digest_json(text: str, lines: list[str], max_items: int) -> list[str]:
+    out: list[str] = []
+    try:
+        data = json.loads(text)
+    except Exception:
+        return _digest_document(lines, max_items)
+
+    if isinstance(data, dict):
+        out.append(f"JSON Object: {len(data)} top-level keys across {len(lines)} lines")
+        key_anchors = _find_json_key_lines(lines, list(data.keys()))
+        for k in list(data.keys())[:max_items]:
+            v = data[k]
+            l_tag = f"[L{key_anchors[k]}] " if k in key_anchors else ""
+            out.append(f"  {l_tag}{k}: {_describe_json_value(v)}")
+        if len(data) > max_items:
+            out.append(f"  ... (+{len(data) - max_items} more keys)")
+    elif isinstance(data, list):
+        out.append(f"JSON Array: {len(data)} items across {len(lines)} lines")
+        if data:
+            out.append(f"  Item[0] shape: {_describe_json_value(data[0])}")
+            if len(data) > 1:
+                out.append(f"  Item[{len(data) - 1}] shape: {_describe_json_value(data[-1])}")
+    else:
+        out.append(f"JSON Scalar ({type(data).__name__}): {str(data)[:100]}")
+
+    return out
+
+
+def _find_json_key_lines(lines: list[str], keys: list[str]) -> dict[str, int]:
+    wanted = set(keys)
+    found: dict[str, int] = {}
+    key_re = re.compile(r'^\s{0,6}"([^"]+)"\s*:')
+    for idx, ln in enumerate(lines, start=1):
+        m = key_re.match(ln)
+        if m and m.group(1) in wanted and m.group(1) not in found:
+            found[m.group(1)] = idx
+    return found
+
+
+def _describe_json_value(v: Any) -> str:
+    if isinstance(v, dict):
+        sub = ", ".join(list(v.keys())[:6])
+        more = f", +{len(v) - 6}" if len(v) > 6 else ""
+        return f"object({len(v)} keys: {sub}{more})"
+    if isinstance(v, list):
+        sample = _describe_json_value(v[0]) if v else "empty"
+        return f"array(len={len(v)}, elem={sample})"
+    if isinstance(v, str):
+        snip = v.replace("\n", " ")[:55]
+        return f'str("{snip}{"..." if len(v) > 55 else ""}")'
+    return repr(v)[:60]
+
+
+def _digest_document(lines: list[str], max_items: int) -> list[str]:
+    out: list[str] = []
+    sections: list[tuple[int, str]] = []
+
+    for idx, ln in enumerate(lines, start=1):
+        m_hd = _MD_HEADING_RE.match(ln)
+        if m_hd:
+            lvl = len(m_hd.group(1))
+            indent = "  " * max(0, lvl - 1)
+            sections.append((idx, f"{indent}{m_hd.group(2).strip()[:85]}"))
+            continue
+        m_num = _NUMBERED_SEC_RE.match(ln.strip())
+        if m_num:
+            sections.append((idx, f"{m_num.group(1)}. {m_num.group(2).strip()[:80]}"))
+
+    if sections:
+        out.append(f"Document Outline ({len(sections)} sections, {len(lines)} lines):")
+        for i, (lineno, title) in enumerate(sections[:max_items]):
+            end_line = sections[i + 1][0] - 1 if i + 1 < len(sections) else len(lines)
+            out.append(f"  [L{lineno}-L{end_line}] {title}")
+        if len(sections) > max_items:
+            out.append(f"  ... (+{len(sections) - max_items} more sections)")
+    else:
+        # Chunked window anchors every ~50 lines so no part of plain text is invisible.
+        out.append(f"Plain Text Map ({len(lines)} lines):")
+        step = max(25, len(lines) // min(max_items, 12)) if lines else 25
+        for start in range(0, len(lines), step):
+            end = min(len(lines), start + step)
+            first_non_empty = next((ln.strip() for ln in lines[start:end] if ln.strip()), "")
+            out.append(f"  [L{start + 1}-L{end}] {first_non_empty[:95]}")
+
+    return out
+
+
+def _head_tail_anchors(lines: list[str]) -> list[str]:
+    out = ["Preview Anchors:"]
+    for i, ln in enumerate(lines[:5], start=1):
+        if ln.strip():
+            out.append(f"  [L{i}] {ln.strip()[:95]}")
+    if len(lines) > 10:
+        out.append(f"  ... ({len(lines) - 8} middle lines indexed in vault) ...")
+        for i in range(max(6, len(lines) - 2), len(lines) + 1):
+            if lines[i - 1].strip():
+                out.append(f"  [L{i}] {lines[i - 1].strip()[:95]}")
+    return out

@@ -1,0 +1,11 @@
+{
+  "name": "context-origami",
+  "version": "0.1.0",
+  "description": "Lossless context-window folding, single-version whiteboards, clean-room branching, and cache-TTL-aware token optimization.",
+  "author": {
+    "name": "GaryChen21",
+    "url": "https://github.com/GaryChen21"
+  },
+  "repository": "https://github.com/GaryChen21/context-origami",
+  "license": "MIT"
+}

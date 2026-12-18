@@ -1,0 +1,700 @@
+{
+  "study": "Study 2: Live Reasoning LLM Multi-Turn Blind Accuracy & Server-Reported Token Benchmark",
+  "model": "glm-5.3",
+  "sessions_per_arm": 6,
+  "questions_per_arm": 12,
+  "aggregate_by_arm": {
+    "raw_full_context": {
+      "sessions": 6,
+      "questions_total": 12,
+      "questions_passed": 12,
+      "accuracy_pct": 100.0,
+      "total_server_prompt_tokens": 123650,
+      "total_server_completion_tokens": 5430,
+      "total_server_reasoning_tokens": 3736,
+      "total_tool_calls": 0,
+      "prompt_token_reduction_vs_raw_pct": 0.0
+    },
+    "hard_truncation_30": {
+      "sessions": 6,
+      "questions_total": 12,
+      "questions_passed": 2,
+      "accuracy_pct": 16.67,
+      "total_server_prompt_tokens": 22260,
+      "total_server_completion_tokens": 6363,
+      "total_server_reasoning_tokens": 3580,
+      "total_tool_calls": 0,
+      "prompt_token_reduction_vs_raw_pct": 82.0
+    },
+    "context_origami": {
+      "sessions": 6,
+      "questions_total": 12,
+      "questions_passed": 12,
+      "accuracy_pct": 100.0,
+      "total_server_prompt_tokens": 39909,
+      "total_server_completion_tokens": 4790,
+      "total_server_reasoning_tokens": 2379,
+      "total_tool_calls": 14,
+      "prompt_token_reduction_vs_raw_pct": 67.72
+    }
+  },
+  "session_details": [
+    {
+      "session_id": "S1_log_forensics",
+      "arm": "raw_full_context",
+      "questions_total": 2,
+      "questions_passed": 2,
+      "accuracy_pct": 100.0,
+      "server_prompt_tokens": 33763,
+      "server_completion_tokens": 365,
+      "server_reasoning_tokens": 223,
+      "api_calls": 2,
+      "tool_calls_made": 0,
+      "wall_time_seconds": 10.45,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": true,
+          "required_tokens": [
+            "PG_DEADLOCK_40P01",
+            "tx_88419c",
+            "4750"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "- **DatabaseError code:** `PG_DEADLOCK_40P01`\n- **Transaction ID:** `tx_88419c`\n- **lock_wait_ms:** `4750`\n\n(Logged at `2026-12-18T02:03:14.178Z` by `[ledger-worker-03]`, on table `settlement_batches`.)"
+        },
+        {
+          "question_index": 2,
+          "passed": true,
+          "required_tokens": [
+            "96",
+            "31"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "- **connection_pool_saturation:** `96%`\n- **queue_depth:** `31`\n\n(Logged at `2026-12-18T02:04:28.916Z` by `[pg-pool-monitor]`, with `active_conns=48` and `max_conns=50`.)"
+        }
+      ]
+    },
+    {
+      "session_id": "S1_log_forensics",
+      "arm": "hard_truncation_30",
+      "questions_total": 2,
+      "questions_passed": 0,
+      "accuracy_pct": 0.0,
+      "server_prompt_tokens": 3426,
+      "server_completion_tokens": 999,
+      "server_reasoning_tokens": 516,
+      "api_calls": 2,
+      "tool_calls_made": 0,
+      "wall_time_seconds": 17.59,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": false,
+          "required_tokens": [
+            "PG_DEADLOCK_40P01",
+            "tx_88419c",
+            "4750"
+          ],
+          "missing_tokens": [
+            "PG_DEADLOCK_40P01",
+            "tx_88419c",
+            "4750"
+          ],
+          "answer_excerpt": "None of those three values are present in the provided artifact.\n\n- **`DatabaseError` code:** Not found \u2014 no `DatabaseError` entry appears in the visible log content.\n- **Transaction ID (`tx_...`):** Not found \u2014 no `tx_` identifier appears anywhere in the visi"
+        },
+        {
+          "question_index": 2,
+          "passed": false,
+          "required_tokens": [
+            "96",
+            "31"
+          ],
+          "missing_tokens": [
+            "96"
+          ],
+          "answer_excerpt": "Neither value is present in the provided artifact.\n\n- **`connection_pool_saturation` percentage:** Not found \u2014 no `pg-pool-monitor` source appears in any visible log line.\n- **`queue_depth` integer:** Not found \u2014 no `queue_depth` field appears in any visible l"
+        }
+      ]
+    },
+    {
+      "session_id": "S1_log_forensics",
+      "arm": "context_origami",
+      "questions_total": 2,
+      "questions_passed": 2,
+      "accuracy_pct": 100.0,
+      "server_prompt_tokens": 4781,
+      "server_completion_tokens": 510,
+      "server_reasoning_tokens": 258,
+      "api_calls": 4,
+      "tool_calls_made": 2,
+      "wall_time_seconds": 23.96,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": true,
+          "required_tokens": [
+            "PG_DEADLOCK_40P01",
+            "tx_88419c",
+            "4750"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "From the verbatim line L194:\n\n- **DatabaseError code:** `PG_DEADLOCK_40P01`\n- **Transaction ID:** `tx_88419c`\n- **lock_wait_ms:** `4750`\n\n(Note: the X-Ray summary truncated this value as `47`; the full line reads `lock_wait_ms=4750`, with additional context: `"
+        },
+        {
+          "question_index": 2,
+          "passed": true,
+          "required_tokens": [
+            "96",
+            "31"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "From the verbatim line L268:\n\n- **connection_pool_saturation:** `96%`\n- **queue_depth:** `31`\n\n(Full context: `active_conns=48`, `max_conns=50` \u2014 the pool was 48/50 connections in use with 31 requests queued.)"
+        }
+      ]
+    },
+    {
+      "session_id": "S2_code_bug_math",
+      "arm": "raw_full_context",
+      "questions_total": 2,
+      "questions_passed": 2,
+      "accuracy_pct": 100.0,
+      "server_prompt_tokens": 5160,
+      "server_completion_tokens": 3916,
+      "server_reasoning_tokens": 3030,
+      "api_calls": 2,
+      "tool_calls_made": 0,
+      "wall_time_seconds": 35.62,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": true,
+          "required_tokens": [
+            "1000",
+            "186000"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "**Wrong divisor:** `1000` \u2014 the line `raw_rebate_cents = (gross_subtotal_cents * effective_bps) // 1000` divides by 1,000 instead of the correct `10_000` for basis points, producing a 10\u00d7 over-rebate before the cap is applied.\n\n**Trace for `total_units=30000`,"
+        },
+        {
+          "question_index": 2,
+          "passed": true,
+          "required_tokens": [
+            "294548"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "**Trace with the fixed divisor (`// 10_000`) in `compute_tiered_rebate`:**\n\n**1. Aggregation (`finalize_invoice`):**\n- `gross = 30000 \u00d7 10 = 300000` cents\n- `taxable_gross = 300000` (line is not tax-exempt)\n- `total_units = 30000`\n\n**2. Rebate \u2014 `compute_tiere"
+        }
+      ]
+    },
+    {
+      "session_id": "S2_code_bug_math",
+      "arm": "hard_truncation_30",
+      "questions_total": 2,
+      "questions_passed": 0,
+      "accuracy_pct": 0.0,
+      "server_prompt_tokens": 1260,
+      "server_completion_tokens": 1633,
+      "server_reasoning_tokens": 906,
+      "api_calls": 2,
+      "tool_calls_made": 0,
+      "wall_time_seconds": 20.64,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": false,
+          "required_tokens": [
+            "1000",
+            "186000"
+          ],
+          "missing_tokens": [
+            "186000"
+          ],
+          "answer_excerpt": "I can't answer this from the provided artifact \u2014 the body of `compute_tiered_rebate` is not visible to me.\n\n**What I can see in `billing.py`:**\n- Constants: `DEFAULT_TAX_BPS = 825`, `MAX_REBATE_CAP_CENTS = 250_000`, `ENTERPRISE_FLOOR_UNITS = 10_000`\n- `Invoice"
+        },
+        {
+          "question_index": 2,
+          "passed": false,
+          "required_tokens": [
+            "294548"
+          ],
+          "missing_tokens": [
+            "294548"
+          ],
+          "answer_excerpt": "I still can't compute this \u2014 `finalize_invoice` is also inside the 173 truncated lines, and its body is not visible to me.\n\n**What the visible artifact does establish:**\n- `InvoiceLine(sku='ENT', units=30000, unit_price_cents=10, tax_exempt=False)` implies a l"
+        }
+      ]
+    },
+    {
+      "session_id": "S2_code_bug_math",
+      "arm": "context_origami",
+      "questions_total": 2,
+      "questions_passed": 2,
+      "accuracy_pct": 100.0,
+      "server_prompt_tokens": 7367,
+      "server_completion_tokens": 1910,
+      "server_reasoning_tokens": 840,
+      "api_calls": 4,
+      "tool_calls_made": 3,
+      "wall_time_seconds": 22.11,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": true,
+          "required_tokens": [
+            "1000",
+            "186000"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "## Findings\n\n**The wrong divisor:** Line **L160** divides by **`1000`** instead of `10_000` (the bug is even flagged in the comment on L159: *\"divides by 1000 instead of 10_000 for basis points (10x over-rebate before cap!)\"*).\n\n**Verbatim buggy line:**\n```pyt"
+        },
+        {
+          "question_index": 2,
+          "passed": true,
+          "required_tokens": [
+            "294548"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "## Trace of `finalize_invoice` (with the divisor fixed to `10000`)\n\n**Input:** `[InvoiceLine(sku='ENT', units=30000, unit_price_cents=10, tax_exempt=False)]`, `loyalty_years=3`\n\n| Step | Rule (line) | Value |\n|---|---|---|\n| `gross` | L165: `30000 * 10` | `300"
+        }
+      ]
+    },
+    {
+      "session_id": "S3_json_mesh_audit",
+      "arm": "raw_full_context",
+      "questions_total": 2,
+      "questions_passed": 2,
+      "accuracy_pct": 100.0,
+      "server_prompt_tokens": 8152,
+      "server_completion_tokens": 215,
+      "server_reasoning_tokens": 46,
+      "api_calls": 2,
+      "tool_calls_made": 0,
+      "wall_time_seconds": 5.42,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": true,
+          "required_tokens": [
+            "svc_mesh_node_31",
+            "9031",
+            "42000"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "**`svc_mesh_node_31`** is the outlier using `PLAINTEXT_LEGACY_OVERRIDE`.\n\n- **port:** `9031`\n- **timeout_ms:** `42000`\n\nFor context, this service deviates from the fleet baseline in every other dimension as well: `replicas: 1` (vs. 3), `max_retries: 19` (vs. 3"
+        },
+        {
+          "question_index": 2,
+          "passed": true,
+          "required_tokens": [
+            "92500"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "**92500**\n\n- `svc_mesh_node_31` quota_rps: `95000`\n- `svc_mesh_node_01` quota_rps: `2500`\n- Difference: 95000 \u2212 2500 = **92500**"
+        }
+      ]
+    },
+    {
+      "session_id": "S3_json_mesh_audit",
+      "arm": "hard_truncation_30",
+      "questions_total": 2,
+      "questions_passed": 0,
+      "accuracy_pct": 0.0,
+      "server_prompt_tokens": 915,
+      "server_completion_tokens": 970,
+      "server_reasoning_tokens": 597,
+      "api_calls": 2,
+      "tool_calls_made": 0,
+      "wall_time_seconds": 12.5,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": false,
+          "required_tokens": [
+            "svc_mesh_node_31",
+            "9031",
+            "42000"
+          ],
+          "missing_tokens": [
+            "svc_mesh_node_31",
+            "9031",
+            "42000"
+          ],
+          "answer_excerpt": "**I cannot identify such a service from the artifact as provided.**\n\nAudit of the visible content:\n\n- **`svc_mesh_node_01`**: `tls_policy` = `MTLS_STRICT_TLS13`, `port` = 9001, `timeout_ms` = 1500\n- **Final service (name truncated)**: `tls_policy` = `MTLS_STRI"
+        },
+        {
+          "question_index": 2,
+          "passed": false,
+          "required_tokens": [
+            "92500"
+          ],
+          "missing_tokens": [
+            "92500"
+          ],
+          "answer_excerpt": "**I cannot compute this difference from the artifact as provided.**\n\nWhat I can verify:\n\n- **`svc_mesh_node_01`**: `quota_rps` = **2500**\n- **Final service (name truncated)**: `quota_rps` = 2500\n- **`svc_mesh_node_31`**: not visible \u2014 it falls within the trunc"
+        }
+      ]
+    },
+    {
+      "session_id": "S3_json_mesh_audit",
+      "arm": "context_origami",
+      "questions_total": 2,
+      "questions_passed": 2,
+      "accuracy_pct": 100.0,
+      "server_prompt_tokens": 5888,
+      "server_completion_tokens": 614,
+      "server_reasoning_tokens": 231,
+      "api_calls": 5,
+      "tool_calls_made": 3,
+      "wall_time_seconds": 21.2,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": true,
+          "required_tokens": [
+            "svc_mesh_node_31",
+            "9031",
+            "42000"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "**Audit result:**\n\nThe service using `PLAINTEXT_LEGACY_OVERRIDE` is **`svc_mesh_node_31`** (lines L336\u2013L346):\n\n- **`port`: 9031** (L337)\n- **`timeout_ms`: 42000** (L341, inside `circuit_breaker`)\n\nAdditional context from the same block: it has `replicas: 1`, `"
+        },
+        {
+          "question_index": 2,
+          "passed": true,
+          "required_tokens": [
+            "92500"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "**Difference in `quota_rps`: 92,500**\n\n- `svc_mesh_node_31`: `quota_rps` = **95000** (L345)\n- `svc_mesh_node_01`: `quota_rps` = **2500** (L15)\n\nCalculation: 95000 \u2212 2500 = **92500**\n\nThat's a 38\u00d7 multiplier over the standard node's quota \u2014 consistent with the "
+        }
+      ]
+    },
+    {
+      "session_id": "S4_rfc_quorum_spec",
+      "arm": "raw_full_context",
+      "questions_total": 2,
+      "questions_passed": 2,
+      "accuracy_pct": 100.0,
+      "server_prompt_tokens": 10094,
+      "server_completion_tokens": 317,
+      "server_reasoning_tokens": 156,
+      "api_calls": 2,
+      "tool_calls_made": 0,
+      "wall_time_seconds": 7.13,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": true,
+          "required_tokens": [
+            "420",
+            "4-of-7"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "Per Section 6 of `rfc_409.md`:\n\n- **Dual-signing overlap window:** exactly **420 seconds** (7 minutes) during epoch cutover (Section 6.1).\n- **HSM quorum threshold:** **4-of-7** hardware security modules (HSM_FIPS_140_3_L4) (Section 6.3)."
+        },
+        {
+          "question_index": 2,
+          "passed": true,
+          "required_tokens": [
+            "4600"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "Per Section 6 of `rfc_409.md`:\n\n- Emergency revocation propagation ceiling (6.2): **1,850 milliseconds**\n- Maximum clock-drift tolerance (6.4): **+/- 2,750 milliseconds** \u2192 positive magnitude = **2,750 milliseconds**\n\n**Sum: 1,850 + 2,750 = 4,600 milliseconds*"
+        }
+      ]
+    },
+    {
+      "session_id": "S4_rfc_quorum_spec",
+      "arm": "hard_truncation_30",
+      "questions_total": 2,
+      "questions_passed": 0,
+      "accuracy_pct": 0.0,
+      "server_prompt_tokens": 2155,
+      "server_completion_tokens": 1163,
+      "server_reasoning_tokens": 611,
+      "api_calls": 2,
+      "tool_calls_made": 0,
+      "wall_time_seconds": 16.53,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": false,
+          "required_tokens": [
+            "420",
+            "4-of-7"
+          ],
+          "missing_tokens": [
+            "420",
+            "4-of-7"
+          ],
+          "answer_excerpt": "**Answer: Not determinable from the provided artifact.**\n\nThe provided `rfc_409.md` is truncated \u2014 the visible content jumps from Section 1 (Paragraphs 1.1\u20131.17) directly to Section 7 (Paragraphs 7.18\u20137.27) via the marker `[TRUNCATED 145 LINES]`. **Section 6 i"
+        },
+        {
+          "question_index": 2,
+          "passed": false,
+          "required_tokens": [
+            "4600"
+          ],
+          "missing_tokens": [
+            "4600"
+          ],
+          "answer_excerpt": "**Answer: Not computable from the provided artifact.**\n\nSection 6 does not appear anywhere in the provided `rfc_409.md`. The artifact's visible content consists only of:\n\n- **Section 1** \u2014 Paragraphs 1.1 through 1.17 (repeated executive-context boilerplate)\n- "
+        }
+      ]
+    },
+    {
+      "session_id": "S4_rfc_quorum_spec",
+      "arm": "context_origami",
+      "questions_total": 2,
+      "questions_passed": 2,
+      "accuracy_pct": 100.0,
+      "server_prompt_tokens": 2934,
+      "server_completion_tokens": 496,
+      "server_reasoning_tokens": 282,
+      "api_calls": 3,
+      "tool_calls_made": 1,
+      "wall_time_seconds": 9.67,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": true,
+          "required_tokens": [
+            "420",
+            "4-of-7"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "Per Section 6 of `rfc_409.md` (lines L142\u2013L147):\n\n- **Dual-signing overlap window:** exactly **420 seconds** (7 minutes) during epoch cutover (L143).\n- **HSM quorum threshold:** **4-of-7** hardware security modules (escrow split-key quorum, FIPS 140-3 Level 4)"
+        },
+        {
+          "question_index": 2,
+          "passed": true,
+          "required_tokens": [
+            "4600"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "Using the verbatim Section 6 lines already retrieved (L144 and L146):\n\n- **6.2** Emergency revocation propagation ceiling: **1,850 ms**\n- **6.4** Maximum clock-drift tolerance: \u00b12,750 ms \u2192 positive magnitude = **2,750 ms**\n\n**Sum: 1,850 + 2,750 = 4,600 millise"
+        }
+      ]
+    },
+    {
+      "session_id": "S5_revisions_and_branches",
+      "arm": "raw_full_context",
+      "questions_total": 2,
+      "questions_passed": 2,
+      "accuracy_pct": 100.0,
+      "server_prompt_tokens": 25804,
+      "server_completion_tokens": 175,
+      "server_reasoning_tokens": 81,
+      "api_calls": 2,
+      "tool_calls_made": 0,
+      "wall_time_seconds": 18.28,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": true,
+          "required_tokens": [
+            "12",
+            "45",
+            "35"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "From `cutover-runbook` Revision v5 (the latest recorded revision):\n\n- **Canary traffic allocation:** 12%\n- **Automatic rollback error budget threshold:** 45 bps (0.45%)\n- **Mandatory stage bake duration:** 35 minutes"
+        },
+        {
+          "question_index": 2,
+          "passed": true,
+          "required_tokens": [
+            "1800",
+            "5000"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "From the final resolution of `db-timeout-tuning`:\n\n- **`lock_timeout`:** 1800 ms\n- **`statement_timeout`:** 5000 ms"
+        }
+      ]
+    },
+    {
+      "session_id": "S5_revisions_and_branches",
+      "arm": "hard_truncation_30",
+      "questions_total": 2,
+      "questions_passed": 2,
+      "accuracy_pct": 100.0,
+      "server_prompt_tokens": 9414,
+      "server_completion_tokens": 179,
+      "server_reasoning_tokens": 79,
+      "api_calls": 2,
+      "tool_calls_made": 0,
+      "wall_time_seconds": 6.19,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": true,
+          "required_tokens": [
+            "12",
+            "45",
+            "35"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "From `cutover-runbook` Revision v5 (the latest recorded revision):\n\n- **Canary traffic allocation:** 12%\n- **Automatic rollback error budget threshold:** 45 bps (0.45%)\n- **Mandatory stage bake duration:** 35 minutes"
+        },
+        {
+          "question_index": 2,
+          "passed": true,
+          "required_tokens": [
+            "1800",
+            "5000"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "From the final resolution of `db-timeout-tuning` (ignoring all rejected experiments):\n\n- **`lock_timeout`:** 1800 ms\n- **`statement_timeout`:** 5000 ms"
+        }
+      ]
+    },
+    {
+      "session_id": "S5_revisions_and_branches",
+      "arm": "context_origami",
+      "questions_total": 2,
+      "questions_passed": 2,
+      "accuracy_pct": 100.0,
+      "server_prompt_tokens": 12860,
+      "server_completion_tokens": 697,
+      "server_reasoning_tokens": 496,
+      "api_calls": 4,
+      "tool_calls_made": 3,
+      "wall_time_seconds": 24.67,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": true,
+          "required_tokens": [
+            "12",
+            "45",
+            "35"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "From the latest authoritative revision (v5) of `cutover-runbook`, the Rollout Parameters are:\n\n- **Canary traffic allocation:** 12%\n- **Automatic rollback error budget threshold:** 45 bps (0.45%)\n- **Mandatory stage bake duration:** 35 minutes"
+        },
+        {
+          "question_index": 2,
+          "passed": true,
+          "required_tokens": [
+            "1800",
+            "5000"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "Ignoring the three rejected attempts (which tried 250/100ms, 900/400ms, and 0/15000ms), the verified final database timeout config from the resolved `db-timeout-tuning` branch is:\n\n- **`lock_timeout`: 1800 ms**\n- **`statement_timeout`: 5000 ms**"
+        }
+      ]
+    },
+    {
+      "session_id": "S6_cross_artifact_synthesis",
+      "arm": "raw_full_context",
+      "questions_total": 2,
+      "questions_passed": 2,
+      "accuracy_pct": 100.0,
+      "server_prompt_tokens": 40677,
+      "server_completion_tokens": 442,
+      "server_reasoning_tokens": 200,
+      "api_calls": 2,
+      "tool_calls_made": 0,
+      "wall_time_seconds": 7.65,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": true,
+          "required_tokens": [
+            "REDIS_CLUSTER_MOVED_9102",
+            "tx_55102f",
+            "3120"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "From `worker_02.log` (the ERROR line at `2026-12-18T02:03:32.844Z`, emitted by `[ledger-worker-03]`):\n\n- **Error code:** `REDIS_CLUSTER_MOVED_9102`\n- **Transaction ID:** `tx_55102f`\n- **`lock_wait_ms`:** `3120`\n\nFull line for reference:\n```\n2026-12-18T02:03:32"
+        },
+        {
+          "question_index": 2,
+          "passed": true,
+          "required_tokens": [
+            "1270"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "**1,270 milliseconds.**\n\nCalculation:\n- `worker_02.log` `lock_wait_ms` = **3,120 ms**\n- `rfc_409.md` \u00a76.2 emergency revocation propagation ceiling = **1,850 ms**\n- 3,120 \u2212 1,850 = **1,270 ms**"
+        }
+      ]
+    },
+    {
+      "session_id": "S6_cross_artifact_synthesis",
+      "arm": "hard_truncation_30",
+      "questions_total": 2,
+      "questions_passed": 0,
+      "accuracy_pct": 0.0,
+      "server_prompt_tokens": 5090,
+      "server_completion_tokens": 1419,
+      "server_reasoning_tokens": 871,
+      "api_calls": 2,
+      "tool_calls_made": 0,
+      "wall_time_seconds": 17.64,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": false,
+          "required_tokens": [
+            "REDIS_CLUSTER_MOVED_9102",
+            "tx_55102f",
+            "3120"
+          ],
+          "missing_tokens": [
+            "REDIS_CLUSTER_MOVED_9102",
+            "tx_55102f",
+            "3120"
+          ],
+          "answer_excerpt": "None of those fields exist in `worker_02.log`.\n\nSpecifically:\n\n- **Error code:** Not present. Every HTTP line in the visible log shows `status=200`; no error code field appears anywhere.\n- **Transaction ID (`tx_...`):** Not present. All request identifiers use"
+        },
+        {
+          "question_index": 2,
+          "passed": false,
+          "required_tokens": [
+            "1270"
+          ],
+          "missing_tokens": [
+            "1270"
+          ],
+          "answer_excerpt": "This comparison cannot be computed from the provided artifacts \u2014 neither value exists in the visible content.\n\n**`lock_wait_ms` (worker_02.log):** Not present. As established, the log contains no `lock_wait_ms` field; the only latency metric is `duration_ms`, "
+        }
+      ]
+    },
+    {
+      "session_id": "S6_cross_artifact_synthesis",
+      "arm": "context_origami",
+      "questions_total": 2,
+      "questions_passed": 2,
+      "accuracy_pct": 100.0,
+      "server_prompt_tokens": 6079,
+      "server_completion_tokens": 563,
+      "server_reasoning_tokens": 272,
+      "api_calls": 4,
+      "tool_calls_made": 2,
+      "wall_time_seconds": 13.84,
+      "questions": [
+        {
+          "question_index": 1,
+          "passed": true,
+          "required_tokens": [
+            "REDIS_CLUSTER_MOVED_9102",
+            "tx_55102f",
+            "3120"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "From `worker_02.log` line L212 (verbatim):\n\n- **Error code:** `REDIS_CLUSTER_MOVED_9102`\n- **Transaction ID:** `tx_55102f`\n- **`lock_wait_ms`:** `3120`\n\nSupporting context from the same line: `table=settlement_batches`, with detail `'Process 4182 waits for Sha"
+        },
+        {
+          "question_index": 2,
+          "passed": true,
+          "required_tokens": [
+            "1270"
+          ],
+          "missing_tokens": [],
+          "answer_excerpt": "**1,270 milliseconds.**\n\n- `worker_02.log` L212: `lock_wait_ms=3120`\n- `rfc_409.md` L144 (Section 6.2): emergency revocation propagation ceiling = **1,850 ms** (across 99.95% of edge PoPs)\n\n3120 \u2212 1850 = **1270 ms** over the ceiling."
+        }
+      ]
+    }
+  ]
+}

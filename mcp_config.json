@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "context-origami": {
+      "command": "node",
+      "args": [
+        "./bin/context-origami.mjs",
+        "mcp"
+      ]
+    }
+  }
+}

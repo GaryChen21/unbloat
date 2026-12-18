@@ -1,0 +1,5 @@
+{
+  "name": "context-origami",
+  "version": "0.1.0",
+  "description": "Lossless context-window folding and prompt-cache-aware token optimization for Gemini CLI and MCP agents."
+}

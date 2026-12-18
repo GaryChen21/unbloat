@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "context-origami"
+version = "0.1.0"
+description = "Lossless context-window folding, single-version whiteboards, clean-room branching, and cache-TTL-aware compaction for AI agents."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+  { name = "GaryChen21" }
+]
+keywords = [
+  "llm",
+  "context-window",
+  "prompt-caching",
+  "mcp",
+  "agent-skills",
+  "token-optimization",
+  "context-engineering"
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = []
+
+[project.optional-dependencies]
+exact = ["tiktoken>=0.7.0"]
+bench = ["tiktoken>=0.7.0", "httpx>=0.27.0"]
+
+[project.scripts]
+origami = "context_origami.cli:main"
+context-origami = "context_origami.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/GaryChen21/context-origami"
+Repository = "https://github.com/GaryChen21/context-origami"
+Issues = "https://github.com/GaryChen21/context-origami/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]

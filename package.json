@@ -1,0 +1,39 @@
+{
+  "name": "context-origami",
+  "version": "0.1.0",
+  "description": "Fold your AI context window like origami: 60-85% lower input token replay, zero lost lines, 100% full reasoning.",
+  "license": "MIT",
+  "type": "module",
+  "author": "GaryChen21",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/GaryChen21/context-origami.git"
+  },
+  "homepage": "https://github.com/GaryChen21/context-origami",
+  "bin": {
+    "context-origami": "./bin/context-origami.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "skills",
+    "plugin.json",
+    "gemini-extension.json",
+    ".claude-plugin",
+    "mcp_config.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "ai-agent",
+    "agent-skills",
+    "mcp",
+    "context-window",
+    "prompt-caching",
+    "token-optimization",
+    "claude-code",
+    "cursor",
+    "antigravity",
+    "codex"
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "name": "context-origami",
+  "displayName": "Context Origami",
+  "version": "0.1.0",
+  "description": "Lossless context-window folding, single-version whiteboards, clean-room branching, and prompt-cache-TTL-aware token optimization for AI agents.",
+  "category": "Productivity",
+  "keywords": [
+    "context-window",
+    "token-optimization",
+    "prompt-caching",
+    "mcp",
+    "context-engineering",
+    "origami"
+  ],
+  "author": {
+    "name": "GaryChen21",
+    "url": "https://github.com/GaryChen21"
+  },
+  "homepage": "https://github.com/GaryChen21/context-origami",
+  "repository": "https://github.com/GaryChen21/context-origami",
+  "license": "MIT"
+}

@@ -1,0 +1,586 @@
+{
+  "study": "Study 1: 100-Turn Exact BPE & Provider Prompt-Cache Economic Benchmark",
+  "tokenizer": "tiktoken:o200k_base",
+  "total_workloads": 4,
+  "total_turns_per_strategy": 100,
+  "aggregate_summary": {
+    "raw_full_context": {
+      "turns": 100,
+      "cumulative_input_tokens": 2468780,
+      "peak_context_tokens_max": 56042,
+      "evidence_hits": 16,
+      "evidence_total": 16,
+      "hot_cache_invalidations": 0,
+      "compactions_triggered": 0,
+      "costs_usd": {
+        "uncached-generic": 4.93756,
+        "openai-frontier": 2.1282,
+        "anthropic-sonnet": 1.81742
+      },
+      "evidence_retention_pct": 100.0,
+      "cumulative_token_reduction_vs_raw_pct": 0.0,
+      "peak_context_reduction_vs_raw_pct": 0.0,
+      "cost_reduction_vs_raw_pct": {
+        "uncached-generic": 0.0,
+        "openai-frontier": 0.0,
+        "anthropic-sonnet": 0.0
+      }
+    },
+    "hard_truncation_30": {
+      "turns": 100,
+      "cumulative_input_tokens": 459599,
+      "peak_context_tokens_max": 10044,
+      "evidence_hits": 0,
+      "evidence_total": 16,
+      "hot_cache_invalidations": 0,
+      "compactions_triggered": 0,
+      "costs_usd": {
+        "uncached-generic": 0.91919,
+        "openai-frontier": 0.40505,
+        "anthropic-sonnet": 0.35462
+      },
+      "evidence_retention_pct": 0.0,
+      "cumulative_token_reduction_vs_raw_pct": 81.38,
+      "peak_context_reduction_vs_raw_pct": 82.08,
+      "cost_reduction_vs_raw_pct": {
+        "uncached-generic": 81.38,
+        "openai-frontier": 80.97,
+        "anthropic-sonnet": 80.49
+      }
+    },
+    "cache_blind_compaction": {
+      "turns": 100,
+      "cumulative_input_tokens": 987448,
+      "peak_context_tokens_max": 22611,
+      "evidence_hits": 0,
+      "evidence_total": 16,
+      "hot_cache_invalidations": 29,
+      "compactions_triggered": 32,
+      "costs_usd": {
+        "uncached-generic": 1.97489,
+        "openai-frontier": 1.19523,
+        "anthropic-sonnet": 1.35989
+      },
+      "evidence_retention_pct": 0.0,
+      "cumulative_token_reduction_vs_raw_pct": 60.0,
+      "peak_context_reduction_vs_raw_pct": 59.65,
+      "cost_reduction_vs_raw_pct": {
+        "uncached-generic": 60.0,
+        "openai-frontier": 43.84,
+        "anthropic-sonnet": 25.17
+      }
+    },
+    "context_origami": {
+      "turns": 100,
+      "cumulative_input_tokens": 299801,
+      "peak_context_tokens_max": 4819,
+      "evidence_hits": 16,
+      "evidence_total": 16,
+      "hot_cache_invalidations": 7,
+      "compactions_triggered": 12,
+      "costs_usd": {
+        "uncached-generic": 0.59961,
+        "openai-frontier": 0.27433,
+        "anthropic-sonnet": 0.24993
+      },
+      "evidence_retention_pct": 100.0,
+      "cumulative_token_reduction_vs_raw_pct": 87.86,
+      "peak_context_reduction_vs_raw_pct": 91.4,
+      "cost_reduction_vs_raw_pct": {
+        "uncached-generic": 87.86,
+        "openai-frontier": 87.11,
+        "anthropic-sonnet": 86.25
+      }
+    }
+  },
+  "per_workload": {
+    "incident_triage": {
+      "raw_full_context": {
+        "strategy": "raw_full_context",
+        "turns": 25,
+        "cumulative_input_tokens": 911027,
+        "peak_context_tokens": 56042,
+        "evidence_retention_pct": 100.0,
+        "compactions_triggered": 0,
+        "hot_cache_invalidations": 0,
+        "costs_usd": {
+          "uncached-generic": 1.82205,
+          "openai-frontier": 0.80055,
+          "anthropic-sonnet": 0.69863
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 787744,
+          "anthropic-sonnet": 787744
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 911027,
+          "openai-frontier": 123283,
+          "anthropic-sonnet": 123283
+        },
+        "vault_stats": {}
+      },
+      "hard_truncation_30": {
+        "strategy": "hard_truncation_30",
+        "turns": 25,
+        "cumulative_input_tokens": 138905,
+        "peak_context_tokens": 10044,
+        "evidence_retention_pct": 0.0,
+        "compactions_triggered": 0,
+        "hot_cache_invalidations": 0,
+        "costs_usd": {
+          "uncached-generic": 0.27781,
+          "openai-frontier": 0.12455,
+          "anthropic-sonnet": 0.1111
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 118782,
+          "anthropic-sonnet": 118782
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 138905,
+          "openai-frontier": 20123,
+          "anthropic-sonnet": 20123
+        },
+        "vault_stats": {}
+      },
+      "cache_blind_compaction": {
+        "strategy": "cache_blind_compaction",
+        "turns": 25,
+        "cumulative_input_tokens": 419357,
+        "peak_context_tokens": 22611,
+        "evidence_retention_pct": 0.0,
+        "compactions_triggered": 8,
+        "hot_cache_invalidations": 8,
+        "costs_usd": {
+          "uncached-generic": 0.83871,
+          "openai-frontier": 0.52369,
+          "anthropic-sonnet": 0.60714
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 279839,
+          "anthropic-sonnet": 279839
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 419357,
+          "openai-frontier": 139518,
+          "anthropic-sonnet": 139518
+        },
+        "vault_stats": {}
+      },
+      "context_origami": {
+        "strategy": "context_origami",
+        "turns": 25,
+        "cumulative_input_tokens": 61494,
+        "peak_context_tokens": 3843,
+        "evidence_retention_pct": 100.0,
+        "compactions_triggered": 4,
+        "hot_cache_invalidations": 2,
+        "costs_usd": {
+          "uncached-generic": 0.12299,
+          "openai-frontier": 0.05873,
+          "anthropic-sonnet": 0.05579
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 50670,
+          "anthropic-sonnet": 50670
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 61494,
+          "openai-frontier": 10824,
+          "anthropic-sonnet": 10824
+        },
+        "vault_stats": {
+          "vault_dir": "<ephemeral-benchmark-vault>",
+          "tokenizer": "tiktoken:o200k_base",
+          "seconds_since_last_turn": 1796568581.2,
+          "last_turn_at": 1001970.0,
+          "slots_stored": 7,
+          "active_boards": 1,
+          "branches_tracked": 2,
+          "folds_count": 5,
+          "unfolds_count": 5,
+          "searches_count": 0,
+          "raw_tokens_ingested": 42049,
+          "folded_tokens_emitted": 1851,
+          "unfold_tokens_spent": 2772,
+          "board_tokens_avoided": 9476,
+          "branch_tokens_quarantined": 1118,
+          "total_baseline_equivalent_tokens": 52643,
+          "total_origami_footprint_tokens": 4623,
+          "total_net_tokens_saved": 48020,
+          "net_reduction_pct": 91.22
+        }
+      }
+    },
+    "feature_engineering": {
+      "raw_full_context": {
+        "strategy": "raw_full_context",
+        "turns": 25,
+        "cumulative_input_tokens": 367454,
+        "peak_context_tokens": 24129,
+        "evidence_retention_pct": 100.0,
+        "compactions_triggered": 0,
+        "hot_cache_invalidations": 0,
+        "costs_usd": {
+          "uncached-generic": 0.73491,
+          "openai-frontier": 0.33282,
+          "anthropic-sonnet": 0.30005
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 312436,
+          "anthropic-sonnet": 312436
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 367454,
+          "openai-frontier": 55018,
+          "anthropic-sonnet": 55018
+        },
+        "vault_stats": {}
+      },
+      "hard_truncation_30": {
+        "strategy": "hard_truncation_30",
+        "turns": 25,
+        "cumulative_input_tokens": 90040,
+        "peak_context_tokens": 6477,
+        "evidence_retention_pct": 0.0,
+        "compactions_triggered": 0,
+        "hot_cache_invalidations": 0,
+        "costs_usd": {
+          "uncached-generic": 0.18008,
+          "openai-frontier": 0.08277,
+          "anthropic-sonnet": 0.07576
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 75909,
+          "anthropic-sonnet": 75909
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 90040,
+          "openai-frontier": 14131,
+          "anthropic-sonnet": 14131
+        },
+        "vault_stats": {}
+      },
+      "cache_blind_compaction": {
+        "strategy": "cache_blind_compaction",
+        "turns": 25,
+        "cumulative_input_tokens": 119021,
+        "peak_context_tokens": 7127,
+        "evidence_retention_pct": 0.0,
+        "compactions_triggered": 8,
+        "hot_cache_invalidations": 6,
+        "costs_usd": {
+          "uncached-generic": 0.23804,
+          "openai-frontier": 0.14411,
+          "anthropic-sonnet": 0.16399
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 81838,
+          "anthropic-sonnet": 81838
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 119021,
+          "openai-frontier": 37183,
+          "anthropic-sonnet": 37183
+        },
+        "vault_stats": {}
+      },
+      "context_origami": {
+        "strategy": "context_origami",
+        "turns": 25,
+        "cumulative_input_tokens": 75588,
+        "peak_context_tokens": 4819,
+        "evidence_retention_pct": 100.0,
+        "compactions_triggered": 3,
+        "hot_cache_invalidations": 1,
+        "costs_usd": {
+          "uncached-generic": 0.15118,
+          "openai-frontier": 0.06787,
+          "anthropic-sonnet": 0.06063
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 64586,
+          "anthropic-sonnet": 64586
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 75588,
+          "openai-frontier": 11002,
+          "anthropic-sonnet": 11002
+        },
+        "vault_stats": {
+          "vault_dir": "<ephemeral-benchmark-vault>",
+          "tokenizer": "tiktoken:o200k_base",
+          "seconds_since_last_turn": 1796568732.0,
+          "last_turn_at": 1001820.0,
+          "slots_stored": 4,
+          "active_boards": 1,
+          "branches_tracked": 1,
+          "folds_count": 4,
+          "unfolds_count": 4,
+          "searches_count": 0,
+          "raw_tokens_ingested": 10658,
+          "folded_tokens_emitted": 966,
+          "unfold_tokens_spent": 2619,
+          "board_tokens_avoided": 9476,
+          "branch_tokens_quarantined": 1413,
+          "total_baseline_equivalent_tokens": 21547,
+          "total_origami_footprint_tokens": 3585,
+          "total_net_tokens_saved": 17962,
+          "net_reduction_pct": 83.36
+        }
+      }
+    },
+    "spec_synthesis": {
+      "raw_full_context": {
+        "strategy": "raw_full_context",
+        "turns": 25,
+        "cumulative_input_tokens": 539126,
+        "peak_context_tokens": 32633,
+        "evidence_retention_pct": 100.0,
+        "compactions_triggered": 0,
+        "hot_cache_invalidations": 0,
+        "costs_usd": {
+          "uncached-generic": 1.07825,
+          "openai-frontier": 0.47236,
+          "anthropic-sonnet": 0.41089
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 466907,
+          "anthropic-sonnet": 466907
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 539126,
+          "openai-frontier": 72219,
+          "anthropic-sonnet": 72219
+        },
+        "vault_stats": {}
+      },
+      "hard_truncation_30": {
+        "strategy": "hard_truncation_30",
+        "turns": 25,
+        "cumulative_input_tokens": 126777,
+        "peak_context_tokens": 8352,
+        "evidence_retention_pct": 0.0,
+        "compactions_triggered": 0,
+        "hot_cache_invalidations": 0,
+        "costs_usd": {
+          "uncached-generic": 0.25355,
+          "openai-frontier": 0.11155,
+          "anthropic-sonnet": 0.09748
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 109545,
+          "anthropic-sonnet": 109545
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 126777,
+          "openai-frontier": 17232,
+          "anthropic-sonnet": 17232
+        },
+        "vault_stats": {}
+      },
+      "cache_blind_compaction": {
+        "strategy": "cache_blind_compaction",
+        "turns": 25,
+        "cumulative_input_tokens": 144689,
+        "peak_context_tokens": 8032,
+        "evidence_retention_pct": 0.0,
+        "compactions_triggered": 8,
+        "hot_cache_invalidations": 8,
+        "costs_usd": {
+          "uncached-generic": 0.28938,
+          "openai-frontier": 0.18115,
+          "anthropic-sonnet": 0.21032
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 96308,
+          "anthropic-sonnet": 96308
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 144689,
+          "openai-frontier": 48381,
+          "anthropic-sonnet": 48381
+        },
+        "vault_stats": {}
+      },
+      "context_origami": {
+        "strategy": "context_origami",
+        "turns": 25,
+        "cumulative_input_tokens": 77995,
+        "peak_context_tokens": 4746,
+        "evidence_retention_pct": 100.0,
+        "compactions_triggered": 3,
+        "hot_cache_invalidations": 2,
+        "costs_usd": {
+          "uncached-generic": 0.15599,
+          "openai-frontier": 0.07309,
+          "anthropic-sonnet": 0.06819
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 65012,
+          "anthropic-sonnet": 65012
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 77995,
+          "openai-frontier": 12983,
+          "anthropic-sonnet": 12983
+        },
+        "vault_stats": {
+          "vault_dir": "<ephemeral-benchmark-vault>",
+          "tokenizer": "tiktoken:o200k_base",
+          "seconds_since_last_turn": 1796568512.7,
+          "last_turn_at": 1002040.0,
+          "slots_stored": 3,
+          "active_boards": 1,
+          "branches_tracked": 1,
+          "folds_count": 4,
+          "unfolds_count": 4,
+          "searches_count": 0,
+          "raw_tokens_ingested": 19304,
+          "folded_tokens_emitted": 501,
+          "unfold_tokens_spent": 1928,
+          "board_tokens_avoided": 9476,
+          "branch_tokens_quarantined": 817,
+          "total_baseline_equivalent_tokens": 29597,
+          "total_origami_footprint_tokens": 2429,
+          "total_net_tokens_saved": 27168,
+          "net_reduction_pct": 91.79
+        }
+      }
+    },
+    "bursty_hot_cache": {
+      "raw_full_context": {
+        "strategy": "raw_full_context",
+        "turns": 25,
+        "cumulative_input_tokens": 651173,
+        "peak_context_tokens": 35221,
+        "evidence_retention_pct": 100.0,
+        "compactions_triggered": 0,
+        "hot_cache_invalidations": 0,
+        "costs_usd": {
+          "uncached-generic": 1.30235,
+          "openai-frontier": 0.52247,
+          "anthropic-sonnet": 0.40785
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 589580,
+          "anthropic-sonnet": 589580
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 651173,
+          "openai-frontier": 61593,
+          "anthropic-sonnet": 61593
+        },
+        "vault_stats": {}
+      },
+      "hard_truncation_30": {
+        "strategy": "hard_truncation_30",
+        "turns": 25,
+        "cumulative_input_tokens": 103877,
+        "peak_context_tokens": 6645,
+        "evidence_retention_pct": 0.0,
+        "compactions_triggered": 0,
+        "hot_cache_invalidations": 0,
+        "costs_usd": {
+          "uncached-generic": 0.20775,
+          "openai-frontier": 0.08618,
+          "anthropic-sonnet": 0.07028
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 92539,
+          "anthropic-sonnet": 92539
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 103877,
+          "openai-frontier": 11338,
+          "anthropic-sonnet": 11338
+        },
+        "vault_stats": {}
+      },
+      "cache_blind_compaction": {
+        "strategy": "cache_blind_compaction",
+        "turns": 25,
+        "cumulative_input_tokens": 304381,
+        "peak_context_tokens": 16346,
+        "evidence_retention_pct": 0.0,
+        "compactions_triggered": 8,
+        "hot_cache_invalidations": 7,
+        "costs_usd": {
+          "uncached-generic": 0.60876,
+          "openai-frontier": 0.34628,
+          "anthropic-sonnet": 0.37844
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 221157,
+          "anthropic-sonnet": 221157
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 304381,
+          "openai-frontier": 83224,
+          "anthropic-sonnet": 83224
+        },
+        "vault_stats": {}
+      },
+      "context_origami": {
+        "strategy": "context_origami",
+        "turns": 25,
+        "cumulative_input_tokens": 84724,
+        "peak_context_tokens": 4496,
+        "evidence_retention_pct": 100.0,
+        "compactions_triggered": 2,
+        "hot_cache_invalidations": 2,
+        "costs_usd": {
+          "uncached-generic": 0.16945,
+          "openai-frontier": 0.07464,
+          "anthropic-sonnet": 0.06532
+        },
+        "cached_read_tokens": {
+          "uncached-generic": 0,
+          "openai-frontier": 73157,
+          "anthropic-sonnet": 73157
+        },
+        "uncached_write_tokens": {
+          "uncached-generic": 84724,
+          "openai-frontier": 11567,
+          "anthropic-sonnet": 11567
+        },
+        "vault_stats": {
+          "vault_dir": "<ephemeral-benchmark-vault>",
+          "tokenizer": "tiktoken:o200k_base",
+          "seconds_since_last_turn": 1796569395.5,
+          "last_turn_at": 1001158.0,
+          "slots_stored": 4,
+          "active_boards": 1,
+          "branches_tracked": 1,
+          "folds_count": 3,
+          "unfolds_count": 3,
+          "searches_count": 0,
+          "raw_tokens_ingested": 22393,
+          "folded_tokens_emitted": 1209,
+          "unfold_tokens_spent": 1714,
+          "board_tokens_avoided": 9476,
+          "branch_tokens_quarantined": 342,
+          "total_baseline_equivalent_tokens": 32211,
+          "total_origami_footprint_tokens": 2923,
+          "total_net_tokens_saved": 29288,
+          "net_reduction_pct": 90.93
+        }
+      }
+    }
+  }
+}
