@@ -1,6 +1,6 @@
 {
-  "name": "context-origami",
-  "displayName": "Context Origami",
+  "name": "unbloat",
+  "displayName": "Unbloat",
   "version": "0.1.0",
   "description": "Lossless context-window folding, single-version whiteboards, clean-room branching, and prompt-cache-TTL-aware token optimization for AI agents.",
   "category": "Productivity",
@@ -10,13 +10,13 @@
     "prompt-caching",
     "mcp",
     "context-engineering",
-    "origami"
+    "unbloat"
   ],
   "author": {
     "name": "GaryChen21",
     "url": "https://github.com/GaryChen21"
   },
-  "homepage": "https://github.com/GaryChen21/context-origami",
-  "repository": "https://github.com/GaryChen21/context-origami",
+  "homepage": "https://github.com/GaryChen21/unbloat",
+  "repository": "https://github.com/GaryChen21/unbloat",
   "license": "MIT"
 }

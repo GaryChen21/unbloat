@@ -1,4 +1,4 @@
-"""Lossless Content-Addressed Origami Vault, Single-Version Whiteboard, and Clean-Room Branching."""
+"""Lossless Content-Addressed Unbloat Vault, Single-Version Whiteboard, and Clean-Room Branching."""
 
 from __future__ import annotations
 
@@ -29,12 +29,12 @@ class FoldResult:
     rendered: str
 
 
-class OrigamiVault:
-    """Persistent local store backing Context Origami's 4 lossless context primitives."""
+class UnbloatVault:
+    """Persistent local store backing Unbloat's 4 lossless context primitives."""
 
     def __init__(self, root_dir: str | Path | None = None, min_fold_tokens: int = 140) -> None:
-        env_dir = os.environ.get("ORIGAMI_DIR")
-        base = Path(root_dir) if root_dir else (Path(env_dir) if env_dir else Path.cwd() / ".origami")
+        env_dir = os.environ.get("UNBLOAT_DIR")
+        base = Path(root_dir) if root_dir else (Path(env_dir) if env_dir else Path.cwd() / ".unbloat")
         self.root = base.resolve()
         self.slots_dir = self.root / "slots"
         self.boards_dir = self.root / "boards"
@@ -129,14 +129,14 @@ class OrigamiVault:
 
         if dedup:
             header = (
-                f"[ORIGAMI:{slot_id} (cached-ref) | label={label} | type={digest.content_type} "
+                f"[UNBLOAT:{slot_id} (cached-ref) | label={label} | type={digest.content_type} "
                 f"| {n_lines} lines | {raw_tokens} raw tok]"
             )
             body = (
                 f"{header}\n"
                 f"Identical payload already vaulted in `{slot_id}`.\n"
-                f"Recall exact lines: `origami unfold {slot_id} <start>-<end>` "
-                f"or `origami search {slot_id} \"<pattern>\"`"
+                f"Recall exact lines: `unbloat unfold {slot_id} <start>-<end>` "
+                f"or `unbloat search {slot_id} \"<pattern>\"`"
             )
         else:
             record = {
@@ -152,10 +152,10 @@ class OrigamiVault:
             slot_path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
             outline_block = "\n".join(digest.summary_lines)
             body = (
-                f"[ORIGAMI:{slot_id} | label={label} | type={digest.content_type} | {n_lines} lines]\n"
+                f"[UNBLOAT:{slot_id} | label={label} | type={digest.content_type} | {n_lines} lines]\n"
                 f"{outline_block}\n"
-                f"Recall verbatim lines on demand: `origami unfold {slot_id} <start>-<end>` "
-                f"| Search: `origami search {slot_id} \"<query>\"`"
+                f"Recall verbatim lines on demand: `unbloat unfold {slot_id} <start>-<end>` "
+                f"| Search: `unbloat search {slot_id} \"<query>\"`"
             )
 
         emitted_tokens = count_tokens(body)
@@ -222,7 +222,7 @@ class OrigamiVault:
 
         sliced = [f"L{idx}: {lines[idx - 1]}" for idx in range(s, e + 1)]
         out = (
-            f"[ORIGAMI:UNFOLD {slot_id} ({slot['label']}) | L{s}-L{e} of {n_lines}]\n"
+            f"[UNBLOAT:UNFOLD {slot_id} ({slot['label']}) | L{s}-L{e} of {n_lines}]\n"
             + "\n".join(sliced)
         )
 
@@ -254,7 +254,7 @@ class OrigamiVault:
 
         hit_indices = [i for i, ln in enumerate(lines) if pattern.search(ln)]
         if not hit_indices:
-            out = f"[ORIGAMI:SEARCH {slot_id} | query={query!r} | 0 matches across {n_lines} lines]"
+            out = f"[UNBLOAT:SEARCH {slot_id} | query={query!r} | 0 matches across {n_lines} lines]"
         else:
             shown = hit_indices[:max_matches]
             windows: list[tuple[int, int]] = []
@@ -280,7 +280,7 @@ class OrigamiVault:
                 else ""
             )
             out = (
-                f"[ORIGAMI:SEARCH {slot_id} ({slot['label']}) | query={query!r} "
+                f"[UNBLOAT:SEARCH {slot_id} ({slot['label']}) | query={query!r} "
                 f"| {len(hit_indices)} matches]\n"
                 + "\n---\n".join(blocks)
                 + more
@@ -318,7 +318,7 @@ class OrigamiVault:
             clean = f"s_{clean}"
         path = self.slots_dir / f"{clean}.json"
         if not path.exists():
-            raise KeyError(f"Origami vault slot '{clean}' not found in {self.slots_dir}")
+            raise KeyError(f"Unbloat vault slot '{clean}' not found in {self.slots_dir}")
         return json.loads(path.read_text(encoding="utf-8"))
 
     # -------------------------------------------------------------------------
@@ -386,7 +386,7 @@ class OrigamiVault:
         path.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
 
         receipt = (
-            f"[ORIGAMI:BOARD {slug} v{version} | {record['line_count']} lines "
+            f"[UNBLOAT:BOARD {slug} v{version} | {record['line_count']} lines "
             f"| {new_tokens} tok | {delta_summary}]"
             + (f"\nNote: {note}" if note else "")
         )
@@ -413,7 +413,7 @@ class OrigamiVault:
             raise KeyError(f"Whiteboard '{slug}' not found.")
         board = json.loads(path.read_text(encoding="utf-8"))
         return (
-            f"[ORIGAMI:BOARD {slug} v{board['version']} (latest) | {board['line_count']} lines]\n"
+            f"[UNBLOAT:BOARD {slug} v{board['version']} (latest) | {board['line_count']} lines]\n"
             f"{board['current_content']}"
         )
 
@@ -454,7 +454,7 @@ class OrigamiVault:
             "archive_slot_id": None,
         }
         path.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
-        return f"[ORIGAMI:BRANCH {slug} STARTED | goal={goal}]"
+        return f"[UNBLOAT:BRANCH {slug} STARTED | goal={goal}]"
 
     def branch_note(self, name: str, attempt: str, timestamp: float | None = None) -> str:
         now = timestamp if timestamp is not None else time.time()
@@ -466,7 +466,7 @@ class OrigamiVault:
         tok = count_tokens(attempt)
         rec["attempts"].append({"step": len(rec["attempts"]) + 1, "text": attempt, "tokens": tok, "at": now})
         path.write_text(json.dumps(rec, indent=2, ensure_ascii=False), encoding="utf-8")
-        return f"[ORIGAMI:BRANCH {slug} attempt #{len(rec['attempts'])} logged ({tok} tok quarantined)]"
+        return f"[UNBLOAT:BRANCH {slug} attempt #{len(rec['attempts'])} logged ({tok} tok quarantined)]"
 
     def branch_resolve(
         self,
@@ -529,7 +529,7 @@ class OrigamiVault:
 
         ref_note = f" | raw attempts archived in `{archive_slot}`" if archive_slot else ""
         summary = (
-            f"[ORIGAMI:BRANCH {slug} RESOLVED | collapsed {len(rec['attempts'])} attempts "
+            f"[UNBLOAT:BRANCH {slug} RESOLVED | collapsed {len(rec['attempts'])} attempts "
             f"({attempts_tokens} -> {conclusion_tokens} tok){ref_note}]\n"
             f"Verified Conclusion: {conclusion}"
         )
@@ -576,7 +576,7 @@ class OrigamiVault:
 
         fold_net_saved = max(0, raw_in - (emitted + unfold_spent))
         total_baseline_equivalent = raw_in + board_avoided + branch_quarantined
-        total_origami_footprint = emitted + unfold_spent
+        total_unbloat_footprint = emitted + unfold_spent
         total_net_saved = fold_net_saved + board_avoided + branch_quarantined
         pct_saved = (
             (total_net_saved / total_baseline_equivalent) * 100.0
@@ -601,7 +601,7 @@ class OrigamiVault:
             "board_tokens_avoided": board_avoided,
             "branch_tokens_quarantined": branch_quarantined,
             "total_baseline_equivalent_tokens": total_baseline_equivalent,
-            "total_origami_footprint_tokens": total_origami_footprint,
+            "total_unbloat_footprint_tokens": total_unbloat_footprint,
             "total_net_tokens_saved": total_net_saved,
             "net_reduction_pct": round(pct_saved, 2),
         }
@@ -612,7 +612,7 @@ class OrigamiVault:
         branches = self.list_branches()
         slots = self.list_slots()
 
-        parts: list[str] = ["=== CONTEXT ORIGAMI HANDOFF CAPSULE ==="]
+        parts: list[str] = ["=== UNBLOAT HANDOFF CAPSULE ==="]
 
         if boards:
             parts.append("\n[1. Active Living Whiteboards (Latest Authoritative State)]")
@@ -639,5 +639,5 @@ class OrigamiVault:
                     f"{s['line_count']} lines, {s['raw_tokens']} tok)"
                 )
 
-        parts.append("\n=== END ORIGAMI CAPSULE ===")
+        parts.append("\n=== END UNBLOAT CAPSULE ===")
         return "\n".join(parts)

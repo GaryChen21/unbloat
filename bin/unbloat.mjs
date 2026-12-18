@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Cross-platform launcher & multi-agent installer for Context Origami.
+ * Cross-platform launcher & multi-agent installer for Unbloat.
  * Supports:
- *   npx context-origami install [--global | --project]
- *   npx context-origami mcp
- *   npx context-origami <any origami CLI command>
+ *   npx unbloat install [--global | --project]
+ *   npx unbloat mcp
+ *   npx unbloat <any unbloat CLI command>
  */
 
 import { spawnSync } from "node:child_process";
@@ -16,8 +16,8 @@ import { fileURLToPath } from "node:url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..");
-const SKILL_SRC = path.join(REPO_ROOT, "skills", "context-origami");
-const RUNNER_PY = path.join(SKILL_SRC, "scripts", "origami_run.py");
+const SKILL_SRC = path.join(REPO_ROOT, "skills", "unbloat");
+const RUNNER_PY = path.join(SKILL_SRC, "scripts", "unbloat_run.py");
 
 function resolvePython() {
   const isWin = process.platform === "win32";
@@ -48,7 +48,7 @@ function resolvePython() {
     const probe = spawnSync(cmd, ["--version"], { stdio: "ignore" });
     if (probe.status === 0) return cmd;
   }
-  console.error("Context Origami requires Python >= 3.10 on PATH.");
+  console.error("Unbloat requires Python >= 3.10 on PATH.");
   process.exit(1);
 }
 
@@ -71,20 +71,20 @@ function installMultiAgent(scope = "global") {
   const targets = [];
 
   if (scope === "project") {
-    targets.push(path.join(process.cwd(), ".agents", "skills", "context-origami"));
-    targets.push(path.join(process.cwd(), ".claude", "skills", "context-origami"));
+    targets.push(path.join(process.cwd(), ".agents", "skills", "unbloat"));
+    targets.push(path.join(process.cwd(), ".claude", "skills", "unbloat"));
   } else {
     // Antigravity & Gemini CLI global skill directories
-    targets.push(path.join(home, ".gemini", "config", "skills", "context-origami"));
-    targets.push(path.join(home, ".gemini", "skills", "context-origami"));
+    targets.push(path.join(home, ".gemini", "config", "skills", "unbloat"));
+    targets.push(path.join(home, ".gemini", "skills", "unbloat"));
     // Claude Code, Cursor, Codex, Hermes if their parent config folders exist
     const optionalParents = [
-      [path.join(home, ".claude"), path.join(home, ".claude", "skills", "context-origami")],
-      [path.join(home, ".cursor"), path.join(home, ".cursor", "skills", "context-origami")],
-      [path.join(home, ".codex"), path.join(home, ".codex", "skills", "context-origami")],
+      [path.join(home, ".claude"), path.join(home, ".claude", "skills", "unbloat")],
+      [path.join(home, ".cursor"), path.join(home, ".cursor", "skills", "unbloat")],
+      [path.join(home, ".codex"), path.join(home, ".codex", "skills", "unbloat")],
       [
         path.join(home, "AppData", "Local", "hermes", "skills"),
-        path.join(home, "AppData", "Local", "hermes", "skills", "context-origami"),
+        path.join(home, "AppData", "Local", "hermes", "skills", "unbloat"),
       ],
     ];
     for (const [parentDir, destDir] of optionalParents) {
@@ -95,12 +95,12 @@ function installMultiAgent(scope = "global") {
   const installed = [];
   for (const dest of targets) {
     copyDirRecursive(SKILL_SRC, dest);
-    const bundledPkgDest = path.join(dest, "scripts", "context_origami");
-    copyDirRecursive(path.join(REPO_ROOT, "src", "context_origami"), bundledPkgDest);
+    const bundledPkgDest = path.join(dest, "scripts", "unbloat");
+    copyDirRecursive(path.join(REPO_ROOT, "src", "unbloat"), bundledPkgDest);
     installed.push(dest);
   }
 
-  console.log(`Context Origami v0.1.0 installed to ${installed.length} agent target(s):`);
+  console.log(`Unbloat v0.1.0 installed to ${installed.length} agent target(s):`);
   for (const p of installed) {
     console.log(`  - ${p}`);
   }

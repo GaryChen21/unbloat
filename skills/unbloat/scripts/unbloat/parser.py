@@ -1,4 +1,4 @@
-"""Deterministic structural outline extractor for lossless Origami digests.
+"""Deterministic structural outline extractor for lossless Unbloat digests.
 
 Instead of blind head/tail truncation (which permanently hides evidence in the middle
 of files and logs), the structural parser emits a compact, line-indexed X-Ray map so an

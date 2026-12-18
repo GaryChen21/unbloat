@@ -1,4 +1,4 @@
-"""Unit and integration test suite for Context Origami."""
+"""Unit and integration test suite for Unbloat."""
 
 from __future__ import annotations
 
@@ -12,17 +12,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from context_origami.mcp_server import OrigamiMCPServer
-from context_origami.parser import build_structural_digest, detect_content_type
-from context_origami.scheduler import CacheAwareScheduler
-from context_origami.tokenizer import count_tokens
-from context_origami.vault import OrigamiVault
+from unbloat.mcp_server import UnbloatMCPServer
+from unbloat.parser import build_structural_digest, detect_content_type
+from unbloat.scheduler import CacheAwareScheduler
+from unbloat.tokenizer import count_tokens
+from unbloat.vault import UnbloatVault
 
 
-class TestContextOrigami(unittest.TestCase):
+class TestContextUnbloat(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        self.vault = OrigamiVault(root_dir=self.tmp.name, min_fold_tokens=60)
+        self.vault = UnbloatVault(root_dir=self.tmp.name, min_fold_tokens=60)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -136,20 +136,20 @@ class TestContextOrigami(unittest.TestCase):
         self.assertGreater(cold_compact.projected_net_savings_usd, 0.0)
 
     def test_mcp_jsonrpc_lifecycle(self) -> None:
-        srv = OrigamiMCPServer(vault=self.vault)
+        srv = UnbloatMCPServer(vault=self.vault)
         init_resp = srv.handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}
         )
         self.assertIsNotNone(init_resp)
         assert init_resp is not None
-        self.assertEqual(init_resp["result"]["serverInfo"]["name"], "context-origami")
+        self.assertEqual(init_resp["result"]["serverInfo"]["name"], "unbloat")
 
         tools_resp = srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         assert tools_resp is not None
         names = {t["name"] for t in tools_resp["result"]["tools"]}
-        self.assertIn("origami_fold", names)
-        self.assertIn("origami_unfold", names)
-        self.assertIn("origami_checkpoint", names)
+        self.assertIn("unbloat_fold", names)
+        self.assertIn("unbloat_unfold", names)
+        self.assertIn("unbloat_checkpoint", names)
 
         big_json = json.dumps({f"service_{i}": {"port": 8000 + i, "healthy": True} for i in range(60)}, indent=2)
         call_resp = srv.handle_request(
@@ -157,12 +157,12 @@ class TestContextOrigami(unittest.TestCase):
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "tools/call",
-                "params": {"name": "origami_fold", "arguments": {"content": big_json, "label": "services.json"}},
+                "params": {"name": "unbloat_fold", "arguments": {"content": big_json, "label": "services.json"}},
             }
         )
         assert call_resp is not None
         rendered = call_resp["result"]["content"][0]["text"]
-        self.assertIn("[ORIGAMI:s_", rendered)
+        self.assertIn("[UNBLOAT:s_", rendered)
 
     def test_cli_roundtrip(self) -> None:
         sample = Path(self.tmp.name) / "sample.md"
@@ -171,14 +171,14 @@ class TestContextOrigami(unittest.TestCase):
             encoding="utf-8",
         )
         proc = subprocess.run(
-            [sys.executable, "-m", "context_origami.cli", "--dir", self.tmp.name, "fold", str(sample)],
+            [sys.executable, "-m", "unbloat.cli", "--dir", self.tmp.name, "fold", str(sample)],
             cwd=str(ROOT / "src"),
             capture_output=True,
             text=True,
             encoding="utf-8",
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("[ORIGAMI:s_", proc.stdout)
+        self.assertIn("[UNBLOAT:s_", proc.stdout)
 
 
 if __name__ == "__main__":

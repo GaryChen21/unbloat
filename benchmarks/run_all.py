@@ -1,4 +1,4 @@
-"""Unified benchmark runner for Context Origami empirical reproduction."""
+"""Unified benchmark runner for Unbloat empirical reproduction."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="Reproduce Context Origami empirical studies.")
+    p = argparse.ArgumentParser(description="Reproduce Unbloat empirical studies.")
     p.add_argument(
         "--live",
         action="store_true",

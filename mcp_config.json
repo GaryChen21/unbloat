@@ -1,9 +1,9 @@
 {
   "mcpServers": {
-    "context-origami": {
+    "unbloat": {
       "command": "node",
       "args": [
-        "./bin/context-origami.mjs",
+        "./bin/unbloat.mjs",
         "mcp"
       ]
     }

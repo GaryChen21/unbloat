@@ -1,4 +1,4 @@
-"""Command-line interface for Context Origami (`origami` / `python -m context_origami.cli`)."""
+"""Command-line interface for Unbloat (`unbloat` / `python -m unbloat.cli`)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 from . import __version__
 from .mcp_server import run_mcp_server
 from .scheduler import CacheAwareScheduler, PRICING_PRESETS
-from .vault import OrigamiVault
+from .vault import UnbloatVault
 
 
 def _parse_range(spec: str) -> tuple[int, int | None]:
@@ -26,11 +26,11 @@ def _parse_range(spec: str) -> tuple[int, int | None]:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="origami",
-        description="Context Origami: Lossless context-window folding & cache-aware token optimizer.",
+        prog="unbloat",
+        description="Unbloat: Lossless context-window folding & cache-aware token optimizer.",
     )
-    p.add_argument("--version", action="version", version=f"context-origami {__version__}")
-    p.add_argument("--dir", default=None, help="Override .origami vault directory.")
+    p.add_argument("--version", action="version", version=f"unbloat {__version__}")
+    p.add_argument("--dir", default=None, help="Override .unbloat vault directory.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     # fold
@@ -88,11 +88,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_chk.add_argument("--provider", choices=list(PRICING_PRESETS.keys()), default="anthropic-sonnet")
 
     # stats
-    p_st = sub.add_parser("stats", help="Display live Context Origami token savings telemetry.")
+    p_st = sub.add_parser("stats", help="Display live Unbloat token savings telemetry.")
     p_st.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
     # mcp
-    sub.add_parser("mcp", help="Launch the Context Origami stdio MCP server.")
+    sub.add_parser("mcp", help="Launch the Unbloat stdio MCP server.")
     return p
 
 
@@ -107,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
         run_mcp_server(root_dir=args.dir)
         return 0
 
-    vault = OrigamiVault(root_dir=args.dir)
+    vault = UnbloatVault(root_dir=args.dir)
 
     if args.cmd == "fold":
         if args.file == "-":
@@ -126,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
         if cmd_tokens and cmd_tokens[0] == "--":
             cmd_tokens = cmd_tokens[1:]
         if not cmd_tokens:
-            parser.error("Provide a command after `origami run -- <cmd>`")
+            parser.error("Provide a command after `unbloat run -- <cmd>`")
         cmd_str = " ".join(cmd_tokens)
         proc = subprocess.run(
             cmd_str,
@@ -205,12 +205,12 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(st, indent=2))
         else:
             print(
-                f"Context Origami Savings Report ({st['tokenizer']})\n"
+                f"Unbloat Savings Report ({st['tokenizer']})\n"
                 f"  Vault Directory          : {st['vault_dir']}\n"
                 f"  Folds / Unfolds / Search : {st['folds_count']} / {st['unfolds_count']} / {st['searches_count']}\n"
                 f"  Active Boards / Branches : {st['active_boards']} / {st['branches_tracked']}\n"
                 f"  Baseline Equivalent Tok  : {st['total_baseline_equivalent_tokens']:,}\n"
-                f"  Origami Active Footprint : {st['total_origami_footprint_tokens']:,}\n"
+                f"  Unbloat Active Footprint : {st['total_unbloat_footprint_tokens']:,}\n"
                 f"  Net Input Tokens Saved   : {st['total_net_tokens_saved']:,} (-{st['net_reduction_pct']:.1f}%)\n"
                 f"  Idle Since Last Turn     : {st['seconds_since_last_turn']}s"
             )

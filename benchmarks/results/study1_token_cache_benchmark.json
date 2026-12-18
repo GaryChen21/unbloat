@@ -70,7 +70,7 @@
         "anthropic-sonnet": 25.17
       }
     },
-    "context_origami": {
+    "unbloat": {
       "turns": 100,
       "cumulative_input_tokens": 299801,
       "peak_context_tokens_max": 4819,
@@ -170,8 +170,8 @@
         },
         "vault_stats": {}
       },
-      "context_origami": {
-        "strategy": "context_origami",
+      "unbloat": {
+        "strategy": "unbloat",
         "turns": 25,
         "cumulative_input_tokens": 61494,
         "peak_context_tokens": 3843,
@@ -210,7 +210,7 @@
           "board_tokens_avoided": 9476,
           "branch_tokens_quarantined": 1118,
           "total_baseline_equivalent_tokens": 52643,
-          "total_origami_footprint_tokens": 4623,
+          "total_unbloat_footprint_tokens": 4623,
           "total_net_tokens_saved": 48020,
           "net_reduction_pct": 91.22
         }
@@ -292,8 +292,8 @@
         },
         "vault_stats": {}
       },
-      "context_origami": {
-        "strategy": "context_origami",
+      "unbloat": {
+        "strategy": "unbloat",
         "turns": 25,
         "cumulative_input_tokens": 75588,
         "peak_context_tokens": 4819,
@@ -332,7 +332,7 @@
           "board_tokens_avoided": 9476,
           "branch_tokens_quarantined": 1413,
           "total_baseline_equivalent_tokens": 21547,
-          "total_origami_footprint_tokens": 3585,
+          "total_unbloat_footprint_tokens": 3585,
           "total_net_tokens_saved": 17962,
           "net_reduction_pct": 83.36
         }
@@ -414,8 +414,8 @@
         },
         "vault_stats": {}
       },
-      "context_origami": {
-        "strategy": "context_origami",
+      "unbloat": {
+        "strategy": "unbloat",
         "turns": 25,
         "cumulative_input_tokens": 77995,
         "peak_context_tokens": 4746,
@@ -454,7 +454,7 @@
           "board_tokens_avoided": 9476,
           "branch_tokens_quarantined": 817,
           "total_baseline_equivalent_tokens": 29597,
-          "total_origami_footprint_tokens": 2429,
+          "total_unbloat_footprint_tokens": 2429,
           "total_net_tokens_saved": 27168,
           "net_reduction_pct": 91.79
         }
@@ -536,8 +536,8 @@
         },
         "vault_stats": {}
       },
-      "context_origami": {
-        "strategy": "context_origami",
+      "unbloat": {
+        "strategy": "unbloat",
         "turns": 25,
         "cumulative_input_tokens": 84724,
         "peak_context_tokens": 4496,
@@ -576,7 +576,7 @@
           "board_tokens_avoided": 9476,
           "branch_tokens_quarantined": 342,
           "total_baseline_equivalent_tokens": 32211,
-          "total_origami_footprint_tokens": 2923,
+          "total_unbloat_footprint_tokens": 2923,
           "total_net_tokens_saved": 29288,
           "net_reduction_pct": 90.93
         }

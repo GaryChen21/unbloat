@@ -26,7 +26,7 @@
       "total_tool_calls": 0,
       "prompt_token_reduction_vs_raw_pct": 82.0
     },
-    "context_origami": {
+    "unbloat": {
       "sessions": 6,
       "questions_total": 12,
       "questions_passed": 12,
@@ -119,7 +119,7 @@
     },
     {
       "session_id": "S1_log_forensics",
-      "arm": "context_origami",
+      "arm": "unbloat",
       "questions_total": 2,
       "questions_passed": 2,
       "accuracy_pct": 100.0,
@@ -227,7 +227,7 @@
     },
     {
       "session_id": "S2_code_bug_math",
-      "arm": "context_origami",
+      "arm": "unbloat",
       "questions_total": 2,
       "questions_passed": 2,
       "accuracy_pct": 100.0,
@@ -337,7 +337,7 @@
     },
     {
       "session_id": "S3_json_mesh_audit",
-      "arm": "context_origami",
+      "arm": "unbloat",
       "questions_total": 2,
       "questions_passed": 2,
       "accuracy_pct": 100.0,
@@ -445,7 +445,7 @@
     },
     {
       "session_id": "S4_rfc_quorum_spec",
-      "arm": "context_origami",
+      "arm": "unbloat",
       "questions_total": 2,
       "questions_passed": 2,
       "accuracy_pct": 100.0,
@@ -551,7 +551,7 @@
     },
     {
       "session_id": "S5_revisions_and_branches",
-      "arm": "context_origami",
+      "arm": "unbloat",
       "questions_total": 2,
       "questions_passed": 2,
       "accuracy_pct": 100.0,
@@ -663,7 +663,7 @@
     },
     {
       "session_id": "S6_cross_artifact_synthesis",
-      "arm": "context_origami",
+      "arm": "unbloat",
       "questions_total": 2,
       "questions_passed": 2,
       "accuracy_pct": 100.0,

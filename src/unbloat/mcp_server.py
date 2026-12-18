@@ -1,4 +1,4 @@
-"""Zero-dependency Stdio Model Context Protocol (MCP) Server for Context Origami.
+"""Zero-dependency Stdio Model Context Protocol (MCP) Server for Unbloat.
 
 Compatible with Antigravity, Claude Code, Claude Desktop, Cursor, Windsurf, Codex,
 VS Code Copilot, Cline, and any MCP client speaking JSON-RPC 2.0 over stdio.
@@ -12,15 +12,15 @@ from typing import Any
 
 from . import __version__
 from .scheduler import CacheAwareScheduler, PRICING_PRESETS
-from .vault import OrigamiVault
+from .vault import UnbloatVault
 
 TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
-        "name": "origami_fold",
+        "name": "unbloat_fold",
         "description": (
-            "Losslessly fold large text, file contents, logs, or JSON into the Context Origami vault. "
+            "Losslessly fold large text, file contents, logs, or JSON into the Unbloat vault. "
             "Returns a compact line-indexed structural X-Ray map while preserving 100% of raw lines "
-            "for on-demand retrieval via origami_unfold."
+            "for on-demand retrieval via unbloat_unfold."
         ),
         "inputSchema": {
             "type": "object",
@@ -32,8 +32,8 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "origami_unfold",
-        "description": "Retrieve exact 1-based verbatim lines from a folded Context Origami slot without loading the entire file.",
+        "name": "unbloat_unfold",
+        "description": "Retrieve exact 1-based verbatim lines from a folded Unbloat slot without loading the entire file.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -45,8 +45,8 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "origami_search",
-        "description": "Search verbatim text inside a folded Context Origami slot by regex or keyword and return matching line windows.",
+        "name": "unbloat_search",
+        "description": "Search verbatim text inside a folded Unbloat slot by regex or keyword and return matching line windows.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -58,7 +58,7 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "origami_board",
+        "name": "unbloat_board",
         "description": (
             "Manage Single-Version Living Whiteboards (`set`, `get`, `list`) for iterative drafts, plans, or specs "
             "so superseded versions v1..vk do not accumulate in chat context."
@@ -75,7 +75,7 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "origami_branch",
+        "name": "unbloat_branch",
         "description": (
             "Quarantine exploratory trial-and-error attempts (`start`, `note`, `resolve`, `list`) outside primary "
             "context and collapse failed hypotheses into one verified conclusion."
@@ -91,10 +91,10 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "origami_checkpoint",
+        "name": "unbloat_checkpoint",
         "description": (
             "Run the Cache-TTL Break-Even Scheduler to decide whether to protect a hot 5-minute prompt cache "
-            "or compact/handoff now, emitting a lossless Origami Handoff Capsule when profitable."
+            "or compact/handoff now, emitting a lossless Unbloat Handoff Capsule when profitable."
         ),
         "inputSchema": {
             "type": "object",
@@ -112,18 +112,18 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "origami_stats",
+        "name": "unbloat_stats",
         "description": "Report live token savings, compression ratio, active slots/whiteboards, and seconds since last turn.",
         "inputSchema": {"type": "object", "properties": {}},
     },
 ]
 
 
-class OrigamiMCPServer:
+class UnbloatMCPServer:
     """Stdio JSON-RPC 2.0 MCP server supporting both line-delimited JSON and Content-Length framing."""
 
-    def __init__(self, vault: OrigamiVault | None = None) -> None:
-        self.vault = vault or OrigamiVault()
+    def __init__(self, vault: UnbloatVault | None = None) -> None:
+        self.vault = vault or UnbloatVault()
 
     def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
         method = req.get("method", "")
@@ -144,7 +144,7 @@ class OrigamiMCPServer:
                     {
                         "protocolVersion": negotiated,
                         "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "context-origami", "version": __version__},
+                        "serverInfo": {"name": "unbloat", "version": __version__},
                     },
                 )
             if method == "ping":
@@ -168,31 +168,31 @@ class OrigamiMCPServer:
         except Exception as exc:
             return self._ok(
                 req_id,
-                {"content": [{"type": "text", "text": f"Origami error: {exc}"}], "isError": True},
+                {"content": [{"type": "text", "text": f"Unbloat error: {exc}"}], "isError": True},
             )
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> str:
-        if name == "origami_fold":
+        if name == "unbloat_fold":
             res = self.vault.fold(
                 content=str(args.get("content", "")),
                 label=str(args.get("label", "payload")),
             )
             return res.rendered
 
-        if name == "origami_unfold":
+        if name == "unbloat_unfold":
             start = int(args.get("start_line", 1))
             end_raw = args.get("end_line")
             end = int(end_raw) if end_raw is not None else None
             return self.vault.unfold(str(args["slot_id"]), start_line=start, end_line=end)
 
-        if name == "origami_search":
+        if name == "unbloat_search":
             return self.vault.search(
                 slot_id=str(args["slot_id"]),
                 query=str(args["query"]),
                 context_lines=int(args.get("context_lines", 2)),
             )
 
-        if name == "origami_board":
+        if name == "unbloat_board":
             action = str(args.get("action", "list"))
             if action == "list":
                 return json.dumps(self.vault.list_boards(), indent=2)
@@ -208,7 +208,7 @@ class OrigamiMCPServer:
                 return info["receipt"]
             raise ValueError(f"Unsupported board action: {action}")
 
-        if name == "origami_branch":
+        if name == "unbloat_branch":
             action = str(args.get("action", "list"))
             if action == "list":
                 return json.dumps(self.vault.list_branches(), indent=2)
@@ -223,7 +223,7 @@ class OrigamiMCPServer:
                 return res["summary"]
             raise ValueError(f"Unsupported branch action: {action}")
 
-        if name == "origami_checkpoint":
+        if name == "unbloat_checkpoint":
             provider = str(args.get("provider", "anthropic-sonnet"))
             sched = CacheAwareScheduler(provider)
             out = sched.evaluate_from_vault(
@@ -234,7 +234,7 @@ class OrigamiMCPServer:
             )
             return json.dumps(out, indent=2)
 
-        if name == "origami_stats":
+        if name == "unbloat_stats":
             return json.dumps(self.vault.stats(), indent=2)
 
         raise ValueError(f"Unknown tool: {name}")
@@ -291,5 +291,5 @@ class OrigamiMCPServer:
 
 
 def run_mcp_server(root_dir: str | None = None) -> None:
-    vault = OrigamiVault(root_dir=root_dir)
-    OrigamiMCPServer(vault=vault).serve_stdio()
+    vault = UnbloatVault(root_dir=root_dir)
+    UnbloatMCPServer(vault=vault).serve_stdio()

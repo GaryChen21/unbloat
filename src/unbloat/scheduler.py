@@ -15,7 +15,7 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from .vault import OrigamiVault
+from .vault import UnbloatVault
 
 
 @dataclass(frozen=True)
@@ -220,7 +220,7 @@ class CacheAwareScheduler:
 
     def evaluate_from_vault(
         self,
-        vault: OrigamiVault,
+        vault: UnbloatVault,
         active_context_tokens: int,
         reclaimable_tokens: int,
         expected_remaining_turns: int = 8,

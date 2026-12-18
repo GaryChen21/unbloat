@@ -4,7 +4,7 @@ Evaluates 4 context strategies across 4 realistic 25-turn workloads (100 turns t
   1. `raw_full_context`       — Standard append-only full chat & tool outputs
   2. `hard_truncation_30`     — Naive 30-line head/tail cap (permanent middle-line data loss)
   3. `cache_blind_compaction` — Summarizes/rewrites history every 3 turns ignoring 5m cache TTL
-  4. `context_origami`        — Lossless Ingress Folding + Single Whiteboard + Clean-Room Branch
+  4. `unbloat`        — Lossless Ingress Folding + Single Whiteboard + Clean-Room Branch
                                 + Cache-TTL-Aware Handoff Capsule (including full unfold costs)
 """
 
@@ -22,9 +22,9 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
 from benchmarks.datasets.workloads import SimTurn, build_100_turn_workloads
-from context_origami.scheduler import CacheAwareScheduler, PRICING_PRESETS, ProviderPricing
-from context_origami.tokenizer import count_tokens, tokenizer_backend
-from context_origami.vault import OrigamiVault
+from unbloat.scheduler import CacheAwareScheduler, PRICING_PRESETS, ProviderPricing
+from unbloat.tokenizer import count_tokens, tokenizer_backend
+from unbloat.vault import UnbloatVault
 
 
 @dataclass
@@ -122,7 +122,7 @@ def simulate_workload(turns: list[SimTurn], strategy: str) -> dict[str, Any]:
     ledger = BillingLedger()
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        vault = OrigamiVault(root_dir=tmpdir, min_fold_tokens=100)
+        vault = UnbloatVault(root_dir=tmpdir, min_fold_tokens=100)
         scheduler = CacheAwareScheduler("anthropic-sonnet")
 
         messages: list[str] = ["SYSTEM: Expert engineering assistant. Reason thoroughly and verify every claim."]
@@ -160,7 +160,7 @@ def simulate_workload(turns: list[SimTurn], strategy: str) -> dict[str, Any]:
                 msg_tokens = [count_tokens(m) + 4 for m in messages]
                 ledger.compactions_triggered += 1
 
-            elif strategy == "context_origami" and idx > 0:
+            elif strategy == "unbloat" and idx > 0:
                 active_tok = sum(msg_tokens)
                 decision = scheduler.evaluate(
                     active_context_tokens=active_tok,
@@ -194,7 +194,7 @@ def simulate_workload(turns: list[SimTurn], strategy: str) -> dict[str, Any]:
                     if turn.evidence_line is not None:
                         ledger.record_evidence(accessible=(turn.evidence_line in kept))
 
-                elif strategy == "context_origami":
+                elif strategy == "unbloat":
                     fold_res = vault.fold(turn.payload, label=turn.payload_label, timestamp=sim_clock)
                     slot_by_label[turn.payload_label] = fold_res.slot_id
                     append_msg("USER", f"{turn.user_prompt}\n\n{fold_res.rendered}")
@@ -204,7 +204,7 @@ def simulate_workload(turns: list[SimTurn], strategy: str) -> dict[str, Any]:
                         ledger.record_evidence(accessible=(1 <= turn.evidence_line <= n_lines))
 
             elif turn.kind == "unfold_query":
-                if strategy == "context_origami" and turn.payload_label in slot_by_label and turn.unfold_range:
+                if strategy == "unbloat" and turn.payload_label in slot_by_label and turn.unfold_range:
                     sid = slot_by_label[turn.payload_label]
                     s_ln, e_ln = turn.unfold_range
                     append_msg("USER", turn.user_prompt)
@@ -216,7 +216,7 @@ def simulate_workload(turns: list[SimTurn], strategy: str) -> dict[str, Any]:
                         ledger.cache_invalidations_on_hot_ttl += 1
 
                     # Now append the assistant tool call + verbatim unfolded slice and bill follow-up!
-                    append_msg("ASSISTANT_TOOL_CALL", f"origami_unfold(slot_id='{sid}', start_line={s_ln}, end_line={e_ln})")
+                    append_msg("ASSISTANT_TOOL_CALL", f"unbloat_unfold(slot_id='{sid}', start_line={s_ln}, end_line={e_ln})")
                     unfolded_slice = vault.unfold(sid, start_line=s_ln, end_line=e_ln, timestamp=sim_clock)
                     append_msg("TOOL_RESULT", unfolded_slice)
                     reclaimable_estimate += count_tokens(unfolded_slice)
@@ -230,7 +230,7 @@ def simulate_workload(turns: list[SimTurn], strategy: str) -> dict[str, Any]:
                     append_msg("USER", turn.user_prompt)
 
             elif turn.kind == "draft_revision":
-                if strategy == "context_origami":
+                if strategy == "unbloat":
                     b_info = vault.board_set(
                         turn.payload_label,
                         turn.payload,
@@ -246,7 +246,7 @@ def simulate_workload(turns: list[SimTurn], strategy: str) -> dict[str, Any]:
                     append_msg("USER", f"{turn.user_prompt}\n\n{turn.payload}")
 
             elif turn.kind == "dead_branch_attempt":
-                if strategy == "context_origami":
+                if strategy == "unbloat":
                     note_out = vault.branch_note(turn.payload_label, turn.payload, timestamp=sim_clock)
                     # Clean-room subagent/quarantine keeps raw failed dump out of main chat!
                     append_msg("USER", f"{turn.user_prompt}\n{note_out}")
@@ -255,7 +255,7 @@ def simulate_workload(turns: list[SimTurn], strategy: str) -> dict[str, Any]:
                     append_msg("USER", f"{turn.user_prompt}\n\n{turn.payload}")
 
             elif turn.kind == "dead_branch_resolve":
-                if strategy == "context_origami":
+                if strategy == "unbloat":
                     res = vault.branch_resolve(turn.payload_label, turn.payload, timestamp=sim_clock)
                     append_msg("USER", f"{turn.user_prompt}\n{res['summary']}")
                 else:
@@ -274,7 +274,7 @@ def simulate_workload(turns: list[SimTurn], strategy: str) -> dict[str, Any]:
 
             append_msg("ASSISTANT", turn.assistant_reply)
 
-        vault_stats = vault.stats() if strategy == "context_origami" else {}
+        vault_stats = vault.stats() if strategy == "unbloat" else {}
         if "vault_dir" in vault_stats:
             vault_stats["vault_dir"] = "<ephemeral-benchmark-vault>"
 
@@ -304,7 +304,7 @@ def main() -> int:
         "raw_full_context",
         "hard_truncation_30",
         "cache_blind_compaction",
-        "context_origami",
+        "unbloat",
     ]
 
     per_workload: dict[str, dict[str, Any]] = {}

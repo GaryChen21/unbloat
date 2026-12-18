@@ -6,8 +6,8 @@ telemetry (`usage.prompt_tokens`, `usage.completion_tokens`, `reasoning_tokens`)
 
   Arm A: `raw_full_context`   — Standard full-payload multi-turn chat history
   Arm B: `hard_truncation_30` — Standard 30-line head/tail output cap
-  Arm C: `context_origami`    — Lossless Origami Vault + Whiteboard + Branch + Live Tool-Calling
-                                (`origami_unfold`, `origami_search`, `origami_board`)
+  Arm C: `unbloat`    — Lossless Unbloat Vault + Whiteboard + Branch + Live Tool-Calling
+                                (`unbloat_unfold`, `unbloat_search`, `unbloat_board`)
 """
 
 from __future__ import annotations
@@ -36,14 +36,14 @@ from benchmarks.datasets.workloads import (
     make_python_billing_module,
     make_rfc_spec_document,
 )
-from context_origami.vault import OrigamiVault
+from unbloat.vault import UnbloatVault
 
 OPENAI_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "origami_unfold",
-            "description": "Retrieve exact 1-based verbatim lines from a folded Context Origami slot.",
+            "name": "unbloat_unfold",
+            "description": "Retrieve exact 1-based verbatim lines from a folded Unbloat slot.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -58,8 +58,8 @@ OPENAI_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "origami_search",
-            "description": "Search verbatim text inside a folded Context Origami slot by keyword or regex.",
+            "name": "unbloat_search",
+            "description": "Search verbatim text inside a folded Unbloat slot by keyword or regex.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -73,7 +73,7 @@ OPENAI_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "origami_board_get",
+            "name": "unbloat_board_get",
             "description": "Read the single latest authoritative revision of a named Living Whiteboard.",
             "parameters": {
                 "type": "object",
@@ -342,14 +342,14 @@ def run_single_session_arm(
     tool_calls_made = 0
 
     with tempfile.TemporaryDirectory() as tmpdir, httpx.Client() as client:
-        vault = OrigamiVault(root_dir=tmpdir, min_fold_tokens=80)
+        vault = UnbloatVault(root_dir=tmpdir, min_fold_tokens=80)
         messages: list[dict[str, Any]] = []
 
-        if arm == "context_origami":
+        if arm == "unbloat":
             sys_prompt = (
-                "You are a precise senior systems engineer equipped with Context Origami lossless folding tools. "
+                "You are a precise senior systems engineer equipped with Unbloat lossless folding tools. "
                 "Folded artifacts show a structural `[Lstart-Lend]` X-Ray map. NEVER guess hidden middle lines: "
-                "always call `origami_unfold`, `origami_search`, or `origami_board_get` to inspect exact verbatim "
+                "always call `unbloat_unfold`, `unbloat_search`, or `unbloat_board_get` to inspect exact verbatim "
                 "lines before computing or answering. State exact codes and integers clearly."
             )
         else:
@@ -371,7 +371,7 @@ def run_single_session_arm(
             messages.append({"role": "assistant", "content": f"Loaded `{label}`."})
 
         for b_name, ver, content in session.revisions:
-            if arm == "context_origami":
+            if arm == "unbloat":
                 info = vault.board_set(b_name, content, note=f"Update to v{ver}")
                 messages.append({"role": "user", "content": f"Update `{b_name}` to v{ver}:\n{info['receipt']}"})
                 messages.append({"role": "assistant", "content": f"Whiteboard `{b_name}` updated to v{ver}."})
@@ -383,7 +383,7 @@ def run_single_session_arm(
                 messages.append({"role": "assistant", "content": f"Recorded v{ver}."})
 
         for br_name, attempts, conclusion in session.dead_branches:
-            if arm == "context_origami":
+            if arm == "unbloat":
                 vault.branch_start(br_name, goal="Investigation")
                 for att in attempts:
                     vault.branch_note(br_name, att)
@@ -401,7 +401,7 @@ def run_single_session_arm(
 
         for q_idx, q in enumerate(session.questions, start=1):
             messages.append({"role": "user", "content": q.prompt})
-            active_tools = OPENAI_TOOLS if arm == "context_origami" else None
+            active_tools = OPENAI_TOOLS if arm == "unbloat" else None
 
             # Allow up to 5 tool-call steps per question
             final_answer = ""
@@ -439,18 +439,18 @@ def run_single_session_arm(
                         parsed_args = {}
 
                     try:
-                        if fn_name == "origami_unfold":
+                        if fn_name == "unbloat_unfold":
                             tool_out = vault.unfold(
                                 slot_id=str(parsed_args.get("slot_id", "")),
                                 start_line=int(parsed_args.get("start_line", 1)),
                                 end_line=int(parsed_args.get("end_line", 80)),
                             )
-                        elif fn_name == "origami_search":
+                        elif fn_name == "unbloat_search":
                             tool_out = vault.search(
                                 slot_id=str(parsed_args.get("slot_id", "")),
                                 query=str(parsed_args.get("query", "")),
                             )
-                        elif fn_name == "origami_board_get":
+                        elif fn_name == "unbloat_board_get":
                             tool_out = vault.board_get(str(parsed_args.get("name", "")))
                         else:
                             tool_out = f"Unknown tool {fn_name}"
@@ -513,7 +513,7 @@ def resolve_live_endpoint() -> tuple[str, str, str]:
 def main() -> int:
     url, api_key, model = resolve_live_endpoint()
     sessions = build_eval_sessions()
-    arms = ["raw_full_context", "hard_truncation_30", "context_origami"]
+    arms = ["raw_full_context", "hard_truncation_30", "unbloat"]
 
     jobs = [(s, arm) for s in sessions for arm in arms]
     results: list[dict[str, Any]] = []

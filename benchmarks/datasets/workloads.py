@@ -1,4 +1,4 @@
-"""Deterministic, realistic benchmark corpus for Context Origami empirical studies.
+"""Deterministic, realistic benchmark corpus for Unbloat empirical studies.
 
 Contains:
 1. `build_100_turn_workloads()`: 4 multi-turn agent sessions (25 turns each = 100 turns)
