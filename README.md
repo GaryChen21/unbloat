@@ -24,6 +24,33 @@ Unbloat solves all three while leaving the model's internal chain-of-thought (`t
 
 ---
 
+## "Isn't the cache what costs money? Why measure input tokens?"
+
+This is the most common objection, and it is worth answering precisely.
+
+Your bill is **token volume × rate**, summed over every turn:
+
+```
+cost_session = Σ_turn  ( tokens_in_prefix(turn) × rate(turn) )
+```
+
+Prompt caching changes only `rate`, never `tokens_in_prefix`:
+
+| Provider behaviour | What caching does | What still gets billed |
+| :--- | :--- | :--- |
+| Cache **miss / write** | multiplier `β` ≈ 1.0–1.25× | the **whole** prefix, at full or 1.25× price |
+| Cache **hit / read** | multiplier `γ` ≈ 0.10–0.25× | the **whole** prefix, at 10–25% price |
+| Cache **expired (idle > TTL)** | no discount | the **whole** prefix, at full price again |
+
+Two consequences follow:
+
+1. **A cached token is cheaper, not free.** A 50,000-token prefix replayed for 20 turns at `γ = 0.10` still bills as `20 × 50,000 × 0.10 = 100,000` cached-token units. Halve the prefix and you halve that bill — the cache is a *discount on volume*, not a substitute for it.
+2. **Bloat compounds quadratically.** Context of `T` tokens replayed across `N` turns bills ≈ `O(N²)` total. Cache discards the constant factor; Unbloat removes the growth term. This is why the benchmark saves 86–88% *on top of* an already-cached baseline (`$1.8174 → $0.2499` on Claude 5m cache) rather than merely trading cache hits for cache misses.
+
+Caching and folding therefore compose instead of competing: **folding decides how much needs caching, caching decides the price per token.** The only place they interact is invalidation — rewriting an early prefix while the cache is hot throws away a 75–90% discount, which is exactly what `unbloat_checkpoint` (Fold 4) prices before you compact.
+
+---
+
 ## Empirical Benchmark Results
 
 Full methodology, mathematical proofs, datasets, and raw JSON outputs are published in [**`docs/RESEARCH.md`**](./docs/RESEARCH.md) and reproducible via `python benchmarks/run_all.py`.
@@ -149,6 +176,25 @@ python benchmarks/run_all.py
 # Reproduce Study 1 + Study 2 (requires OPENAI_API_KEY or compatible endpoint)
 python benchmarks/run_all.py --live
 ```
+
+---
+
+## Guarantees, Limits, and Vault Hygiene
+
+**What is guaranteed**
+
+- **Line-level losslessness.** Every folded line is stored and retrievable verbatim via `unfold`/`search`; nothing is dropped, summarized, or paraphrased.
+- **Bounded responses.** A single `unfold` returns at most **500 lines** (page with `start-end`), a single fold refuses payloads above **8 MiB**, and `search` aborts a pathological regex after **2 s** instead of hanging the turn.
+- **Crash- and race-safe storage.** Slot, board, branch and ledger writes are atomic (temp file + `os.replace`) and ledger updates take a cross-process lock, so parallel MCP calls cannot lose counts or leave half-written JSON.
+- **No vault traversal.** Slot IDs must match `s_[0-9a-f]{8,64}`; `../` and arbitrary paths are rejected.
+- **Bounded disk growth.** `unbloat prune --max-age-days 14 --keep-newest 500` (MCP: `unbloat_prune`) garbage-collects old slots. Without a prune policy the vault keeps every payload forever by design — it is a cache of evidence, so schedule the prune.
+
+**What is NOT claimed**
+
+- **Token counts are estimates off OpenAI's `o200k_base`.** With `tiktoken` installed the numbers are exact for OpenAI-family models; Claude, Gemini and ByteDance/GLM tokenizers differ by roughly ±10–15%, so treat cross-provider figures as directional, not exact.
+- **Line-level, not byte-level.** Content is stored as split lines; exotic Unicode line separators (`U+2028`, `U+0085`) count as line breaks, and a trailing newline is not preserved.
+- **It does not shrink output or reasoning tokens.** Those are a real cost too; Unbloat only attacks replayed input volume (and records those counters so you can see them).
+- **Benchmark figures are workload-specific.** Study 1 is a simulation of 100 turns over 4 synthetic workloads; Study 2 is a 12-task blind evaluation. Neither proves a saving for *your* traffic — measure with `unbloat stats`, provider-reported `usage`, and `unbloat_checkpoint`.
 
 ---
 

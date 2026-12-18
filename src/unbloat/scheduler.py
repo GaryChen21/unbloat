@@ -144,6 +144,26 @@ class CacheAwareScheduler:
             cost_compact = unit * (beta * S + (R - 1) * gamma * S + compaction_overhead_tokens)
             savings = cost_hold - cost_compact
 
+            if savings <= 0:
+                return CheckpointDecision(
+                    action="NO_BLOAT",
+                    cache_is_hot=False,
+                    elapsed_seconds=round(elapsed_seconds, 1),
+                    ttl_remaining_seconds=0.0,
+                    active_context_tokens=L,
+                    reclaimable_tokens=W,
+                    surviving_tokens=S,
+                    expected_remaining_turns=R,
+                    breakeven_turns_required=None,
+                    projected_cost_hold_usd=round(cost_hold, 6),
+                    projected_cost_compact_usd=round(cost_compact, 6),
+                    projected_net_savings_usd=round(savings, 6),
+                    reason=(
+                        "Cache is cold, but compaction overhead exceeds the reclaimable bloat "
+                        f"({W:,} tok) — compacting now would cost money. Keep chatting."
+                    ),
+                )
+
             return CheckpointDecision(
                 action="COMPACT_NOW_CACHE_COLD",
                 cache_is_hot=False,

@@ -1,5 +1,30 @@
 # Prompt-Cache Break-Even Mathematics (Fold 4 Reference)
 
+## 0. First principles: volume vs rate
+
+A session bill is the sum, over turns, of *how many tokens were in the prefix* times
+*the price per token at that moment*:
+
+$$C_{\text{session}} = \sum_{t=1}^{N} p_t \cdot |\text{prefix}_t|$$
+
+Caching **only** rewrites $p_t$ (the rate). It never reduces $|\text{prefix}_t|$:
+
+| Moment | Rate applied | Tokens billed |
+| :--- | :--- | :--- |
+| cache miss / write | $\beta p$, $\beta \approx 1.0$–$1.25$ | full prefix |
+| cache hit / read | $\gamma p$, $\gamma \approx 0.10$–$0.25$ | full prefix |
+| idle > TTL, then next turn | $\beta p$ again | full prefix |
+
+Because the prefix grows with every turn ($|\text{prefix}_t| \approx L_0 + t\Delta$), total
+cost grows ~$O(N^2)$ regardless of $\gamma$: a 0.10 multiplier on a prefix that doubles is
+still double the bill. That is why shrinking $W$ (the stale/bloat share of the prefix) saves
+money **on top of** an already-cached baseline — a cached token is cheaper, not free.
+
+Worked check: $L = 50{,}000$, $N = 20$, $\gamma = 0.10$ → cached replay bills
+$20 \times 50{,}000 \times 0.10 = 100{,}000$ cached-token units. Halving the prefix halves
+that bill. Caching and folding compose; they do not compete.
+
+
 ## The Prefix-Mutation Paradox
 
 Modern LLM providers (Anthropic Claude, OpenAI Frontier, Google Gemini) cache the longest unchanged token prefix of a multi-turn conversation for a Time-To-Live window $\tau_{\text{TTL}}$ (typically $300\text{s} = 5\text{ minutes}$):

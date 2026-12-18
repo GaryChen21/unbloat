@@ -113,11 +113,40 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
     {
         "name": "unbloat_stats",
-        "description": "Report live token savings, compression ratio, active slots/whiteboards, and seconds since last turn.",
+        "description": "Report live token savings, compression ratio, active slots/whiteboards, seconds since last turn, and vault disk usage.",
         "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "unbloat_prune",
+        "description": (
+            "Garbage-collect stale vault slots so the on-disk store cannot grow without bound. "
+            "Pass max_age_days and/or keep_newest; dry_run=true previews the deletion set."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "max_age_days": {"type": "number", "description": "Drop slots older than N days."},
+                "keep_newest": {"type": "integer", "description": "Always keep the N newest slots."},
+                "dry_run": {"type": "boolean", "default": False},
+            },
+            "required": [],
+        },
+        "annotations": {"destructiveHint": True},
     },
 ]
 
+INSTRUCTIONS = (
+    "Unbloat keeps bulk tool output, logs and files out of the live context window. "
+    "Rules: (1) Anything over ~140 tokens (command output, file reads, JSON dumps) goes through "
+    "unbloat_fold instead of being pasted raw; the returned digest is a line-indexed map, not the data. "
+    "(2) Before editing or reasoning about specific lines inside a folded slot, call unbloat_unfold "
+    "with exact [Lstart-Lend] coordinates, or unbloat_search. Never guess file contents from a digest. "
+    "(3) Iterating on a document: unbloat_board(action='set') keeps one authoritative version instead of "
+    "stacking drafts in chat. (4) Debugging dead ends: unbloat_branch start/note/resolve quarantines failed "
+    "attempts. (5) Before compaction or /new, call unbloat_checkpoint to respect the prompt-cache TTL "
+    "break-even. (6) Report savings only from unbloat_stats, never estimated percentages."
+)
 
 class UnbloatMCPServer:
     """Stdio JSON-RPC 2.0 MCP server supporting both line-delimited JSON and Content-Length framing."""
@@ -137,7 +166,7 @@ class UnbloatMCPServer:
         try:
             if method == "initialize":
                 client_proto = params.get("protocolVersion") or "2024-11-05"
-                supported = {"2024-11-05", "2025-03-26"}
+                supported = {"2024-11-05", "2025-03-26", "2025-06-18"}
                 negotiated = client_proto if client_proto in supported else "2024-11-05"
                 return self._ok(
                     req_id,
@@ -145,6 +174,7 @@ class UnbloatMCPServer:
                         "protocolVersion": negotiated,
                         "capabilities": {"tools": {}},
                         "serverInfo": {"name": "unbloat", "version": __version__},
+                        "instructions": INSTRUCTIONS,
                     },
                 )
             if method == "ping":
@@ -237,7 +267,27 @@ class UnbloatMCPServer:
         if name == "unbloat_stats":
             return json.dumps(self.vault.stats(), indent=2)
 
+        if name == "unbloat_prune":
+            result = self.vault.prune(
+                max_age_days=args.get("max_age_days"),
+                keep_newest=args.get("keep_newest"),
+                dry_run=bool(args.get("dry_run", False)),
+            )
+            return json.dumps(result, indent=2)
+
         raise ValueError(f"Unknown tool: {name}")
+
+    @staticmethod
+    def _read_exact(length: int) -> str:
+        """Read exactly `length` UTF-8 bytes from stdin, mixing text and byte layers safely."""
+        buf = getattr(sys.stdin, "buffer", None)
+        if buf is None:
+            return sys.stdin.read(length)
+        raw = buf.read(length)
+        try:
+            return raw.decode("utf-8", errors="replace")
+        except Exception:
+            return ""
 
     @staticmethod
     def _ok(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
@@ -265,12 +315,14 @@ class UnbloatMCPServer:
             if stripped.lower().startswith("content-length:"):
                 use_content_length = True
                 length = int(stripped.split(":", 1)[1].strip())
-                # Consume blank header separator lines
+                # Consume remaining header lines up to the blank separator, then read
+                # exactly `length` BYTES (text-mode read(n) counts characters and would
+                # desync on multi-byte payloads).
                 while True:
                     hdr = sys.stdin.readline()
                     if not hdr or not hdr.strip():
                         break
-                payload_str = sys.stdin.read(length)
+                payload_str = self._read_exact(length)
             else:
                 payload_str = stripped
 

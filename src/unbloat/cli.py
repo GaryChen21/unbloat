@@ -91,6 +91,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_st = sub.add_parser("stats", help="Display live Unbloat token savings telemetry.")
     p_st.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
+    # prune
+    p_prune = sub.add_parser("prune", help="Garbage-collect stale vault slots (bounds disk growth).")
+    p_prune.add_argument("--max-age-days", type=float, default=None, help="Drop slots older than N days.")
+    p_prune.add_argument("--keep-newest", type=int, default=None, help="Always keep the N newest slots.")
+    p_prune.add_argument("--dry-run", action="store_true", help="Report what would be deleted.")
+    p_prune.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
     # mcp
     sub.add_parser("mcp", help="Launch the Unbloat stdio MCP server.")
     return p
@@ -127,10 +134,12 @@ def main(argv: list[str] | None = None) -> int:
             cmd_tokens = cmd_tokens[1:]
         if not cmd_tokens:
             parser.error("Provide a command after `unbloat run -- <cmd>`")
-        cmd_str = " ".join(cmd_tokens)
+        # Use the shell only when the command actually needs it; otherwise pass the
+        # argv list through untouched so quoting and spaces survive verbatim.
+        needs_shell = any(ch in " ".join(cmd_tokens) for ch in "|&;<>$`*?()")
         proc = subprocess.run(
-            cmd_str,
-            shell=True,
+            " ".join(cmd_tokens) if needs_shell else cmd_tokens,
+            shell=needs_shell,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -199,6 +208,22 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(out, indent=2))
         return 0
 
+    if args.cmd == "prune":
+        out = vault.prune(
+            max_age_days=args.max_age_days,
+            keep_newest=args.keep_newest,
+            dry_run=args.dry_run,
+        )
+        if args.json:
+            print(json.dumps(out, indent=2))
+        else:
+            print(
+                f"Unbloat prune{' (dry run)' if out['dry_run'] else ''}: "
+                f"{out['slots_removed']} of {out['slots_before']} slots removed, "
+                f"{out['slots_remaining']} kept, {out['bytes_freed'] / 1024:.0f} KiB freed"
+            )
+        return 0
+
     if args.cmd == "stats":
         st = vault.stats()
         if args.json:
@@ -212,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"  Baseline Equivalent Tok  : {st['total_baseline_equivalent_tokens']:,}\n"
                 f"  Unbloat Active Footprint : {st['total_unbloat_footprint_tokens']:,}\n"
                 f"  Net Input Tokens Saved   : {st['total_net_tokens_saved']:,} (-{st['net_reduction_pct']:.1f}%)\n"
+                f"  Vault On Disk            : {st['vault_bytes'] / 1024:.0f} KiB ({st['slots_stored']} slots)\n"
                 f"  Idle Since Last Turn     : {st['seconds_since_last_turn']}s"
             )
         return 0

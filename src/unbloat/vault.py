@@ -7,13 +7,22 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .parser import build_structural_digest
 from .tokenizer import count_tokens, tokenizer_backend
+
+# Guard rails. These exist because a "lossless" tool that silently corrupts or
+# silently grows without bound is worse than no tool at all.
+MAX_FOLD_BYTES = 8 * 1024 * 1024      # single payload ceiling (8 MiB)
+MAX_UNFOLD_LINES = 500                # one unfold reply ceiling (page with start/end)
+MAX_SEARCH_SECONDS = 2.0              # ReDoS / pathological-regex wall clock
+SLOT_ID_RE = re.compile(r"^s_[0-9a-f]{8,64}$")
 
 
 @dataclass
@@ -50,6 +59,67 @@ class UnbloatVault:
         if not self.ledger_path.exists():
             self._save_ledger(self._default_ledger())
 
+    # ------------------------------------------------------------------
+    # Crash- and concurrency-safety primitives
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _atomic_write(path: Path, text: str) -> None:
+        """Write via temp file + os.replace so a crash never leaves half a JSON file."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp_", suffix=".part")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    @contextmanager
+    def _write_lock(self, timeout: float = 10.0) -> Iterator[None]:
+        """Cross-process lock so parallel MCP/tool calls cannot lose ledger updates."""
+        lock_path = self.root / ".lock"
+        deadline = time.monotonic() + timeout
+        fh = None
+        while True:
+            try:
+                fh = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
+                break
+            except FileExistsError:
+                # Reclaim a lock abandoned by a crashed process.
+                try:
+                    if time.time() - lock_path.stat().st_mtime > 30:
+                        lock_path.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    pass
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Unbloat vault lock timeout at {lock_path}")
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            if fh is not None:
+                os.close(fh)
+            try:
+                lock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    @contextmanager
+    def _ledger_update(self) -> Iterator[dict[str, Any]]:
+        """Read-modify-write the ledger atomically under the vault lock."""
+        with self._write_lock():
+            ledger = self._load_ledger()
+            yield ledger
+            self._save_ledger(ledger)
+
     @staticmethod
     def _default_ledger() -> dict[str, Any]:
         now = time.time()
@@ -79,12 +149,11 @@ class UnbloatVault:
 
     def _save_ledger(self, ledger: dict[str, Any]) -> None:
         ledger["tokenizer"] = tokenizer_backend()
-        self.ledger_path.write_text(json.dumps(ledger, indent=2), encoding="utf-8")
+        self._atomic_write(self.ledger_path, json.dumps(ledger, indent=2))
 
     def touch_turn(self, timestamp: float | None = None) -> None:
-        ledger = self._load_ledger()
-        ledger["last_turn_at"] = timestamp if timestamp is not None else time.time()
-        self._save_ledger(ledger)
+        with self._ledger_update() as ledger:
+            ledger["last_turn_at"] = timestamp if timestamp is not None else time.time()
 
     # -------------------------------------------------------------------------
     # Fold 1: Ingress Lossless Accordion Folding (`fold`, `unfold`, `search`)
@@ -99,15 +168,22 @@ class UnbloatVault:
     ) -> FoldResult:
         """Fold `content` into a lossless vault slot and return a line-indexed structural map."""
         now = timestamp if timestamp is not None else time.time()
+        if not content:
+            return FoldResult("inline", False, "inline", 0, 0, 0, 0, False, content)
+        n_bytes = len(content.encode("utf-8", errors="replace"))
+        if n_bytes > MAX_FOLD_BYTES:
+            raise ValueError(
+                f"Payload is {n_bytes / 1048576:.1f} MiB, above the {MAX_FOLD_BYTES // 1048576} MiB fold "
+                "ceiling. Split it (e.g. `unbloat run -- head -n 50000 file.log`) or raise MAX_FOLD_BYTES."
+            )
         raw_tokens = count_tokens(content)
         lines = content.splitlines()
         n_lines = len(lines)
 
         # Small payloads pass through untouched so we never add overhead where none is needed.
         if raw_tokens <= self.min_fold_tokens or n_lines <= 12:
-            ledger = self._load_ledger()
-            ledger["last_turn_at"] = now
-            self._save_ledger(ledger)
+            with self._ledger_update() as ledger:
+                ledger["last_turn_at"] = now
             return FoldResult(
                 slot_id="inline",
                 folded=False,
@@ -121,7 +197,7 @@ class UnbloatVault:
             )
 
         sha = hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()
-        slot_id = f"s_{sha[:8]}"
+        slot_id = f"s_{sha[:12]}"
         slot_path = self.slots_dir / f"{slot_id}.json"
         dedup = slot_path.exists()
 
@@ -139,17 +215,6 @@ class UnbloatVault:
                 f"or `unbloat search {slot_id} \"<pattern>\"`"
             )
         else:
-            record = {
-                "slot_id": slot_id,
-                "label": label,
-                "sha256": sha,
-                "content_type": digest.content_type,
-                "created_at": now,
-                "line_count": n_lines,
-                "raw_tokens": raw_tokens,
-                "lines": lines,
-            }
-            slot_path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
             outline_block = "\n".join(digest.summary_lines)
             body = (
                 f"[UNBLOAT:{slot_id} | label={label} | type={digest.content_type} | {n_lines} lines]\n"
@@ -159,8 +224,11 @@ class UnbloatVault:
             )
 
         emitted_tokens = count_tokens(body)
-        # Safety check: if structural map is somehow not smaller than raw, return raw inline.
+        # Safety check: if structural map is somehow not smaller than raw, return raw inline
+        # WITHOUT persisting a slot that would only ever be a duplicate.
         if emitted_tokens >= raw_tokens:
+            with self._ledger_update() as ledger:
+                ledger["last_turn_at"] = now
             return FoldResult(
                 slot_id="inline",
                 folded=False,
@@ -183,12 +251,24 @@ class UnbloatVault:
         emitted_tokens = count_tokens(final_rendered)
         saved = max(0, raw_tokens - emitted_tokens)
 
-        ledger = self._load_ledger()
-        ledger["last_turn_at"] = now
-        ledger["folds_count"] += 1
-        ledger["raw_tokens_ingested"] += raw_tokens
-        ledger["folded_tokens_emitted"] += emitted_tokens
-        self._save_ledger(ledger)
+        if not dedup:
+            record = {
+                "slot_id": slot_id,
+                "label": label,
+                "sha256": sha,
+                "content_type": digest.content_type,
+                "created_at": now,
+                "line_count": n_lines,
+                "raw_tokens": raw_tokens,
+                "lines": lines,
+            }
+            self._atomic_write(slot_path, json.dumps(record, ensure_ascii=False))
+
+        with self._ledger_update() as ledger:
+            ledger["last_turn_at"] = now
+            ledger["folds_count"] += 1
+            ledger["raw_tokens_ingested"] += raw_tokens
+            ledger["folded_tokens_emitted"] += emitted_tokens
 
         return FoldResult(
             slot_id=slot_id,
@@ -208,6 +288,7 @@ class UnbloatVault:
         start_line: int = 1,
         end_line: int | None = None,
         timestamp: float | None = None,
+        max_lines: int = MAX_UNFOLD_LINES,
     ) -> str:
         """Retrieve exact 1-based verbatim lines from a vaulted slot."""
         slot = self._read_slot(slot_id)
@@ -219,19 +300,28 @@ class UnbloatVault:
         if s > e:
             s = max(1, min(s, n_lines))
             e = s
+        truncated = False
+        if max_lines and e - s + 1 > max_lines:
+            e = s + max_lines - 1
+            truncated = True
 
         sliced = [f"L{idx}: {lines[idx - 1]}" for idx in range(s, e + 1)]
+        footer = (
+            f"\n[truncated at {max_lines} lines: continue with `unbloat unfold {slot_id} {e + 1}-{min(n_lines, e + max_lines)}`]"
+            if truncated
+            else ""
+        )
         out = (
             f"[UNBLOAT:UNFOLD {slot_id} ({slot['label']}) | L{s}-L{e} of {n_lines}]\n"
             + "\n".join(sliced)
+            + footer
         )
 
         spent = count_tokens(out)
-        ledger = self._load_ledger()
-        ledger["last_turn_at"] = timestamp if timestamp is not None else time.time()
-        ledger["unfolds_count"] += 1
-        ledger["unfold_tokens_spent"] += spent
-        self._save_ledger(ledger)
+        with self._ledger_update() as ledger:
+            ledger["last_turn_at"] = timestamp if timestamp is not None else time.time()
+            ledger["unfolds_count"] += 1
+            ledger["unfold_tokens_spent"] += spent
         return out
 
     def search(
@@ -247,12 +337,30 @@ class UnbloatVault:
         lines: list[str] = slot["lines"]
         n_lines = len(lines)
 
+        if len(query) > 500:
+            raise ValueError("Search query longer than 500 characters; narrow the pattern.")
         try:
             pattern = re.compile(query, re.IGNORECASE)
         except re.error:
             pattern = re.compile(re.escape(query), re.IGNORECASE)
 
-        hit_indices = [i for i, ln in enumerate(lines) if pattern.search(ln)]
+        # Wall-clock guard: a pathological regex must never hang the agent's turn.
+        hit_indices: list[int] = []
+        timed_out = False
+        started = time.monotonic()
+        for i, ln in enumerate(lines):
+            if pattern.search(ln):
+                hit_indices.append(i)
+            if (i & 0x3FF) == 0x3FF and time.monotonic() - started > MAX_SEARCH_SECONDS:
+                timed_out = True
+                break
+
+        timeout_note = ""
+        if timed_out:
+            timeout_note = (
+                f"\n[search stopped after {MAX_SEARCH_SECONDS:.1f}s on a pathological pattern; "
+                f"partial results only — simplify the regex or narrow the slot]"
+            )
         if not hit_indices:
             out = f"[UNBLOAT:SEARCH {slot_id} | query={query!r} | 0 matches across {n_lines} lines]"
         else:
@@ -286,13 +394,12 @@ class UnbloatVault:
                 + more
             )
 
-        spent = count_tokens(out)
-        ledger = self._load_ledger()
-        ledger["last_turn_at"] = timestamp if timestamp is not None else time.time()
-        ledger["searches_count"] += 1
-        ledger["unfold_tokens_spent"] += spent
-        self._save_ledger(ledger)
-        return out
+        spent = count_tokens(out + timeout_note)
+        with self._ledger_update() as ledger:
+            ledger["last_turn_at"] = timestamp if timestamp is not None else time.time()
+            ledger["searches_count"] += 1
+            ledger["unfold_tokens_spent"] += spent
+        return out + timeout_note
 
     def list_slots(self) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
@@ -316,6 +423,10 @@ class UnbloatVault:
         clean = slot_id.strip()
         if not clean.startswith("s_"):
             clean = f"s_{clean}"
+        # Reject anything that is not a plain content hash: blocks `../` traversal and
+        # keeps the vault directory the only place slots can come from.
+        if not SLOT_ID_RE.match(clean):
+            raise ValueError(f"Invalid slot id {slot_id!r}; expected the form s_<hex> as shown in the digest.")
         path = self.slots_dir / f"{clean}.json"
         if not path.exists():
             raise KeyError(f"Unbloat vault slot '{clean}' not found in {self.slots_dir}")
@@ -340,6 +451,7 @@ class UnbloatVault:
 
         if path.exists():
             board = json.loads(path.read_text(encoding="utf-8"))
+
             prev_content: str = board["current_content"]
             prev_tokens: int = board["current_tokens"]
             version = int(board["version"]) + 1
@@ -383,7 +495,7 @@ class UnbloatVault:
             "current_content": content,
             "history": history[-15:],
         }
-        path.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+        self._atomic_write(path, json.dumps(record, indent=2, ensure_ascii=False))
 
         receipt = (
             f"[UNBLOAT:BOARD {slug} v{version} | {record['line_count']} lines "
@@ -391,11 +503,10 @@ class UnbloatVault:
             + (f"\nNote: {note}" if note else "")
         )
 
-        ledger = self._load_ledger()
-        ledger["last_turn_at"] = now
-        ledger["board_updates"] += 1
-        ledger["board_tokens_avoided"] += avoided_tokens
-        self._save_ledger(ledger)
+        with self._ledger_update() as ledger:
+            ledger["last_turn_at"] = now
+            ledger["board_updates"] += 1
+            ledger["board_tokens_avoided"] += avoided_tokens
 
         return {
             "name": slug,
@@ -453,7 +564,7 @@ class UnbloatVault:
             "resolution": None,
             "archive_slot_id": None,
         }
-        path.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+        self._atomic_write(path, json.dumps(record, indent=2, ensure_ascii=False))
         return f"[UNBLOAT:BRANCH {slug} STARTED | goal={goal}]"
 
     def branch_note(self, name: str, attempt: str, timestamp: float | None = None) -> str:
@@ -465,7 +576,7 @@ class UnbloatVault:
         rec = json.loads(path.read_text(encoding="utf-8"))
         tok = count_tokens(attempt)
         rec["attempts"].append({"step": len(rec["attempts"]) + 1, "text": attempt, "tokens": tok, "at": now})
-        path.write_text(json.dumps(rec, indent=2, ensure_ascii=False), encoding="utf-8")
+        self._atomic_write(path, json.dumps(rec, indent=2, ensure_ascii=False))
         return f"[UNBLOAT:BRANCH {slug} attempt #{len(rec['attempts'])} logged ({tok} tok quarantined)]"
 
     def branch_resolve(
@@ -495,7 +606,8 @@ class UnbloatVault:
             slot_path = self.slots_dir / f"{archive_slot}.json"
             if not slot_path.exists():
                 lines = attempts_blob.splitlines()
-                slot_path.write_text(
+                self._atomic_write(
+                    slot_path,
                     json.dumps(
                         {
                             "slot_id": archive_slot,
@@ -509,23 +621,21 @@ class UnbloatVault:
                         },
                         ensure_ascii=False,
                     ),
-                    encoding="utf-8",
                 )
 
         rec["status"] = "resolved"
         rec["resolved_at"] = now
         rec["resolution"] = conclusion
         rec["archive_slot_id"] = archive_slot
-        path.write_text(json.dumps(rec, indent=2, ensure_ascii=False), encoding="utf-8")
+        self._atomic_write(path, json.dumps(rec, indent=2, ensure_ascii=False))
 
         conclusion_tokens = count_tokens(conclusion)
         quarantined_net = max(0, attempts_tokens - conclusion_tokens)
 
-        ledger = self._load_ledger()
-        ledger["last_turn_at"] = now
-        ledger["branches_resolved"] += 1
-        ledger["branch_tokens_quarantined"] += quarantined_net
-        self._save_ledger(ledger)
+        with self._ledger_update() as ledger:
+            ledger["last_turn_at"] = now
+            ledger["branches_resolved"] += 1
+            ledger["branch_tokens_quarantined"] += quarantined_net
 
         ref_note = f" | raw attempts archived in `{archive_slot}`" if archive_slot else ""
         summary = (
@@ -566,6 +676,56 @@ class UnbloatVault:
     # Telemetry & Savings Summary
     # -------------------------------------------------------------------------
 
+    def prune(
+        self,
+        max_age_days: float | None = None,
+        keep_newest: int | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Delete stale vault slots so the on-disk store cannot grow without bound.
+
+        An unbounded vault is the failure mode that looks fine for a week and then
+        eats gigabytes: every fold stores the full raw lines as JSON.
+        """
+        if max_age_days is None and keep_newest is None:
+            raise ValueError("Provide max_age_days and/or keep_newest; refusing to delete everything.")
+        now = time.time()
+        cutoff = now - max_age_days * 86400 if max_age_days is not None else None
+
+        entries: list[tuple[float, Path, int]] = []
+        for path in self.slots_dir.glob("s_*.json"):
+            try:
+                st = path.stat()
+                entries.append((st.st_mtime, path, st.st_size))
+            except OSError:
+                continue
+        entries.sort(key=lambda e: e[0])
+
+        victims: list[tuple[float, Path, int]] = []
+        if keep_newest is not None and keep_newest >= 0 and len(entries) > keep_newest:
+            victims.extend(entries[: len(entries) - keep_newest])
+        if cutoff is not None:
+            for entry in entries:
+                if entry[0] < cutoff and entry not in victims:
+                    victims.append(entry)
+
+        freed = sum(v[2] for v in victims)
+        if not dry_run:
+            with self._write_lock():
+                for _, victim_path, _ in victims:
+                    try:
+                        victim_path.unlink()
+                    except OSError:
+                        pass
+
+        return {
+            "slots_before": len(entries),
+            "slots_removed": len(victims),
+            "slots_remaining": len(entries) - len(victims),
+            "bytes_freed": freed,
+            "dry_run": dry_run,
+        }
+
     def stats(self) -> dict[str, Any]:
         ledger = self._load_ledger()
         raw_in = int(ledger["raw_tokens_ingested"])
@@ -584,9 +744,27 @@ class UnbloatVault:
             else 0.0
         )
 
+        slot_files = sorted(self.slots_dir.glob("s_*.json"))
+        vault_bytes = 0
+        oldest_age_s = 0.0
+        now_ts = time.time()
+        for sp in slot_files:
+            try:
+                st = sp.stat()
+                vault_bytes += st.st_size
+                oldest_age_s = max(oldest_age_s, now_ts - st.st_mtime)
+            except OSError:
+                continue
+
         return {
             "vault_dir": str(self.root),
             "tokenizer": ledger.get("tokenizer", tokenizer_backend()),
+            "vault_bytes": vault_bytes,
+            "oldest_slot_age_seconds": round(oldest_age_s, 1),
+            "caps": {
+                "max_fold_bytes": MAX_FOLD_BYTES,
+                "max_unfold_lines": MAX_UNFOLD_LINES,
+            },
             "seconds_since_last_turn": round(max(0.0, time.time() - float(ledger["last_turn_at"])), 1),
             "last_turn_at": float(ledger["last_turn_at"]),
             "slots_stored": len(list(self.slots_dir.glob("s_*.json"))),

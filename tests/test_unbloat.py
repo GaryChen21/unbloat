@@ -164,6 +164,106 @@ class TestContextUnbloat(unittest.TestCase):
         rendered = call_resp["result"]["content"][0]["text"]
         self.assertIn("[UNBLOAT:s_", rendered)
 
+    # ------------------------------------------------------------------
+    # Hardening guarantees: the failures that silently corrupt a vault
+    # ------------------------------------------------------------------
+
+    def _big_payload(self, tag: str = "a") -> str:
+        return "\n".join(
+            f"{i:04d} {tag} payload line with some words to exceed the token floor {i * 31}"
+            for i in range(1, 260)
+        )
+
+    def test_slot_id_traversal_is_rejected(self) -> None:
+        res = self.vault.fold(self._big_payload(), label="trav.txt")
+        self.assertTrue(res.folded)
+        for bad in ["../ledger", "../../../../etc/passwd", "s_../../x", "not-a-hash"]:
+            with self.assertRaises((ValueError, KeyError)):
+                self.vault.unfold(bad)
+
+    def test_fold_is_idempotent_and_dedups(self) -> None:
+        payload = self._big_payload("dup")
+        first = self.vault.fold(payload, label="dup.txt")
+        second = self.vault.fold(payload, label="dup.txt")
+        self.assertEqual(first.slot_id, second.slot_id)
+        self.assertTrue(second.deduplicated)
+        slots = list((Path(self.tmp.name) / "slots").glob("s_*.json"))
+        self.assertEqual(len(slots), 1, "identical payload must not create a second slot")
+
+    def test_unfold_pages_instead_of_dumping_everything(self) -> None:
+        long_payload = "\n".join(f"{i:05d} page line for the paging ceiling check {i * 17}" for i in range(1, 701))
+        res = self.vault.fold(long_payload, label="page.txt")
+        self.assertTrue(res.folded)
+        out = self.vault.unfold(res.slot_id, start_line=1, end_line=100_000)
+        self.assertIn("truncated at 500 lines", out)
+        self.assertNotIn("L501:", out)
+
+    def test_oversized_payload_is_refused_not_truncated(self) -> None:
+        huge = "x" * (8 * 1024 * 1024 + 10)
+        with self.assertRaises(ValueError):
+            self.vault.fold(huge, label="too-big.log")
+
+    def test_inline_fallback_persists_no_slot(self) -> None:
+        # Dense one-token-per-line content where a digest cannot beat the raw payload.
+        payload = "\n".join("x" for _ in range(200))
+        res = self.vault.fold(payload, label="dense.txt")
+        if not res.folded:
+            self.assertEqual(list((Path(self.tmp.name) / "slots").glob("s_*.json")), [])
+
+    def test_prune_bounds_disk_growth(self) -> None:
+        for i in range(6):
+            self.vault.fold(self._big_payload(f"p{i}"), label=f"p{i}.txt")
+        before = len(list((Path(self.tmp.name) / "slots").glob("s_*.json")))
+        self.assertGreaterEqual(before, 5)
+        out = self.vault.prune(keep_newest=2)
+        self.assertEqual(out["slots_remaining"], 2)
+        with self.assertRaises(ValueError):
+            self.vault.prune()  # refuses an unbounded "delete everything"
+
+    def test_ledger_survives_parallel_folds(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        payloads = [self._big_payload(f"c{i}") for i in range(8)]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(lambda p: self.vault.fold(p, label="conc.txt"), payloads))
+        stats = self.vault.stats()
+        self.assertEqual(stats["folds_count"], 8, "concurrent folds lost ledger updates")
+        self.assertEqual(stats["slots_stored"], 8)
+
+    def test_cold_cache_with_negative_payoff_does_not_compact(self) -> None:
+        sched = CacheAwareScheduler("anthropic-sonnet")
+        decision = sched.evaluate(
+            active_context_tokens=20_000,
+            reclaimable_tokens=300,
+            elapsed_seconds=400.0,
+            expected_remaining_turns=2,
+            compaction_overhead_tokens=5_000,
+        )
+        self.assertEqual(decision.action, "NO_BLOAT")
+        self.assertLessEqual(decision.projected_net_savings_usd, 0.0)
+
+    def test_mcp_advertises_instructions_and_prune(self) -> None:
+        srv = UnbloatMCPServer(vault=self.vault)
+        init = srv.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        assert init is not None
+        self.assertIn("unbloat_fold", init["result"]["instructions"])
+        tools = srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        assert tools is not None
+        names = {t["name"] for t in tools["result"]["tools"]}
+        self.assertIn("unbloat_prune", names)
+
+    def test_bundled_skill_copy_matches_src(self) -> None:
+        # The standalone skill ships its own copy of the package; drift between the two
+        # is how a "fixed" bug silently survives in the installed skill.
+        src = ROOT / "src" / "unbloat"
+        bundled = ROOT / "skills" / "unbloat" / "scripts" / "unbloat"
+        for name in ["cli.py", "mcp_server.py", "parser.py", "scheduler.py", "tokenizer.py", "vault.py", "__init__.py"]:
+            self.assertEqual(
+                (src / name).read_bytes(),
+                (bundled / name).read_bytes(),
+                f"{name} differs between src/ and the bundled skill copy",
+            )
+
     def test_cli_roundtrip(self) -> None:
         sample = Path(self.tmp.name) / "sample.md"
         sample.write_text(

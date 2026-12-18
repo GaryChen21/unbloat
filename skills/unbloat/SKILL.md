@@ -27,12 +27,47 @@ Unbloat targets **redundant input context replay**, never intelligence:
 
 ---
 
+## Why Input Tokens (and how caching fits)
+
+The bill is `Σ_turn (tokens_in_prefix × rate)`. Prompt caching only changes `rate`
+(≈0.10–0.25× on a hit, 1.0–1.25× on a write, full price after TTL expiry) — it never
+changes `tokens_in_prefix`. A cached token is **cheaper, not free**: a 50k prefix
+replayed 20 turns at 0.10× still bills 100k cached-token units.
+
+So the two techniques compose, they do not compete:
+
+- **Folding shrinks the volume** that has to be cached or pre-filled at all → it removes
+  the `O(N²)` growth term.
+- **Caching discounts the rate** on whatever volume survives.
+- They meet only at invalidation: rewriting an early prefix while the cache is hot
+  throws the discount away, which is exactly what Fold 4 prices before compacting.
+
+Practical consequence: fold **at ingress** (per tool call, per file, per log), so the raw
+payload never enters the history at all. Folding later costs one full-price replay of the
+bloat and one cache rewrite.
+
+---
+
+## Hard Limits (do not fight them)
+
+- `unfold` returns at most **500 lines** per call — page with `start-end`; the reply tells
+  you the next range.
+- `fold` refuses payloads above **8 MiB**; split the source instead of retrying.
+- `search` aborts a pathological regex after **2 s** and returns partial matches.
+- Slot IDs are `s_[0-9a-f]{8,64}`; anything else is rejected (no path traversal).
+- The vault keeps evidence forever by design. Run `unbloat_prune` /
+  `unbloat prune --max-age-days 14 --keep-newest 500` on long-lived projects.
+- Token counts use OpenAI `o200k_base` (exact only for OpenAI-family models; other
+  providers differ ~±10–15%) — never quote a saving as if it were provider-exact.
+
+---
+
 ## Tool Resolution (MCP First, CLI Fallback)
 
 Use whichever interface is available in the current host:
 
 1. **MCP Tools (preferred when attached):**
-   `unbloat_fold`, `unbloat_unfold`, `unbloat_search`, `unbloat_board`, `unbloat_branch`, `unbloat_checkpoint`, `unbloat_stats`
+   `unbloat_fold`, `unbloat_unfold`, `unbloat_search`, `unbloat_board`, `unbloat_branch`, `unbloat_checkpoint`, `unbloat_stats`, `unbloat_prune`
 2. **CLI Fallback (works in any shell-capable agent):**
    Run `unbloat <subcommand>` if installed on `PATH`, or run the bundled zero-dependency runner directly:
    `python "<skill_dir>/scripts/unbloat_run.py" <subcommand>`
@@ -92,4 +127,4 @@ See [references/cache-math.md](./references/cache-math.md) for the closed-form b
 
 ## Reporting Savings
 
-When the user asks how many tokens were saved (or at session wrap-up on long tasks), call `unbloat_stats` / `unbloat stats` and report the exact measured figures from the ledger, never guessed percentages.
+When the user asks how many tokens were saved (or at session wrap-up on long tasks), call `unbloat_stats` / `unbloat stats` and report the exact measured figures from the ledger, never guessed percentages. State the tokenizer alongside the number and label cross-provider figures as estimates.
