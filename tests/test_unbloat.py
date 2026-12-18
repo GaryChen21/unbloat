@@ -336,6 +336,41 @@ class TestContextUnbloat(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("[UNBLOAT:s_", proc.stdout)
 
+    def test_txt_label_containing_python_uses_ast_digest(self) -> None:
+        code = "\n".join([
+            "import os",
+            "from pathlib import Path",
+            "MAX_LIMIT: int = 250_000",
+            "class Worker:",
+            "    def run(self) -> int:",
+            "        return MAX_LIMIT",
+            "def helper(x: int) -> int:",
+            "    return x + 1",
+        ])
+        self.assertEqual(detect_content_type(code, source_hint="code.txt"), "python")
+        digest = build_structural_digest(code, source_hint="code.txt")
+        self.assertEqual(digest.content_type, "python")
+        text = "\n".join(digest.summary_lines)
+        self.assertIn("MAX_LIMIT: int = 250_000", text)
+        self.assertIn("def helper", text)
+        # Markdown docs with inline code snippets remain documents
+        self.assertEqual(detect_content_type("# Title\n\n" + code, source_hint="notes.md"), "document")
+
+    def test_score_rejects_numeric_prefix_false_positive(self) -> None:
+        sys.path.insert(0, str(ROOT / "benchmarks"))
+        import live_multi_model as lmm
+
+        task = lmm.Task("code.divisor", "q", "DIVISOR=1000", 160)
+        self.assertEqual(lmm._score("DIVISOR=10000@L?", task), (False, False))
+        self.assertEqual(lmm._score("DIVISOR=1000@L160", task), (True, True))
+        self.assertEqual(lmm._score("DIVISOR=1_000@L160", task), (True, True))
+        pct_task = lmm.Task("log.saturation", "q", "96%", 268)
+        self.assertEqual(lmm._score("96%@L268", pct_task), (True, True))
+        code_task = lmm.Task("log.deadlock_code", "q", "40P01", 194)
+        self.assertEqual(lmm._score("PG_DEADLOCK_40P01@L194", code_task), (True, True))
+        self.assertEqual(lmm._score("40P01@L194", code_task), (True, True))
+        self.assertEqual(lmm._score("40P010@L194", code_task), (False, True))
+
 
 if __name__ == "__main__":
     unittest.main()

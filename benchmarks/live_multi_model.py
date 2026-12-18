@@ -24,10 +24,12 @@ import re
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -52,20 +54,49 @@ class Task:
 
 
 def _post(url: str, key: str, model: str, messages: list[dict], max_tokens: int = 3000) -> dict:
-    body = json.dumps(
-        {"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
-    ).encode()
-    req = urllib.request.Request(
-        url.rstrip("/") + "/chat/completions",
-        data=body,
-        headers={
-            "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json",
-            "User-Agent": "unbloat-parity/0.3 (+https://github.com/GaryChen21/unbloat)",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=240) as fh:
-        return json.loads(fh.read().decode())
+    payload_dict: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0,
+        "max_tokens": max_tokens,
+    }
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        "User-Agent": "unbloat-parity/0.3 (+https://github.com/GaryChen21/unbloat)",
+    }
+    last_exc: Exception | None = None
+    for attempt in range(4):
+        req = urllib.request.Request(
+            url.rstrip("/") + "/chat/completions",
+            data=json.dumps(payload_dict).encode(),
+            headers=headers,
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=240) as fh:
+                return json.loads(fh.read().decode())
+        except urllib.error.HTTPError as exc:
+            body_txt = exc.read().decode("utf-8", errors="ignore")[:300]
+            last_exc = RuntimeError(f"HTTP {exc.code}: {body_txt}")
+            if exc.code in (400, 422) and "temperature" in body_txt.lower() and "temperature" in payload_dict:
+                # Some reasoning models reject temperature=0 (e.g. "only 1 is allowed").
+                payload_dict.pop("temperature", None)
+                continue
+            lower_body = body_txt.lower()
+            if "budget" in lower_body or "quota" in lower_body or "model_disabled" in lower_body:
+                raise last_exc from exc
+            if exc.code in (422, 429, 500, 502, 503, 504) and attempt < 3:
+                time.sleep(2 * (2 ** attempt))
+                continue
+            raise last_exc from exc
+        except (TimeoutError, urllib.error.URLError) as exc:
+            last_exc = exc
+            if attempt < 3:
+                time.sleep(2 * (2 ** attempt))
+                continue
+            raise
+    assert last_exc is not None
+    raise last_exc
 
 
 def _lineno(lines: list[str], predicate) -> int:
@@ -188,7 +219,7 @@ def _norm(text: str) -> str:
 def _score(answer: str, task: Task) -> tuple[bool, bool | None]:
     compact = _norm(answer)
     needle = _norm(task.needle)
-    fact_ok = needle in compact
+    fact_ok = bool(re.search(rf"(?<![A-Z0-9]){re.escape(needle)}(?![A-Z0-9])", compact))
     if task.line_no is None:
         return fact_ok, None
     return fact_ok, bool(re.search(rf"L{task.line_no}\b", answer))
@@ -277,7 +308,11 @@ def main() -> int:
     ap.add_argument("--payloads", default="log,code,json")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--out", default=str(ROOT / "benchmarks" / "results" / "live_multi_model.json"))
+    ap.add_argument("--merge", action="store_true",
+                    help="Merge results into an existing --out file, replacing only models in --models.")
     args = ap.parse_args()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
 
     base = os.environ.get("LIVE_BASE_URL")
     key = os.environ.get("LIVE_API_KEY")
@@ -341,7 +376,17 @@ def main() -> int:
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"models": models, "summary": summary, "rows": rows}, indent=2), encoding="utf-8")
+    if args.merge and out.exists():
+        prev = json.loads(out.read_text(encoding="utf-8"))
+        replaced = set(models)
+        merged_models = [m for m in prev.get("models", []) if m not in replaced] + models
+        merged_rows = [r for r in prev.get("rows", []) if r.get("model") not in replaced] + rows
+        merged_summary = {m: s for m, s in prev.get("summary", {}).items() if m not in replaced}
+        merged_summary.update(summary)
+        out_payload = {"models": merged_models, "summary": merged_summary, "rows": merged_rows}
+    else:
+        out_payload = {"models": models, "summary": summary, "rows": rows}
+    out.write_text(json.dumps(out_payload, indent=2), encoding="utf-8")
     print(f"Wrote {out}")
     return 0
 

@@ -1,7 +1,7 @@
 # Unbloat
 
 > **Don't cut your AI's context window with scissors. Unbloat it — losslessly.**  
-> **67.7% – 87.9% fewer input tokens** · **100.0% reasoning & accuracy parity** · **5-minute prompt-cache aware** · **Zero required dependencies**
+> **67.7% – 88.1% fewer input tokens** · **100.0% reasoning & accuracy parity** · **5-minute prompt-cache aware** · **Zero required dependencies**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](./pyproject.toml)
@@ -63,7 +63,7 @@ Full methodology, mathematical proofs, datasets, and raw JSON outputs are publis
 | Raw Full Context | 2,468,780 | 56,042 | $4.9376 | $2.1282 | $1.8174 | **100.0%** |
 | Hard 30-Line Cap (`head/tail`) | 459,599 (-81.4%) | 10,044 | $0.9192 | $0.4051 (-81.0%) | $0.3546 (-80.5%) | 0.0% *(lossy)* |
 | Cache-Blind Compaction (every 3 turns) | 987,448 (-60.0%) | 22,611 | $1.9749 | $1.1952 (-43.8%) | $1.3599 (-25.2%)* | 0.0% *(lossy)* |
-| **Unbloat (4 Folds)** | **299,801 (-87.9%)** | **4,819 (-91.4%)** | **$0.5996** | **$0.2743 (-87.1%)** | **$0.2499 (-86.3%)** | **100.0%** |
+| **Unbloat (4 Folds)** | **303,699 (-87.7%)** | **4,839 (-91.4%)** | **$0.6074** | **$0.2778 (-87.0%)** | **$0.2530 (-86.1%)** | **100.0%** |
 
 *\*On the rapid `bursty_hot_cache` workload, cache-blind compaction cut raw tokens by 53.3% yet saved only **7.2%** on Anthropic 5m cached billing due to repeated hot-cache invalidations, whereas **Unbloat saved 84.0%**.*
 
@@ -90,8 +90,8 @@ and is scored on whether it can still reach the exact line it needs.
 | Middle-out 50% | 1,749,014 | 46,056 | $1.3808 | $3.4979 | 10/24 (42%) | 0 |
 | Periodic LLM summarization (`/compact` style) | 318,566 | 6,423 | $0.4419 | $0.6371 | 5/24 (21%) | **23** |
 | Retrieval-only RAG context | **282,036** | 8,490 | $0.9021 | **$0.5641** | 6/24 (25%) | **86** |
-| **Unbloat 0.2 (fold/unfold/board/branch)** | 332,702 | 7,176 | $0.2849 | $0.6654 | **24/24 (100%)** | 7 |
-| **Unbloat 0.3 (+ delta digests, board deltas)** | **313,356** | **4,826** | **$0.2625** | $0.6268 | **24/24 (100%)** | 7 |
+| **Unbloat 0.2 (fold/unfold/board/branch)** | 335,502 | 7,176 | $0.2868 | $0.6710 | **24/24 (100%)** | 7 |
+| **Unbloat 0.3 (+ delta digests, board deltas, AST on `.txt` code)** | **316,156** | **4,826** | **$0.2644** | $0.6324 | **24/24 (100%)** | 7 |
 
 Read the trade-off honestly:
 
@@ -116,50 +116,93 @@ calls are billed.
 
 Reproduce with any OpenAI-compatible endpoint: `python benchmarks/live_parity_check.py`.
 
-### Study 5: Model-agnostic parity across model families (36 checks)
+### Study 5: Model-agnostic parity across 9 models / 7 vendors (81 checks)
 
 The harness is model-agnostic: it speaks every tool-call syntax the models actually emit
 (tags, JSON, plain `unbloat unfold 10-40`), or none at all. Payloads: a 340-line incident log
 (16,261 tok), a 203-line Python billing module, and a 45-service JSON mesh manifest. Folded arms
-get up to three tool round-trips and are billed for them. **The rows below are the models the
-test key happened to enable** — the point is the spread across families, not any single vendor.
+get up to three tool round-trips and are billed for them. **The rows below are the models whose
+test keys enabled them and finished within account budget** — the point is the spread across
+families, not any single vendor.
 
 | Model family | Arm | Facts correct | Line refs correct | Prompt tokens | Calls |
 | :--- | :--- | :--- | :--- | ---: | ---: |
-| glm-5.3 | raw | 9/9 | 5/6 | 108,791 | 11 |
+| glm-5.3 | raw | 9/9 | 5/6 | 91,538 | 10 |
 | glm-5.3 | head/tail 30 | 2/9 | 1/6 | 9,563 | 9 |
-| glm-5.3 | **unbloat** | **9/9** | **6/6** | **11,958** | 13 |
-| glm-5.3-flash | raw | 9/9 | 5/6 | 74,285 | 9 |
+| glm-5.3 | **unbloat** | **9/9** | **6/6** | **9,585** | 10 |
+| glm-5.3-flash | raw | 8/9 | 4/6 | 91,538 | 10 |
 | glm-5.3-flash | head/tail 30 | 2/9 | 1/6 | 9,563 | 9 |
-| glm-5.3-flash | **unbloat** | **9/9** | **6/6** | **11,974** | 13 |
-| deepseek-v4-pro | raw | 9/9 | 6/6 | 91,528 | 10 |
-| deepseek-v4-pro | head/tail 30 | 3/9 | 1/6 | 12,146 | 11 |
-| deepseek-v4-pro | **unbloat** | **9/9** | **6/6** | **10,576** | 13 |
-| kimi-k2.8 | raw | 9/9 | 5/6 | 91,578 | 10 |
-| kimi-k2.8 | head/tail 30 | 3/9 | 1/6 | 9,599 | 9 |
-| kimi-k2.8 | **unbloat** | **9/9** | **6/6** | **10,489** | 12 |
-| **All four** | raw | 36/36 | 21/24 | **366,182** | 40 |
-| **All four** | head/tail 30 | 10/36 | 4/24 | 40,871 | 38 |
-| **All four** | **unbloat** | **36/36** | **24/24** | **44,997 (−87.7%)** | 51 |
+| glm-5.3-flash | **unbloat** | **9/9** | **6/6** | **9,596** | 10 |
+| deepseek-v4-pro | raw | 9/9 | 5/6 | 74,276 | 9 |
+| deepseek-v4-pro | head/tail 30 | 2/9 | 1/6 | 10,282 | 10 |
+| deepseek-v4-pro | **unbloat** | **9/9** | **6/6** | **9,575** | 10 |
+| deepseek-v4.1-flash | raw | 8/9 | 4/6 | 91,528 | 10 |
+| deepseek-v4.1-flash | head/tail 30 | 2/9 | 1/6 | 10,282 | 10 |
+| deepseek-v4.1-flash | **unbloat** | **9/9** | **6/6** | **9,575** | 10 |
+| kimi-k2.8 | raw | 8/9 | 4/6 | 91,578 | 10 |
+| kimi-k2.8 | head/tail 30 | 2/9 | 1/6 | 12,201 | 11 |
+| kimi-k2.8 | **unbloat** | **9/9** | **6/6** | **10,978** | 11 |
+| mimo-v2.6-pro | raw | 9/9 | 5/6 | 90,888 | 10 |
+| mimo-v2.6-pro | head/tail 30 | 2/9 | 1/6 | 10,778 | 10 |
+| mimo-v2.6-pro | **unbloat** | **9/9** | **6/6** | **8,935** | 10 |
+| claude-sonnet-5\* | raw | 9/9 | 3/6 | 94,186 | 9 |
+| claude-sonnet-5\* | head/tail 30 | 2/9 | 0/6 | 8,713 | 9 |
+| claude-sonnet-5\* | **unbloat** | **9/9** | **6/6** | **13,549** | 15 |
+| gemini/gemini-3.8-flash\* | raw | 9/9 | 6/6 | 91,588 | 9 |
+| gemini/gemini-3.8-flash\* | head/tail 30 | 2/9 | 1/6 | 10,165 | 10 |
+| gemini/gemini-3.8-flash\* | **unbloat** | **9/9** | **6/6** | **15,401** | 18 |
+| qwen3.8-flash\* | raw | 9/9 | 6/6 | 87,195 | 9 |
+| qwen3.8-flash\* | head/tail 30 | 2/9 (1 err) | 1/5 | 6,268 | 8 |
+| qwen3.8-flash\* | **unbloat** | **9/9** | **6/6** | **8,230** | 13 |
+| **All nine (7 vendors)** | raw | 78/81 | 42/54 | **804,315** | 86 |
+| **All nine (7 vendors)** | head/tail 30 | 18/81 (1 err) | 8/53 | 87,815 | 86 |
+| **All nine (7 vendors)** | **unbloat** | **81/81** | **54/54** | **95,424 (−88.1%)** | 107 |
 
-**Result: no model regressed.** Fact accuracy is identical to raw context on every model
-(36/36), line-reference accuracy is strictly better (24/24 vs 21/24), and prompt tokens drop
-87.7%. Per correct answer: raw **10,172** tokens, head/tail 30 **4,087**, Unbloat **1,250** —
-**8.1× cheaper than raw**.
+*\*These three models ran on Unbloat 0.3.2 (prior to the `.txt` Python AST digest fix) and were
+re-scored with the same strict boundary grader; they were not re-run on 0.3.3 because that
+provider account hit its $2.04 budget cap. Across the 6 models freshly run on 0.3.3, totals are:
+raw 51/54 facts / 27/36 lines (531,346 tok) vs unbloat 54/54 facts / 36/36 lines (58,244 tok,
+−89.0%, 61 calls — down −11.7% tokens on the 4 original baseline models, 44,997 → 39,734, compared to 0.3.2).*
+
+**Result: no model regressed.** Unbloat achieved **81/81 (100%)** fact accuracy (vs 78/81 raw, where
+three models returned empty responses on the 16k-token raw log), **54/54 (100%)** line-reference
+accuracy (vs 42/54 raw), and cut prompt tokens by **88.1%**. Per correct answer: raw **10,312**
+tokens, head/tail 30 **4,879**, Unbloat **1,178** — **8.8× cheaper than raw**.
 
 Failure modes this study caught and fixed (worth knowing before you trust a benchmark):
 
 1. **Tool-call dialect drift.** One model emitted `<UNBLOAT_SEARCH>pattern</UNBLOAT_SEARCH>`,
    another `UNBLOAT_SEARCH s_x "pattern"`, another JSON, another bare `unbloat unfold 10-40`.
-   The first harness run scored a *correct* model as wrong. The parser now accepts all four
-   dialects; the skill itself only needs plain text, so no dialect is required in production.
+   The parser accepts all four dialects; the skill itself only needs plain text.
 2. **Reasoning models burn the completion budget.** An empty `content` with
    `finish_reason=length` is a harness limit, not a wrong answer — the retry now gets headroom.
-3. **Numeric formatting.** `250_000` vs `250000` was scored as a miss until normalised.
+3. **Numeric formatting & prefix false positives.** `250_000` vs `250000` was scored as a miss
+   until normalised. Conversely, substring matching (`needle in compact`) falsely accepted
+   `DIVISOR=10000` for `DIVISOR=1000`; the grader now uses alphanumeric boundaries
+   `(?<![A-Z0-9])...(?![A-Z0-9])` (which also accepts `PG_DEADLOCK_40P01` for `40P01`).
+4. **`.txt` labels hiding Python code (0.3.3 fix).** `detect_content_type` checked log density
+   for `.txt` files but not Python/code density, so `code.txt` fell back to a plain-text map
+   instead of an AST digest. On 0.3.2 this caused `gpt-5.4-mini` to miss `code.floor` and
+   `code.divisor` without unfolding (7/9 facts under strict grading). Fixed in 0.3.3 (plus
+   `ast.AnnAssign` uppercase constants), cutting 4-model baseline tokens from 44,997 → 39,734
+   by eliminating unnecessary follow-up `unfold` calls.
+5. **Fixed-temperature API rejections & gate bugs.** `kimi-k3` rejects `temperature=0`
+   (`only 1 is allowed`); `_post` now retries once without `temperature` and backs off on
+   transient 422/429/5xx (never retrying `budget_exceeded`/`quota`). `regression_gate.py` now
+   tracks confirmation keys without splitting on `/` (so `gemini/...` models are checked), verifies
+   `line` regressions alongside `fact`, and defaults to gating only the `unbloat` arm.
+6. **Windows parallel lock contention (0.3.3 fix).** `vault._write_lock` now retries
+   `PermissionError` during the brief Windows delete-pending window after concurrent `unlink`.
 
-Models unavailable on the test key (`claude-sonnet-5`, `claude-opus-5`, `gpt-5.6`, `kimi-k3`,
-`gemini-4-argon` → `model_disabled`) are **not measured**. The harness takes any
-OpenAI-compatible endpoint, so they can be added with `--models` whenever a key allows.
+**Not measured / incomplete:**
+- `gpt-5.4-mini`: ran on 0.3.2 (exposed defect #4 above), then blocked on 0.3.3 re-run by provider
+  `budget_exceeded` (HTTP 422). Re-run once budget is replenished.
+- `kimi-k3`, `grok-4.7`: `model_disabled` on the primary key; hit `budget_exceeded` on the
+  secondary key after fixing the `temperature=0` rejection.
+- `claude-opus-5`, `gpt-5.6`, `gemini-4-argon`: returned `model_disabled` (HTTP 403) on the test
+  key.
+
+The harness takes any OpenAI-compatible endpoint; add any model with `--models` and `--merge`.
 
 ## Model Portability (why this is not tied to one vendor)
 

@@ -89,7 +89,7 @@ Unbloat avoids prefix mutation during hot bursts by folding payloads *before* th
 | `raw_full_context` | 2,468,780 | 0.00% | 56,042 | $4.9376 | $2.1282 (0.00%) | $1.8174 (0.00%) | **100.0%** (16/16) |
 | `hard_truncation_30` | 459,599 | -81.38% | 10,044 | $0.9192 | $0.4051 (-80.97%) | $0.3546 (-80.49%) | **0.0%** (0/16) |
 | `cache_blind_compaction` | 987,448 | -60.00% | 22,611 | $1.9749 | $1.1952 (-43.84%) | $1.3599 (-25.17%) | **0.0%** (0/16) |
-| **`unbloat`** | **299,801** | **-87.86%** | **4,819** | **$0.5996** | **$0.2743 (-87.11%)** | **$0.2499 (-86.25%)** | **100.0%** (16/16) |
+| **`unbloat`** | **303,699** | **-87.70%** | **4,839** | **$0.6074** | **$0.2778 (-86.95%)** | **$0.2530 (-86.08%)** | **100.0%** (16/16) |
 
 ### 4.3 Empirical Proof of the Prefix-Mutation Paradox (`bursty_hot_cache` Workload)
 
@@ -157,8 +157,8 @@ and are scored on reaching an exact line. Headline (full table in README):
 | middle-out 50% | 1,749,014 | 1.3808 | 10/24 |
 | LLM summarization | 318,566 | 0.4419 | 5/24 |
 | retrieval-only RAG | 282,036 | 0.9021 | 6/24 |
-| unbloat 0.2 | 332,702 | 0.2849 | 24/24 |
-| **unbloat 0.3** | **313,356** | **0.2625** | **24/24** |
+| unbloat 0.2 | 335,502 | 0.2868 | 24/24 |
+| **unbloat 0.3** | **316,156** | **0.2644** | **24/24** |
 
 Interpretation rules we hold ourselves to:
 1. Token count alone is not a win — cost per *retained evidence unit* is the metric that matters,
@@ -169,35 +169,50 @@ Interpretation rules we hold ourselves to:
    blending it into an average that would flatter us.
 4. Arms 2–5 re-implement the documented strategy; they are not vendor binaries.
 
-## Study 4 — Live blind parity (glm-5.3, server usage)
+## Study 4 — Live blind parity (single reference model, server usage)
 
 3 forensic questions on a 340-line log: raw 3/3 at 51,721 prompt tokens; unfolded digest 3/3 at
 12,850 tokens (−75.2%, tool calls included); head/tail 30-line cap 0/3. Single model, single
 payload: directional evidence for "same answers, fewer tokens", not a proof for every model.
 
-## Study 5 — Model-agnostic live parity (4 model families, 3 payloads, 36 checks)
+## Study 5 — Model-agnostic live parity (9 models, 7 vendors, 3 payloads, 81 checks)
 
 Arms: raw context / head-tail-30 truncation / Unbloat digest with up to 3 billed tool round-trips.
 Payloads: incident log, Python billing module, JSON service-mesh manifest. Harness accepts every
 tool-call dialect the models emit (XML-ish tags, JSON arguments, bare `unbloat unfold 10-40`) and
 also scores models that never call a tool.
 
-Aggregate (models enabled on the test key: glm-5.3, glm-5.3-flash, deepseek-v4-pro, kimi-k2.8):
+Aggregate across 9 models (`glm-5.3`, `glm-5.3-flash`, `deepseek-v4-pro`, `deepseek-v4.1-flash`,
+`kimi-k2.8`, `mimo-v2.6-pro` on 0.3.3; `claude-sonnet-5`, `gemini/gemini-3.8-flash`,
+`qwen3.8-flash` on 0.3.2 re-scored with strict boundary grading before that provider key hit its
+$2.04 budget cap):
 
 | arm | facts | line refs | prompt tokens | calls |
 | :--- | :--- | :--- | ---: | ---: |
-| raw | 36/36 | 21/24 | 366,182 | 40 |
-| head/tail 30 | 10/36 | 4/24 | 40,871 | 38 |
-| **unbloat** | **36/36** | **24/24** | **44,997 (−87.7%)** | 51 |
+| raw | 78/81 | 42/54 | 804,315 | 86 |
+| head/tail 30 | 18/81 (1 err) | 8/53 | 87,815 | 86 |
+| **unbloat** | **81/81** | **54/54** | **95,424 (−88.1%)** | 107 |
 
-Per correct answer: raw 10,172 tokens, truncation 4,087, Unbloat 1,250 (8.1× cheaper).
+Per correct answer: raw 10,312 tokens, truncation 4,879, Unbloat 1,178 (8.8× cheaper). On the 6
+models freshly run on 0.3.3 alone: raw 51/54 facts / 27/36 lines (531,346 tok) vs Unbloat 54/54
+facts / 36/36 lines (58,244 tok, −89.0%, 61 calls). Full per-model table is in `README.md` and
+raw rows are in `benchmarks/results/live_multi_model.json`.
 
-Harness defects found and fixed during this study (all of them had produced false negatives):
+Product & harness defects found and fixed during this study:
 1. Tool dialect drift — three distinct syntaxes, plus one model that answered without tools.
 2. Reasoning models returning empty `content` with `finish_reason=length`.
-3. Numeric formatting (`250_000` vs `250000`) scored as wrong.
+3. Numeric formatting (`250_000` vs `250000`) scored as wrong; substring matching also falsely
+   accepted `DIVISOR=10000` for `DIVISOR=1000`, now fixed with `(?<![A-Z0-9])...(?![A-Z0-9])`.
 4. JSON digest was too shallow for nested collections; it now reports the majority shape and the
    outlier entry with its line anchor (`OUTLIER [L336] svc_mesh_node_31: fail_open=true, ...`).
+5. `.txt` labels containing Python code fell back to a plain-text map instead of an AST digest,
+   causing `gpt-5.4-mini` to miss `code.floor` and `code.divisor` on 0.3.2 (7/9 facts under strict
+   grading). Fixed in 0.3.3 (along with `ast.AnnAssign` uppercase constants).
+6. Fixed-temperature models (`kimi-k3` rejects `temperature=0`), slash-containing model names in
+   `regression_gate.py`, and missing `line` confirmation checks.
+7. Windows `PermissionError` during concurrent `.lock` unlink in `vault._write_lock`.
 
-Not measured: `claude-sonnet-5`, `claude-opus-5`, `gpt-5.6`, `kimi-k3`, `gemini-4-argon` returned
-`model_disabled` on the test key. The harness is endpoint-agnostic; add them with `--models`.
+Not measured / incomplete: `gpt-5.4-mini` (0.3.2 run exposed defect #5; 0.3.3 re-run blocked by
+provider `budget_exceeded`), `kimi-k3` and `grok-4.7` (`model_disabled` on primary key,
+`budget_exceeded` on secondary key), and `claude-opus-5`, `gpt-5.6`, `gemini-4-argon`
+(`model_disabled`). The harness is endpoint-agnostic; add them with `--models --merge`.

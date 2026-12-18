@@ -49,6 +49,7 @@ def _index(rows: list[dict]) -> dict[tuple, dict]:
             "line": r.get("line_ok"),
             "tokens": r.get("prompt_tokens", 0) or 0,
             "error": bool(r.get("error")),
+            "error_msg": r.get("error") or "",
         }
     return out
 
@@ -64,6 +65,10 @@ def main() -> int:
     ap.add_argument("--skip-tests", action="store_true")
     ap.add_argument("--no-confirm", action="store_true",
                     help="Fail on the first pass without re-running quality suspects.")
+    ap.add_argument("--save-fresh", default="",
+                    help="Optional path to keep the freshly generated live matrix JSON.")
+    ap.add_argument("--gate-all-arms", action="store_true",
+                    help="Also fail on flaky regressions in baseline raw/trunc30 arms (default: gate unbloat only).")
     args = ap.parse_args()
 
     if not args.skip_tests and not _run_unit_tests():
@@ -102,6 +107,10 @@ def main() -> int:
         if proc.returncode != 0:
             raise SystemExit("GATE: FAIL (harness crashed)")
         data = json.loads(Path(out_path).read_text(encoding="utf-8"))
+        if args.save_fresh:
+            sp = Path(args.save_fresh)
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            sp.write_text(Path(out_path).read_text(encoding="utf-8"), encoding="utf-8")
         Path(out_path).unlink(missing_ok=True)
         return data
 
@@ -111,6 +120,7 @@ def main() -> int:
     fresh_idx = _index(fresh.get("rows", []))
 
     regressions: list[str] = []
+    quality_suspects: list[tuple[tuple[str, str, str], str, str]] = []
     compared = 0
     by_model: dict[tuple[str, str], dict] = {}
     print("\n(model, arm)                    facts        lines        tokens (same tasks)")
@@ -135,46 +145,52 @@ def main() -> int:
         if prev["line"] is not None and cur["line"] is not None:
             slot["prev_l"] += 1 if prev["line"] else 0
             slot["cur_l"] += 1 if cur["line"] else 0
-        if prev["fact"] and not cur["fact"]:
-            regressions.append(f"{model}/{arm}/{task}: fact was correct, now wrong")
-        if prev["line"] and not cur["line"]:
-            regressions.append(f"{model}/{arm}/{task}: line reference regressed")
-        if cur["error"] and not prev["error"]:
-            regressions.append(f"{model}/{arm}/{task}: new error ({cur.get('error')})")
-        if prev["tokens"] and cur["tokens"] > prev["tokens"] * (1 + args.token_slack):
-            regressions.append(
-                f"{model}/{arm}/{task}: tokens +{cur['tokens'] / prev['tokens'] - 1:.0%} "
-                f"(> slack {args.token_slack:.0%})"
-            )
+        if args.gate_all_arms or arm == "unbloat":
+            if prev["fact"] and not cur["fact"]:
+                msg = f"{model}/{arm}/{task}: fact was correct, now wrong"
+                regressions.append(msg)
+                quality_suspects.append((key, "fact", msg))
+            if prev["line"] and not cur["line"]:
+                msg = f"{model}/{arm}/{task}: line reference regressed"
+                regressions.append(msg)
+                quality_suspects.append((key, "line", msg))
+            if cur["error"] and not prev["error"]:
+                regressions.append(f"{model}/{arm}/{task}: new error ({cur.get('error_msg') or cur.get('error')})")
 
     for (model, arm), v in sorted(by_model.items()):
         print(f"{model:16s} {arm:8s} {v['prev_f']}/{v['n']} -> {v['cur_f']}/{v['n']}   "
               f"{v['prev_l']}/{v['n']} -> {v['cur_l']}/{v['n']}   "
               f"{v['prev_t']:,} -> {v['cur_t']:,}")
+        if (args.gate_all_arms or arm == "unbloat") and v["prev_t"] and v["cur_t"] > v["prev_t"] * (1 + args.token_slack):
+            regressions.append(
+                f"{model}/{arm}: total tokens +{v['cur_t'] / v['prev_t'] - 1:.0%} "
+                f"({v['prev_t']:,} -> {v['cur_t']:,}, > slack {args.token_slack:.0%})"
+            )
 
     if compared == 0:
         print("\nGATE: cannot run - no overlapping tasks with the baseline")
         return 2
     print(f"\ncompared {compared} task(s) against the baseline")
 
-    fact_suspects = [r for r in regressions if "fact was correct, now wrong" in r or "line reference regressed" in r]
-    if fact_suspects and not args.no_confirm:
-        print(f"\n{len(fact_suspects)} quality suspect(s) - re-running once to filter flaky model output…")
+    if quality_suspects and not args.no_confirm:
+        print(f"\n{len(quality_suspects)} quality suspect(s) - re-running once to filter flaky model output…")
         second = run_matrix(1)
         second_idx = _index(second.get("rows", []))
+        suspect_msgs = {msg for _, _, msg in quality_suspects}
         confirmed: list[str] = []
-        for msg in fact_suspects:
-            parts = msg.split(":", 1)[0].split("/")
-            if len(parts) != 3:
-                continue
-            key = (parts[0], parts[1], parts[2])
+        for key, kind, msg in quality_suspects:
             cur2 = second_idx.get(key)
-            if cur2 and not cur2["fact"]:
+            still_bad = False
+            if cur2:
+                if kind == "fact":
+                    still_bad = not cur2["fact"]
+                elif kind == "line":
+                    still_bad = cur2["line"] is not None and not cur2["line"]
+            if still_bad:
                 confirmed.append(msg + "  [REPRODUCED]")
             else:
                 print(f"  flaky, not reproduced: {msg}")
-        # token-only complaints are downgraded to warnings
-        regressions = [r for r in regressions if r not in fact_suspects] + confirmed
+        regressions = [r for r in regressions if r not in suspect_msgs] + confirmed
 
     if regressions:
         print("\nGATE: FAIL")

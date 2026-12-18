@@ -91,8 +91,9 @@ class UnbloatVault:
             try:
                 fh = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
                 break
-            except FileExistsError:
-                # Reclaim a lock abandoned by a crashed process.
+            except (FileExistsError, PermissionError):
+                # Windows raises PermissionError while a concurrent unlink is delete-pending.
+                # Also reclaim a lock abandoned by a crashed process.
                 try:
                     if time.time() - lock_path.stat().st_mtime > 30:
                         lock_path.unlink(missing_ok=True)

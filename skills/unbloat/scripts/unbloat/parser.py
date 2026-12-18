@@ -67,9 +67,14 @@ def detect_content_type(text: str, source_hint: str = "") -> str:
     if ext in _CODE_EXTENSIONS:
         return "code"
     if ext in {".md", ".rst", ".txt", ".adoc"}:
-        # Check if a .txt file is actually a log dump
+        # Check if a .txt file is actually a log dump or pasted source code
         if _log_density(text) >= 0.18:
             return "log"
+        if ext == ".txt":
+            if _looks_like_python(text):
+                return "python"
+            if _code_density(text) >= 0.06:
+                return "code"
         return "document"
 
     if _log_density(text) >= 0.16:
@@ -188,6 +193,10 @@ def _digest_python(text: str, lines: list[str], max_items: int) -> list[str]:
                 if isinstance(target, ast.Name) and target.id.isupper():
                     val_preview = lines[node.lineno - 1].strip()[:80]
                     symbols.append(f"  [L{node.lineno}] const {val_preview}")
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            if isinstance(node.target, ast.Name) and node.target.id.isupper():
+                val_preview = lines[node.lineno - 1].strip()[:80]
+                symbols.append(f"  [L{node.lineno}] const {val_preview}")
 
     if imports:
         uniq = list(dict.fromkeys(imports))

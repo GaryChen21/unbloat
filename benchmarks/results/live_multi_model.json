@@ -3,8 +3,14 @@
     "glm-5.3",
     "glm-5.3-flash",
     "deepseek-v4-pro",
-    "kimi-k2.8"
+    "kimi-k2.8",
+    "mimo-v2.6-pro",
+    "deepseek-v4.1-flash",
+    "claude-sonnet-5",
+    "gemini/gemini-3.8-flash",
+    "qwen3.8-flash"
   ],
+  "notes": "6 models verified on unbloat 0.3.3 (AST digest for .txt Python); 3 models (claude-sonnet-5, gemini/gemini-3.8-flash, qwen3.8-flash) ran on 0.3.2 and re-scored with strict boundary grading before that provider key hit its budget cap.",
   "summary": {
     "glm-5.3": {
       "raw": {
@@ -12,8 +18,8 @@
         "fact_correct": 9,
         "line_checked": 6,
         "line_correct": 5,
-        "prompt_tokens": 108791,
-        "api_calls": 11,
+        "prompt_tokens": 91538,
+        "api_calls": 10,
         "errors": 0
       },
       "trunc30": {
@@ -30,19 +36,19 @@
         "fact_correct": 9,
         "line_checked": 6,
         "line_correct": 6,
-        "prompt_tokens": 11958,
-        "api_calls": 13,
+        "prompt_tokens": 9585,
+        "api_calls": 10,
         "errors": 0
       }
     },
     "glm-5.3-flash": {
       "raw": {
         "tasks": 9,
-        "fact_correct": 9,
+        "fact_correct": 8,
         "line_checked": 6,
-        "line_correct": 5,
-        "prompt_tokens": 74285,
-        "api_calls": 9,
+        "line_correct": 4,
+        "prompt_tokens": 91538,
+        "api_calls": 10,
         "errors": 0
       },
       "trunc30": {
@@ -59,8 +65,8 @@
         "fact_correct": 9,
         "line_checked": 6,
         "line_correct": 6,
-        "prompt_tokens": 11974,
-        "api_calls": 13,
+        "prompt_tokens": 9596,
+        "api_calls": 10,
         "errors": 0
       }
     },
@@ -69,17 +75,46 @@
         "tasks": 9,
         "fact_correct": 9,
         "line_checked": 6,
+        "line_correct": 5,
+        "prompt_tokens": 74276,
+        "api_calls": 9,
+        "errors": 0
+      },
+      "trunc30": {
+        "tasks": 9,
+        "fact_correct": 2,
+        "line_checked": 6,
+        "line_correct": 1,
+        "prompt_tokens": 10282,
+        "api_calls": 10,
+        "errors": 0
+      },
+      "unbloat": {
+        "tasks": 9,
+        "fact_correct": 9,
+        "line_checked": 6,
         "line_correct": 6,
-        "prompt_tokens": 91528,
+        "prompt_tokens": 9575,
+        "api_calls": 10,
+        "errors": 0
+      }
+    },
+    "kimi-k2.8": {
+      "raw": {
+        "tasks": 9,
+        "fact_correct": 8,
+        "line_checked": 6,
+        "line_correct": 4,
+        "prompt_tokens": 91578,
         "api_calls": 10,
         "errors": 0
       },
       "trunc30": {
         "tasks": 9,
-        "fact_correct": 3,
+        "fact_correct": 2,
         "line_checked": 6,
         "line_correct": 1,
-        "prompt_tokens": 12146,
+        "prompt_tokens": 12201,
         "api_calls": 11,
         "errors": 0
       },
@@ -88,27 +123,85 @@
         "fact_correct": 9,
         "line_checked": 6,
         "line_correct": 6,
-        "prompt_tokens": 10576,
-        "api_calls": 13,
+        "prompt_tokens": 10978,
+        "api_calls": 11,
         "errors": 0
       }
     },
-    "kimi-k2.8": {
+    "mimo-v2.6-pro": {
       "raw": {
         "tasks": 9,
         "fact_correct": 9,
         "line_checked": 6,
         "line_correct": 5,
-        "prompt_tokens": 91578,
+        "prompt_tokens": 90888,
         "api_calls": 10,
         "errors": 0
       },
       "trunc30": {
         "tasks": 9,
-        "fact_correct": 3,
+        "fact_correct": 2,
         "line_checked": 6,
         "line_correct": 1,
-        "prompt_tokens": 9599,
+        "prompt_tokens": 10778,
+        "api_calls": 10,
+        "errors": 0
+      },
+      "unbloat": {
+        "tasks": 9,
+        "fact_correct": 9,
+        "line_checked": 6,
+        "line_correct": 6,
+        "prompt_tokens": 8935,
+        "api_calls": 10,
+        "errors": 0
+      }
+    },
+    "deepseek-v4.1-flash": {
+      "raw": {
+        "tasks": 9,
+        "fact_correct": 8,
+        "line_checked": 6,
+        "line_correct": 4,
+        "prompt_tokens": 91528,
+        "api_calls": 10,
+        "errors": 0
+      },
+      "trunc30": {
+        "tasks": 9,
+        "fact_correct": 2,
+        "line_checked": 6,
+        "line_correct": 1,
+        "prompt_tokens": 10282,
+        "api_calls": 10,
+        "errors": 0
+      },
+      "unbloat": {
+        "tasks": 9,
+        "fact_correct": 9,
+        "line_checked": 6,
+        "line_correct": 6,
+        "prompt_tokens": 9575,
+        "api_calls": 10,
+        "errors": 0
+      }
+    },
+    "claude-sonnet-5": {
+      "raw": {
+        "tasks": 9,
+        "fact_correct": 9,
+        "line_checked": 6,
+        "line_correct": 3,
+        "prompt_tokens": 94186,
+        "api_calls": 9,
+        "errors": 0
+      },
+      "trunc30": {
+        "tasks": 9,
+        "fact_correct": 2,
+        "line_checked": 6,
+        "line_correct": 0,
+        "prompt_tokens": 8713,
         "api_calls": 9,
         "errors": 0
       },
@@ -117,8 +210,66 @@
         "fact_correct": 9,
         "line_checked": 6,
         "line_correct": 6,
-        "prompt_tokens": 10489,
-        "api_calls": 12,
+        "prompt_tokens": 13549,
+        "api_calls": 15,
+        "errors": 0
+      }
+    },
+    "gemini/gemini-3.8-flash": {
+      "raw": {
+        "tasks": 9,
+        "fact_correct": 9,
+        "line_checked": 6,
+        "line_correct": 6,
+        "prompt_tokens": 91588,
+        "api_calls": 9,
+        "errors": 0
+      },
+      "trunc30": {
+        "tasks": 9,
+        "fact_correct": 2,
+        "line_checked": 6,
+        "line_correct": 1,
+        "prompt_tokens": 10165,
+        "api_calls": 10,
+        "errors": 0
+      },
+      "unbloat": {
+        "tasks": 9,
+        "fact_correct": 9,
+        "line_checked": 6,
+        "line_correct": 6,
+        "prompt_tokens": 15401,
+        "api_calls": 18,
+        "errors": 0
+      }
+    },
+    "qwen3.8-flash": {
+      "raw": {
+        "tasks": 9,
+        "fact_correct": 9,
+        "line_checked": 6,
+        "line_correct": 6,
+        "prompt_tokens": 87195,
+        "api_calls": 9,
+        "errors": 0
+      },
+      "trunc30": {
+        "tasks": 9,
+        "fact_correct": 2,
+        "line_checked": 5,
+        "line_correct": 1,
+        "prompt_tokens": 6268,
+        "api_calls": 8,
+        "errors": 1
+      },
+      "unbloat": {
+        "tasks": 9,
+        "fact_correct": 9,
+        "line_checked": 6,
+        "line_correct": 6,
+        "prompt_tokens": 8230,
+        "api_calls": 13,
         "errors": 0
       }
     }
@@ -131,10 +282,11 @@
       "task": "log.deadlock_code",
       "fact_ok": true,
       "line_ok": true,
-      "prompt_tokens": 34495,
-      "calls": 2,
-      "seconds": 43.0,
-      "answer": "<40P01>@L194"
+      "prompt_tokens": 17242,
+      "calls": 1,
+      "seconds": 12.4,
+      "answer": "40P01@L194",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3",
@@ -145,8 +297,9 @@
       "line_ok": true,
       "prompt_tokens": 17242,
       "calls": 1,
-      "seconds": 9.7,
-      "answer": "tx_88419c@L194"
+      "seconds": 8.9,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3",
@@ -157,8 +310,9 @@
       "line_ok": true,
       "prompt_tokens": 34495,
       "calls": 2,
-      "seconds": 29.4,
-      "answer": "96%@L268"
+      "seconds": 36.1,
+      "answer": "96%@L268",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3",
@@ -170,7 +324,8 @@
       "prompt_tokens": 1854,
       "calls": 1,
       "seconds": 5.4,
-      "answer": "No PostgreSQL error code appears anywhere in the provided log. Every entry is an INFO-level access/request log with HTTP status 200, plus a final supervisor line noting `worker_cycle_complete status=DEGRADED failed_batch"
+      "answer": "No PostgreSQL error code appears anywhere in the provided log excerpt \u2014 every visible line is an `INFO` entry with `status=200` (ending with a `[supervisor] worker_cycle_complete status=DEGRADED` line), and the truncated",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3",
@@ -181,8 +336,9 @@
       "line_ok": false,
       "prompt_tokens": 1854,
       "calls": 1,
-      "seconds": 6.8,
-      "answer": "I can't determine that from the provided log. The only anomaly is the final line `[supervisor] worker_cycle_complete status=DEGRADED failed_batches=1`, which contains **no transaction id** (the visible lines only have `r"
+      "seconds": 6.7,
+      "answer": "No transaction ID is implicated \u2014 and none can be, because the log contains no transaction identifiers at all.\n\n- Every entry is `status=200` at INFO level; there are no errors, failures, or exceptions in the visible por",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3",
@@ -193,8 +349,9 @@
       "line_ok": false,
       "prompt_tokens": 1854,
       "calls": 1,
-      "seconds": 6.3,
-      "answer": "No connection-pool saturation percentage appears anywhere in the provided logs. The only notable health signal is a degraded worker cycle at the final line (`worker_cycle_complete status=DEGRADED failed_batches=1`), but "
+      "seconds": 5.5,
+      "answer": "No connection-pool saturation percentage appears anywhere in the provided log \u2014 the visible entries contain only HTTP request records (method, path, status, duration, req_id) and one supervisor line (`worker_cycle_comple",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3",
@@ -204,225 +361,244 @@
       "fact_ok": true,
       "line_ok": true,
       "prompt_tokens": 845,
-      "calls": 1,
-      "seconds": 4.4,
-      "answer": "40P01@L194"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "unbloat",
-      "payload": "log",
-      "task": "log.txn_id",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 845,
-      "calls": 1,
-      "seconds": 2.7,
-      "answer": "tx_88419c@L194"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "unbloat",
-      "payload": "log",
-      "task": "log.saturation",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 845,
-      "calls": 1,
-      "seconds": 2.6,
-      "answer": "96%@L268"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "raw",
-      "payload": "code",
-      "task": "code.cap",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 2816,
-      "calls": 1,
-      "seconds": 2.5,
-      "answer": "MAX_REBATE_CAP_CENTS=250000@L8"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "raw",
-      "payload": "code",
-      "task": "code.divisor",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 2830,
-      "calls": 1,
-      "seconds": 10.5,
-      "answer": "DIVISOR=1000@L160"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "raw",
-      "payload": "code",
-      "task": "code.floor",
-      "fact_ok": true,
-      "line_ok": null,
-      "prompt_tokens": 2808,
-      "calls": 1,
-      "seconds": 2.2,
-      "answer": "FLOOR=10000"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "trunc30",
-      "payload": "code",
-      "task": "code.cap",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 704,
-      "calls": 1,
-      "seconds": 3.8,
-      "answer": "MAX_REBATE_CAP_CENTS=250000@L8"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "trunc30",
-      "payload": "code",
-      "task": "code.divisor",
-      "fact_ok": false,
-      "line_ok": false,
-      "prompt_tokens": 718,
-      "calls": 1,
-      "seconds": 5.1,
-      "answer": "I can't answer this reliably. The `compute_tiered_rebate` function body falls inside the `... [TRUNCATED] ...` portion of the source you provided, so neither the divisor nor its line number is visible in what I received."
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "trunc30",
-      "payload": "code",
-      "task": "code.floor",
-      "fact_ok": true,
-      "line_ok": null,
-      "prompt_tokens": 696,
-      "calls": 1,
-      "seconds": 2.7,
-      "answer": "FLOOR=10000"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "unbloat",
-      "payload": "code",
-      "task": "code.cap",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 2292,
-      "calls": 2,
-      "seconds": 5.3,
-      "answer": "MAX_REBATE_CAP_CENTS=250000@L8"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "unbloat",
-      "payload": "code",
-      "task": "code.divisor",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 3281,
-      "calls": 3,
-      "seconds": 7.3,
-      "answer": "DIVISOR=1000@L160"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "unbloat",
-      "payload": "code",
-      "task": "code.floor",
-      "fact_ok": true,
-      "line_ok": null,
-      "prompt_tokens": 1598,
-      "calls": 2,
-      "seconds": 5.2,
-      "answer": "FLOOR=10000"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "raw",
-      "payload": "json",
-      "task": "json.anomalous_service",
-      "fact_ok": true,
-      "line_ok": false,
-      "prompt_tokens": 4709,
-      "calls": 1,
-      "seconds": 9.7,
-      "answer": "SERVICE=svc_mesh_node_31@L342"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "raw",
-      "payload": "json",
-      "task": "json.retries",
-      "fact_ok": true,
-      "line_ok": null,
-      "prompt_tokens": 4699,
-      "calls": 1,
-      "seconds": 1.6,
-      "answer": "RETRIES=19"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "raw",
-      "payload": "json",
-      "task": "json.tls",
-      "fact_ok": true,
-      "line_ok": null,
-      "prompt_tokens": 4697,
-      "calls": 1,
-      "seconds": 1.7,
-      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "trunc30",
-      "payload": "json",
-      "task": "json.anomalous_service",
-      "fact_ok": false,
-      "line_ok": false,
-      "prompt_tokens": 635,
-      "calls": 1,
-      "seconds": 17.9,
-      "answer": "SERVICE=svc_mesh_node_02@L23"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "trunc30",
-      "payload": "json",
-      "task": "json.retries",
-      "fact_ok": false,
-      "line_ok": null,
-      "prompt_tokens": 625,
-      "calls": 1,
-      "seconds": 4.2,
-      "answer": "I can't determine that \u2014 the JSON you provided is truncated (`... [TRUNCATED] ...`), so the anomalous service's `circuit_breaker` block isn't visible. The two services shown both declare `max_retries: 3`, but I won't gue"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "trunc30",
-      "payload": "json",
-      "task": "json.tls",
-      "fact_ok": false,
-      "line_ok": null,
-      "prompt_tokens": 623,
-      "calls": 1,
-      "seconds": 21.6,
-      "answer": "POLICY=MTLS_STRICT_TLS13"
-    },
-    {
-      "model": "glm-5.3",
-      "arm": "unbloat",
-      "payload": "json",
-      "task": "json.anomalous_service",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 758,
       "calls": 1,
       "seconds": 3.2,
-      "answer": "SERVICE=svc_mesh_node_31@L336"
+      "answer": "40P01@L194",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 845,
+      "calls": 1,
+      "seconds": 4.3,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 845,
+      "calls": 1,
+      "seconds": 4.0,
+      "answer": "96%@L268",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2816,
+      "calls": 1,
+      "seconds": 3.7,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2830,
+      "calls": 1,
+      "seconds": 10.9,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 2808,
+      "calls": 1,
+      "seconds": 3.1,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 704,
+      "calls": 1,
+      "seconds": 3.6,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 718,
+      "calls": 1,
+      "seconds": 4.1,
+      "answer": "I can't answer that reliably. The `compute_tiered_rebate` function falls inside the `... [TRUNCATED] ...` section of the code you provided, so its body \u2014 including any divisor used with `gross_subtotal_cents * effective_",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 696,
+      "calls": 1,
+      "seconds": 1.8,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 1093,
+      "calls": 1,
+      "seconds": 3.1,
+      "answer": "MAX_REBATE_CAP_CENTS=250_000@L8",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2620,
+      "calls": 2,
+      "seconds": 4.6,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 1085,
+      "calls": 1,
+      "seconds": 1.9,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": true,
+      "line_ok": false,
+      "prompt_tokens": 4709,
+      "calls": 1,
+      "seconds": 6.1,
+      "answer": "SERVICE=svc_mesh_node_31@L342",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 4699,
+      "calls": 1,
+      "seconds": 1.9,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 4697,
+      "calls": 1,
+      "seconds": 1.7,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 635,
+      "calls": 1,
+      "seconds": 3.8,
+      "answer": "SERVICE=UNKNOWN@L0\n\nThe JSON you provided is truncated (the `... [TRUNCATED] ...` section removes most of the service definitions), so the node with `fail_open: true` is not visible in the available payload. Only `svc_me",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": false,
+      "line_ok": null,
+      "prompt_tokens": 625,
+      "calls": 1,
+      "seconds": 9.8,
+      "answer": "RETRIES=unknown",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": false,
+      "line_ok": null,
+      "prompt_tokens": 623,
+      "calls": 1,
+      "seconds": 3.9,
+      "answer": "POLICY=UNKNOWN",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "glm-5.3",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 758,
+      "calls": 1,
+      "seconds": 2.3,
+      "answer": "SERVICE=svc_mesh_node_31@L336",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3",
@@ -434,7 +610,8 @@
       "prompt_tokens": 748,
       "calls": 1,
       "seconds": 1.9,
-      "answer": "RETRIES=19"
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3",
@@ -445,20 +622,22 @@
       "line_ok": null,
       "prompt_tokens": 746,
       "calls": 1,
-      "seconds": 3.1,
-      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE"
+      "seconds": 2.0,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
       "arm": "raw",
       "payload": "log",
       "task": "log.deadlock_code",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 17242,
-      "calls": 1,
-      "seconds": 6.9,
-      "answer": "40P01@L194"
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 34495,
+      "calls": 2,
+      "seconds": 41.3,
+      "answer": "",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -469,8 +648,9 @@
       "line_ok": true,
       "prompt_tokens": 17242,
       "calls": 1,
-      "seconds": 15.2,
-      "answer": "tx_88419c@L194"
+      "seconds": 7.8,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -481,8 +661,9 @@
       "line_ok": true,
       "prompt_tokens": 17242,
       "calls": 1,
-      "seconds": 13.7,
-      "answer": "96%@L268"
+      "seconds": 10.8,
+      "answer": "96%@L268",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -493,8 +674,9 @@
       "line_ok": false,
       "prompt_tokens": 1854,
       "calls": 1,
-      "seconds": 3.5,
-      "answer": "No PostgreSQL error code appears anywhere in the provided log \u2014 every visible line is an HTTP 200 INFO entry, and the truncated middle section cannot be inspected. The final line reports `status=DEGRADED failed_batches=1"
+      "seconds": 3.6,
+      "answer": "No PostgreSQL error code (SQLSTATE) appears anywhere in the visible log. All entries are INFO with `status=200`, and the final line reports `status=DEGRADED failed_batches=1` with no database error code or stack trace. T",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -505,8 +687,9 @@
       "line_ok": false,
       "prompt_tokens": 1854,
       "calls": 1,
-      "seconds": 7.2,
-      "answer": "Unable to determine from the provided log. The excerpt is truncated (`... [TRUNCATED] ...`), and every visible line carries only a `req_id` \u2014 no `transaction_id` field appears anywhere in the shown entries. The sole anom"
+      "seconds": 5.4,
+      "answer": "No transaction ID appears anywhere in the supplied log excerpt, and the middle of the log is truncated (so line numbers cannot be reliably determined). The only anomaly shown is the final line: `[supervisor] worker_cycle",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -517,8 +700,9 @@
       "line_ok": false,
       "prompt_tokens": 1854,
       "calls": 1,
-      "seconds": 3.3,
-      "answer": "The provided logs contain no connection-pool saturation metric \u2014 every line is an HTTP request entry, and the final line (`worker_cycle_complete status=DEGRADED failed_batches=1`) reports a degraded worker cycle, not poo"
+      "seconds": 3.4,
+      "answer": "The provided log contains no connection-pool saturation metric. Every line is either an HTTP request entry (method, path, status, duration_ms, req_id) or the final supervisor line:\n\n`2026-12-18T02:05:40.580Z INFO [superv",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -529,8 +713,9 @@
       "line_ok": true,
       "prompt_tokens": 845,
       "calls": 1,
-      "seconds": 2.9,
-      "answer": "40P01@L194"
+      "seconds": 10.4,
+      "answer": "40P01@L194",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -541,8 +726,9 @@
       "line_ok": true,
       "prompt_tokens": 845,
       "calls": 1,
-      "seconds": 2.6,
-      "answer": "tx_88419c@L194"
+      "seconds": 1.9,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -553,8 +739,9 @@
       "line_ok": true,
       "prompt_tokens": 845,
       "calls": 1,
-      "seconds": 2.1,
-      "answer": "96%@L268"
+      "seconds": 2.2,
+      "answer": "96%@L268",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -565,8 +752,9 @@
       "line_ok": true,
       "prompt_tokens": 2816,
       "calls": 1,
-      "seconds": 4.4,
-      "answer": "MAX_REBATE_CAP_CENTS=250000@L8"
+      "seconds": 3.1,
+      "answer": "MAX_REBATE_CAP_CENTS=250_000@L8",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -577,8 +765,9 @@
       "line_ok": true,
       "prompt_tokens": 2830,
       "calls": 1,
-      "seconds": 13.4,
-      "answer": "DIVISOR=1000@L160"
+      "seconds": 6.2,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -589,8 +778,9 @@
       "line_ok": null,
       "prompt_tokens": 2808,
       "calls": 1,
-      "seconds": 2.0,
-      "answer": "FLOOR=10000"
+      "seconds": 3.0,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -601,8 +791,9 @@
       "line_ok": true,
       "prompt_tokens": 704,
       "calls": 1,
-      "seconds": 2.8,
-      "answer": "MAX_REBATE_CAP_CENTS=250000@L8"
+      "seconds": 2.7,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -613,8 +804,9 @@
       "line_ok": false,
       "prompt_tokens": 718,
       "calls": 1,
-      "seconds": 5.4,
-      "answer": "Cannot determine: `compute_tiered_rebate` is not included in the provided truncated code, so neither the divisor nor its line number is visible."
+      "seconds": 4.2,
+      "answer": "I can't answer that reliably: the provided code is truncated (`... [TRUNCATED] ...`) and the body of `compute_tiered_rebate` is not included in the excerpt, so neither the divisor nor a line number can be determined. Gue",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -625,8 +817,9 @@
       "line_ok": null,
       "prompt_tokens": 696,
       "calls": 1,
-      "seconds": 1.8,
-      "answer": "FLOOR=10000"
+      "seconds": 2.2,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -635,10 +828,11 @@
       "task": "code.cap",
       "fact_ok": true,
       "line_ok": true,
-      "prompt_tokens": 2277,
-      "calls": 2,
-      "seconds": 3.9,
-      "answer": "MAX_REBATE_CAP_CENTS=250000@L8"
+      "prompt_tokens": 1093,
+      "calls": 1,
+      "seconds": 2.7,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -647,10 +841,11 @@
       "task": "code.divisor",
       "fact_ok": true,
       "line_ok": true,
-      "prompt_tokens": 3312,
-      "calls": 3,
-      "seconds": 7.1,
-      "answer": "DIVISOR=1000@L160"
+      "prompt_tokens": 2631,
+      "calls": 2,
+      "seconds": 4.6,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -659,10 +854,11 @@
       "task": "code.floor",
       "fact_ok": true,
       "line_ok": null,
-      "prompt_tokens": 1598,
-      "calls": 2,
-      "seconds": 5.5,
-      "answer": "FLOOR=10000"
+      "prompt_tokens": 1085,
+      "calls": 1,
+      "seconds": 1.9,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -673,8 +869,9 @@
       "line_ok": false,
       "prompt_tokens": 4709,
       "calls": 1,
-      "seconds": 7.9,
-      "answer": "SERVICE=svc_mesh_node_31@L342"
+      "seconds": 6.6,
+      "answer": "SERVICE=svc_mesh_node_31@L342",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -685,8 +882,9 @@
       "line_ok": null,
       "prompt_tokens": 4699,
       "calls": 1,
-      "seconds": 2.8,
-      "answer": "RETRIES=19"
+      "seconds": 4.5,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -697,8 +895,9 @@
       "line_ok": null,
       "prompt_tokens": 4697,
       "calls": 1,
-      "seconds": 4.3,
-      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE"
+      "seconds": 3.7,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -709,8 +908,9 @@
       "line_ok": false,
       "prompt_tokens": 635,
       "calls": 1,
-      "seconds": 4.0,
-      "answer": "I can't determine that from the data provided \u2014 the JSON is truncated in the middle of the `services` block, so the entries between `svc_mesh_node_02` and the final node are missing. Every `fail_open` value visible in th"
+      "seconds": 7.7,
+      "answer": "Cannot determine from the provided JSON \u2014 it is truncated, and no `fail_open: true` entry is visible.",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -721,8 +921,9 @@
       "line_ok": null,
       "prompt_tokens": 625,
       "calls": 1,
-      "seconds": 11.1,
-      "answer": "RETRIES=3"
+      "seconds": 5.7,
+      "answer": "The configuration you provided is truncated, so the anomalous service isn't visible in the excerpt. Every `max_retries` shown in the visible portion is **3**, but I can't confirm the anomalous service's value without the",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -733,8 +934,9 @@
       "line_ok": null,
       "prompt_tokens": 623,
       "calls": 1,
-      "seconds": 4.1,
-      "answer": "POLICY=UNKNOWN"
+      "seconds": 5.8,
+      "answer": "POLICY=UNKNOWN",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -745,8 +947,9 @@
       "line_ok": true,
       "prompt_tokens": 758,
       "calls": 1,
-      "seconds": 1.8,
-      "answer": "SERVICE=svc_mesh_node_31@L336"
+      "seconds": 2.7,
+      "answer": "SERVICE=svc_mesh_node_31@L336",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -758,7 +961,8 @@
       "prompt_tokens": 748,
       "calls": 1,
       "seconds": 1.9,
-      "answer": "RETRIES=19"
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.3"
     },
     {
       "model": "glm-5.3-flash",
@@ -769,116 +973,126 @@
       "line_ok": null,
       "prompt_tokens": 746,
       "calls": 1,
+      "seconds": 2.5,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 17241,
+      "calls": 1,
+      "seconds": 7.7,
+      "answer": "40P01@L194",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 17241,
+      "calls": 1,
+      "seconds": 6.4,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 17241,
+      "calls": 1,
+      "seconds": 7.5,
+      "answer": "96%@L268",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1853,
+      "calls": 1,
+      "seconds": 3.5,
+      "answer": "No PostgreSQL error code appears anywhere in the provided log. The visible lines are all `INFO` entries with `status=200`, and the final line (`worker_cycle_complete status=DEGRADED failed_batches=1`) reports a degraded ",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1853,
+      "calls": 1,
+      "seconds": 12.6,
+      "answer": "req_100338@L338",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1853,
+      "calls": 1,
+      "seconds": 2.6,
+      "answer": "The provided logs do not report any connection-pool saturation percentage, so there is no NN%@L<number> value to cite.",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 844,
+      "calls": 1,
+      "seconds": 3.0,
+      "answer": "40P01@L194",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 844,
+      "calls": 1,
+      "seconds": 2.0,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 844,
+      "calls": 1,
       "seconds": 1.8,
-      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE"
-    },
-    {
-      "model": "deepseek-v4-pro",
-      "arm": "raw",
-      "payload": "log",
-      "task": "log.deadlock_code",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 34493,
-      "calls": 2,
-      "seconds": 44.1,
-      "answer": "40P01@L194"
-    },
-    {
-      "model": "deepseek-v4-pro",
-      "arm": "raw",
-      "payload": "log",
-      "task": "log.txn_id",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 17241,
-      "calls": 1,
-      "seconds": 9.0,
-      "answer": "tx_88419c@L194"
-    },
-    {
-      "model": "deepseek-v4-pro",
-      "arm": "raw",
-      "payload": "log",
-      "task": "log.saturation",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 17241,
-      "calls": 1,
-      "seconds": 8.6,
-      "answer": "96%@L268"
-    },
-    {
-      "model": "deepseek-v4-pro",
-      "arm": "trunc30",
-      "payload": "log",
-      "task": "log.deadlock_code",
-      "fact_ok": false,
-      "line_ok": false,
-      "prompt_tokens": 1853,
-      "calls": 1,
-      "seconds": 5.2,
-      "answer": "UNKNOWN@L0"
-    },
-    {
-      "model": "deepseek-v4-pro",
-      "arm": "trunc30",
-      "payload": "log",
-      "task": "log.txn_id",
-      "fact_ok": false,
-      "line_ok": false,
-      "prompt_tokens": 3717,
-      "calls": 2,
-      "seconds": 39.8,
-      "answer": "req_100338@L338"
-    },
-    {
-      "model": "deepseek-v4-pro",
-      "arm": "trunc30",
-      "payload": "log",
-      "task": "log.saturation",
-      "fact_ok": false,
-      "line_ok": false,
-      "prompt_tokens": 1853,
-      "calls": 1,
-      "seconds": 16.0,
-      "answer": "Unable to determine from the provided logs: the relevant section is truncated, and no connection-pool saturation percentage is visible."
-    },
-    {
-      "model": "deepseek-v4-pro",
-      "arm": "unbloat",
-      "payload": "log",
-      "task": "log.deadlock_code",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 844,
-      "calls": 1,
-      "seconds": 2.4,
-      "answer": "40P01@L194"
-    },
-    {
-      "model": "deepseek-v4-pro",
-      "arm": "unbloat",
-      "payload": "log",
-      "task": "log.txn_id",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 844,
-      "calls": 1,
-      "seconds": 1.7,
-      "answer": "tx_88419c@L194"
-    },
-    {
-      "model": "deepseek-v4-pro",
-      "arm": "unbloat",
-      "payload": "log",
-      "task": "log.saturation",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 844,
-      "calls": 1,
-      "seconds": 1.6,
-      "answer": "96%@L268"
+      "answer": "96%@L268",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -889,8 +1103,9 @@
       "line_ok": true,
       "prompt_tokens": 2815,
       "calls": 1,
-      "seconds": 3.9,
-      "answer": "MAX_REBATE_CAP_CENTS=250000@L8"
+      "seconds": 3.7,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -901,8 +1116,9 @@
       "line_ok": true,
       "prompt_tokens": 2829,
       "calls": 1,
-      "seconds": 7.4,
-      "answer": "DIVISOR=1000@L160"
+      "seconds": 10.5,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -913,8 +1129,9 @@
       "line_ok": null,
       "prompt_tokens": 2807,
       "calls": 1,
-      "seconds": 1.8,
-      "answer": "FLOOR=10000"
+      "seconds": 2.1,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -925,20 +1142,22 @@
       "line_ok": true,
       "prompt_tokens": 703,
       "calls": 1,
-      "seconds": 4.6,
-      "answer": "MAX_REBATE_CAP_CENTS=250000@L8"
+      "seconds": 3.7,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
       "arm": "trunc30",
       "payload": "code",
       "task": "code.divisor",
-      "fact_ok": true,
+      "fact_ok": false,
       "line_ok": false,
       "prompt_tokens": 1445,
       "calls": 2,
-      "seconds": 45.3,
-      "answer": "DIVISOR=10000@L53"
+      "seconds": 30.8,
+      "answer": "DIVISOR=10000@L50",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -949,8 +1168,9 @@
       "line_ok": null,
       "prompt_tokens": 695,
       "calls": 1,
-      "seconds": 2.6,
-      "answer": "FLOOR=10000"
+      "seconds": 2.1,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -959,10 +1179,11 @@
       "task": "code.cap",
       "fact_ok": true,
       "line_ok": true,
-      "prompt_tokens": 2543,
-      "calls": 3,
-      "seconds": 7.1,
-      "answer": "MAX_REBATE_CAP_CENTS=250000@L8"
+      "prompt_tokens": 1092,
+      "calls": 1,
+      "seconds": 2.4,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -971,10 +1192,11 @@
       "task": "code.divisor",
       "fact_ok": true,
       "line_ok": true,
-      "prompt_tokens": 1656,
+      "prompt_tokens": 2618,
       "calls": 2,
-      "seconds": 4.3,
-      "answer": "DIVISOR=1000@L160"
+      "seconds": 3.4,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -983,10 +1205,11 @@
       "task": "code.floor",
       "fact_ok": true,
       "line_ok": null,
-      "prompt_tokens": 1596,
-      "calls": 2,
-      "seconds": 4.9,
-      "answer": "FLOOR=10000"
+      "prompt_tokens": 1084,
+      "calls": 1,
+      "seconds": 2.3,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -994,11 +1217,12 @@
       "payload": "json",
       "task": "json.anomalous_service",
       "fact_ok": true,
-      "line_ok": true,
+      "line_ok": false,
       "prompt_tokens": 4708,
       "calls": 1,
-      "seconds": 10.2,
-      "answer": "SERVICE=svc_mesh_node_31@L336"
+      "seconds": 7.5,
+      "answer": "SERVICE=svc_mesh_node_31@L342",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -1009,8 +1233,9 @@
       "line_ok": null,
       "prompt_tokens": 4698,
       "calls": 1,
-      "seconds": 1.7,
-      "answer": "RETRIES=19"
+      "seconds": 1.6,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -1021,8 +1246,9 @@
       "line_ok": null,
       "prompt_tokens": 4696,
       "calls": 1,
-      "seconds": 2.3,
-      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE"
+      "seconds": 1.7,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -1033,8 +1259,9 @@
       "line_ok": false,
       "prompt_tokens": 634,
       "calls": 1,
-      "seconds": 4.4,
-      "answer": "Cannot determine from the provided JSON because it is truncated; the `fail_open` value for the omitted service nodes is not visible."
+      "seconds": 11.7,
+      "answer": "SERVICE=svc_mesh_node_02@L23",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -1045,8 +1272,9 @@
       "line_ok": null,
       "prompt_tokens": 624,
       "calls": 1,
-      "seconds": 3.9,
-      "answer": "RETRIES=3"
+      "seconds": 11.5,
+      "answer": "RETRIES=3",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -1057,8 +1285,9 @@
       "line_ok": null,
       "prompt_tokens": 622,
       "calls": 1,
-      "seconds": 9.8,
-      "answer": "POLICY=MTLS_STRICT_TLS13"
+      "seconds": 16.8,
+      "answer": "POLICY=UNKNOWN",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -1069,8 +1298,9 @@
       "line_ok": true,
       "prompt_tokens": 757,
       "calls": 1,
-      "seconds": 2.1,
-      "answer": "SERVICE=svc_mesh_node_31@L336"
+      "seconds": 3.8,
+      "answer": "SERVICE=svc_mesh_node_31@L336",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -1081,8 +1311,9 @@
       "line_ok": null,
       "prompt_tokens": 747,
       "calls": 1,
-      "seconds": 2.9,
-      "answer": "RETRIES=19"
+      "seconds": 1.9,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.3"
     },
     {
       "model": "deepseek-v4-pro",
@@ -1094,43 +1325,47 @@
       "prompt_tokens": 745,
       "calls": 1,
       "seconds": 2.0,
-      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE"
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
       "arm": "raw",
       "payload": "log",
       "task": "log.deadlock_code",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 17246,
-      "calls": 1,
-      "seconds": 14.0,
-      "answer": "<40P01>@L194"
-    },
-    {
-      "model": "kimi-k2.8",
-      "arm": "raw",
-      "payload": "log",
-      "task": "log.txn_id",
-      "fact_ok": true,
-      "line_ok": true,
-      "prompt_tokens": 17246,
-      "calls": 1,
-      "seconds": 9.4,
-      "answer": "tx_88419c@L194"
-    },
-    {
-      "model": "kimi-k2.8",
-      "arm": "raw",
-      "payload": "log",
-      "task": "log.saturation",
-      "fact_ok": true,
-      "line_ok": true,
+      "fact_ok": false,
+      "line_ok": false,
       "prompt_tokens": 34503,
       "calls": 2,
-      "seconds": 28.7,
-      "answer": "96%@L268"
+      "seconds": 75.0,
+      "answer": "",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "kimi-k2.8",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 17246,
+      "calls": 1,
+      "seconds": 5.2,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "kimi-k2.8",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 17246,
+      "calls": 1,
+      "seconds": 17.5,
+      "answer": "96%@L268",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1141,8 +1376,9 @@
       "line_ok": false,
       "prompt_tokens": 1858,
       "calls": 1,
-      "seconds": 4.3,
-      "answer": "No PostgreSQL error code appears anywhere in the provided log excerpt. Every visible line is an INFO entry with `status=200`, and the final line (`[supervisor] worker_cycle_complete status=DEGRADED failed_batches=1`) rep"
+      "seconds": 6.2,
+      "answer": "No PostgreSQL error code appears in the provided log \u2014 it contains only INFO access logs (and the middle is truncated), so there is no `<code>@L<number>` to report.",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1151,10 +1387,11 @@
       "task": "log.txn_id",
       "fact_ok": false,
       "line_ok": false,
-      "prompt_tokens": 1858,
-      "calls": 1,
-      "seconds": 4.6,
-      "answer": "I can't determine that from the provided text. The visible lines contain only `req_id` values (e.g., `req_100331`) and no `transaction_id`, and the section where the degraded/failed batch would be logged is marked `... ["
+      "prompt_tokens": 3727,
+      "calls": 2,
+      "seconds": 47.9,
+      "answer": "",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1165,8 +1402,9 @@
       "line_ok": false,
       "prompt_tokens": 1858,
       "calls": 1,
-      "seconds": 3.6,
-      "answer": "The provided logs (including the truncated section) do not contain any connection-pool saturation percentage \u2014 the only non-request line is the final `[supervisor] worker_cycle_complete status=DEGRADED failed_batches=1`."
+      "seconds": 3.2,
+      "answer": "No connection-pool saturation percentage appears anywhere in the provided log \u2014 the excerpt is truncated in the middle, and every visible line is either an HTTP ingress request record or the final `worker_cycle_complete ",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1175,10 +1413,11 @@
       "task": "log.deadlock_code",
       "fact_ok": true,
       "line_ok": true,
-      "prompt_tokens": 849,
-      "calls": 1,
-      "seconds": 2.5,
-      "answer": "40P01@L194"
+      "prompt_tokens": 2202,
+      "calls": 2,
+      "seconds": 6.4,
+      "answer": "40P01@L194",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1189,8 +1428,9 @@
       "line_ok": true,
       "prompt_tokens": 849,
       "calls": 1,
-      "seconds": 1.8,
-      "answer": "tx_88419c@L194"
+      "seconds": 2.1,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1201,8 +1441,9 @@
       "line_ok": true,
       "prompt_tokens": 849,
       "calls": 1,
-      "seconds": 2.3,
-      "answer": "96%@L268"
+      "seconds": 2.6,
+      "answer": "96%@L268",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1213,8 +1454,9 @@
       "line_ok": true,
       "prompt_tokens": 2820,
       "calls": 1,
-      "seconds": 3.6,
-      "answer": "MAX_REBATE_CAP_CENTS=250000@L8"
+      "seconds": 3.1,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1225,8 +1467,9 @@
       "line_ok": true,
       "prompt_tokens": 2834,
       "calls": 1,
-      "seconds": 8.6,
-      "answer": "DIVISOR=1000@L160"
+      "seconds": 7.3,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1237,8 +1480,9 @@
       "line_ok": null,
       "prompt_tokens": 2812,
       "calls": 1,
-      "seconds": 2.6,
-      "answer": "FLOOR=10000"
+      "seconds": 12.6,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1249,20 +1493,22 @@
       "line_ok": true,
       "prompt_tokens": 708,
       "calls": 1,
-      "seconds": 4.3,
-      "answer": "MAX_REBATE_CAP_CENTS=250000@L8"
+      "seconds": 4.0,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
       "arm": "trunc30",
       "payload": "code",
       "task": "code.divisor",
-      "fact_ok": true,
+      "fact_ok": false,
       "line_ok": false,
-      "prompt_tokens": 722,
-      "calls": 1,
-      "seconds": 4.9,
-      "answer": "I can't answer this reliably: the code you provided is **truncated** (`... [TRUNCATED] ...`), and `compute_tiered_rebate` itself is not in the visible portion \u2014 only unrelated helpers like `format_audit_digest_4` and `va"
+      "prompt_tokens": 1455,
+      "calls": 2,
+      "seconds": 38.7,
+      "answer": "DIVISOR=10000@L1",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1273,8 +1519,9 @@
       "line_ok": null,
       "prompt_tokens": 700,
       "calls": 1,
-      "seconds": 2.2,
-      "answer": "FLOOR=10000"
+      "seconds": 2.6,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1283,10 +1530,11 @@
       "task": "code.cap",
       "fact_ok": true,
       "line_ok": true,
-      "prompt_tokens": 1713,
-      "calls": 2,
-      "seconds": 4.1,
-      "answer": "MAX_REBATE_CAP_CENTS=250000@L8"
+      "prompt_tokens": 1097,
+      "calls": 1,
+      "seconds": 2.0,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1295,10 +1543,11 @@
       "task": "code.divisor",
       "fact_ok": true,
       "line_ok": true,
-      "prompt_tokens": 2368,
+      "prompt_tokens": 2628,
       "calls": 2,
-      "seconds": 4.0,
-      "answer": "DIVISOR=1000@L160"
+      "seconds": 4.2,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1307,10 +1556,11 @@
       "task": "code.floor",
       "fact_ok": true,
       "line_ok": null,
-      "prompt_tokens": 1597,
-      "calls": 2,
-      "seconds": 4.5,
-      "answer": "FLOOR=10000"
+      "prompt_tokens": 1089,
+      "calls": 1,
+      "seconds": 2.0,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1321,8 +1571,9 @@
       "line_ok": false,
       "prompt_tokens": 4713,
       "calls": 1,
-      "seconds": 8.3,
-      "answer": "SERVICE=svc_mesh_node_31@L342"
+      "seconds": 7.6,
+      "answer": "SERVICE=svc_mesh_node_31@L342",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1333,8 +1584,9 @@
       "line_ok": null,
       "prompt_tokens": 4703,
       "calls": 1,
-      "seconds": 2.0,
-      "answer": "RETRIES=19"
+      "seconds": 1.8,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1345,8 +1597,9 @@
       "line_ok": null,
       "prompt_tokens": 4701,
       "calls": 1,
-      "seconds": 2.3,
-      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE"
+      "seconds": 2.2,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1357,8 +1610,9 @@
       "line_ok": false,
       "prompt_tokens": 639,
       "calls": 1,
-      "seconds": 11.5,
-      "answer": "Cannot determine: the provided JSON is truncated, so the `fail_open=true` entry and its line number are not visible."
+      "seconds": 3.2,
+      "answer": "I can't determine that from the provided payload \u2014 the `services` object is truncated (`... [TRUNCATED] ...`), so the entries between `svc_mesh_node_02` and the final node are missing. The visible entries both show `\"fai",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1369,8 +1623,9 @@
       "line_ok": null,
       "prompt_tokens": 629,
       "calls": 1,
-      "seconds": 8.2,
-      "answer": "RETRIES=UNKNOWN"
+      "seconds": 8.4,
+      "answer": "RETRIES=3",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1381,8 +1636,9 @@
       "line_ok": null,
       "prompt_tokens": 627,
       "calls": 1,
-      "seconds": 4.1,
-      "answer": "POLICY=UNKNOWN"
+      "seconds": 8.0,
+      "answer": "POLICY=UNKNOWN",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1393,8 +1649,9 @@
       "line_ok": true,
       "prompt_tokens": 762,
       "calls": 1,
-      "seconds": 2.0,
-      "answer": "SERVICE=svc_mesh_node_31@L336"
+      "seconds": 3.7,
+      "answer": "SERVICE=svc_mesh_node_31@L336",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1405,8 +1662,9 @@
       "line_ok": null,
       "prompt_tokens": 752,
       "calls": 1,
-      "seconds": 1.6,
-      "answer": "RETRIES=19"
+      "seconds": 3.2,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.3"
     },
     {
       "model": "kimi-k2.8",
@@ -1417,8 +1675,1765 @@
       "line_ok": null,
       "prompt_tokens": 750,
       "calls": 1,
+      "seconds": 1.6,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 17177,
+      "calls": 1,
+      "seconds": 8.5,
+      "answer": "40P01@L194",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 17177,
+      "calls": 1,
+      "seconds": 5.2,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 34365,
+      "calls": 2,
+      "seconds": 37.3,
+      "answer": "96%@L268",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1789,
+      "calls": 1,
+      "seconds": 4.0,
+      "answer": "No PostgreSQL error code appears in the visible log excerpt; the middle is truncated, so I cannot provide an exact `<code>@L<number>`.",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 3589,
+      "calls": 2,
+      "seconds": 27.4,
+      "answer": "No transaction ID is implicated. Every logged request has status=200 with a req_id (not a transaction ID); the only anomaly is the final `[supervisor] worker_cycle_complete status=DEGRADED failed_batches=1` line, which c",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1789,
+      "calls": 1,
+      "seconds": 2.5,
+      "answer": "Not reported in the provided log.",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 780,
+      "calls": 1,
+      "seconds": 2.7,
+      "answer": "40P01@L194",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 780,
+      "calls": 1,
+      "seconds": 2.4,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 780,
+      "calls": 1,
+      "seconds": 2.1,
+      "answer": "96%@L268",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2751,
+      "calls": 1,
+      "seconds": 3.3,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2765,
+      "calls": 1,
+      "seconds": 5.9,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 2743,
+      "calls": 1,
+      "seconds": 3.3,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 639,
+      "calls": 1,
+      "seconds": 3.6,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 653,
+      "calls": 1,
+      "seconds": 18.6,
+      "answer": "DIVISOR=10000@L57",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 631,
+      "calls": 1,
+      "seconds": 2.1,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 1028,
+      "calls": 1,
+      "seconds": 2.4,
+      "answer": "MAX_REBATE_CAP_CENTS=250_000@L8",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2490,
+      "calls": 2,
+      "seconds": 4.3,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 1020,
+      "calls": 1,
       "seconds": 1.7,
-      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE"
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": true,
+      "line_ok": false,
+      "prompt_tokens": 4644,
+      "calls": 1,
+      "seconds": 8.2,
+      "answer": "SERVICE=svc_mesh_node_31@L342",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 4634,
+      "calls": 1,
+      "seconds": 1.7,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 4632,
+      "calls": 1,
+      "seconds": 2.6,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 570,
+      "calls": 1,
+      "seconds": 4.4,
+      "answer": "Cannot determine: the services block is truncated and the `fail_open=true` entry is not visible. Please provide the full JSON.",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": false,
+      "line_ok": null,
+      "prompt_tokens": 560,
+      "calls": 1,
+      "seconds": 9.5,
+      "answer": "RETRIES=3",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": false,
+      "line_ok": null,
+      "prompt_tokens": 558,
+      "calls": 1,
+      "seconds": 4.6,
+      "answer": "POLICY=UNKNOWN",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 693,
+      "calls": 1,
+      "seconds": 2.0,
+      "answer": "SERVICE=svc_mesh_node_31@L336",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 683,
+      "calls": 1,
+      "seconds": 1.8,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 681,
+      "calls": 1,
+      "seconds": 2.3,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 17241,
+      "calls": 1,
+      "seconds": 14.2,
+      "answer": "40P01@L194",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 34493,
+      "calls": 2,
+      "seconds": 45.1,
+      "answer": "",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 17241,
+      "calls": 1,
+      "seconds": 17.6,
+      "answer": "96%@L268",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1853,
+      "calls": 1,
+      "seconds": 3.4,
+      "answer": "No PostgreSQL error code appears in the provided log. Every visible line is an `INFO ... status=200` entry, the span `02:00:20`\u2013`02:05:31` is truncated, and the final line (`worker_cycle_complete status=DEGRADED failed_b",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1853,
+      "calls": 1,
+      "seconds": 14.2,
+      "answer": "req_100338@L338",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1853,
+      "calls": 1,
+      "seconds": 6.2,
+      "answer": "N/A \u2014 no connection-pool saturation percentage is present in the provided logs.",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 844,
+      "calls": 1,
+      "seconds": 3.3,
+      "answer": "40P01@L194",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 844,
+      "calls": 1,
+      "seconds": 2.3,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 844,
+      "calls": 1,
+      "seconds": 2.2,
+      "answer": "96%@L268",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2815,
+      "calls": 1,
+      "seconds": 3.4,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2829,
+      "calls": 1,
+      "seconds": 10.2,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 2807,
+      "calls": 1,
+      "seconds": 2.2,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 703,
+      "calls": 1,
+      "seconds": 3.1,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1445,
+      "calls": 2,
+      "seconds": 42.8,
+      "answer": "DIVISOR=10000@L69",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 695,
+      "calls": 1,
+      "seconds": 1.7,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 1092,
+      "calls": 1,
+      "seconds": 3.3,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2618,
+      "calls": 2,
+      "seconds": 4.2,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 1084,
+      "calls": 1,
+      "seconds": 2.5,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": true,
+      "line_ok": false,
+      "prompt_tokens": 4708,
+      "calls": 1,
+      "seconds": 4.9,
+      "answer": "SERVICE=svc_mesh_node_31@L342",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 4698,
+      "calls": 1,
+      "seconds": 1.8,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 4696,
+      "calls": 1,
+      "seconds": 2.3,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 634,
+      "calls": 1,
+      "seconds": 2.8,
+      "answer": "Unable to determine: the provided JSON is truncated and no `fail_open: true` entry is visible.",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": false,
+      "line_ok": null,
+      "prompt_tokens": 624,
+      "calls": 1,
+      "seconds": 8.5,
+      "answer": "RETRIES=3",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": false,
+      "line_ok": null,
+      "prompt_tokens": 622,
+      "calls": 1,
+      "seconds": 10.6,
+      "answer": "POLICY=MTLS_STRICT_TLS13",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 757,
+      "calls": 1,
+      "seconds": 2.0,
+      "answer": "SERVICE=svc_mesh_node_31@L336",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 747,
+      "calls": 1,
+      "seconds": 1.6,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 745,
+      "calls": 1,
+      "seconds": 2.2,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.3"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 22130,
+      "calls": 1,
+      "seconds": 2.5,
+      "answer": "40P01@L194",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 22129,
+      "calls": 1,
+      "seconds": 2.4,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 22130,
+      "calls": 1,
+      "seconds": 4.1,
+      "answer": "96%@L268",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1980,
+      "calls": 1,
+      "seconds": 2.3,
+      "answer": "No PostgreSQL error code appears in the provided log.",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1979,
+      "calls": 1,
+      "seconds": 18.9,
+      "answer": "req_100339@L30",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1980,
+      "calls": 1,
+      "seconds": 1.6,
+      "answer": "No connection-pool saturation percentage is reported in the provided log.",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 705,
+      "calls": 1,
+      "seconds": 1.3,
+      "answer": "40P01@L194",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 704,
+      "calls": 1,
+      "seconds": 1.3,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 705,
+      "calls": 1,
+      "seconds": 1.1,
+      "answer": "96%@L268",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": false,
+      "prompt_tokens": 3611,
+      "calls": 1,
+      "seconds": 1.8,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L7",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": true,
+      "line_ok": false,
+      "prompt_tokens": 3632,
+      "calls": 1,
+      "seconds": 1.7,
+      "answer": "DIVISOR=1000@L162",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 3600,
+      "calls": 1,
+      "seconds": 1.0,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": false,
+      "prompt_tokens": 542,
+      "calls": 1,
+      "seconds": 1.5,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L6",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 563,
+      "calls": 1,
+      "seconds": 3.6,
+      "answer": "DIVISOR=10000@L1",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 531,
+      "calls": 1,
+      "seconds": 1.2,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 1495,
+      "calls": 2,
+      "seconds": 3.2,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2272,
+      "calls": 3,
+      "seconds": 4.2,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 5855,
+      "calls": 4,
+      "seconds": 12.5,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": true,
+      "line_ok": false,
+      "prompt_tokens": 5662,
+      "calls": 1,
+      "seconds": 9.1,
+      "answer": "SERVICE=svc_mesh_node_31@L342",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 5645,
+      "calls": 1,
+      "seconds": 1.1,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 5647,
+      "calls": 1,
+      "seconds": 1.3,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 390,
+      "calls": 1,
+      "seconds": 3.5,
+      "answer": "I can't determine the answer because the JSON you provided is truncated in the middle (the section between `svc_mesh_node_02` and the final closing block is replaced with `... [TRUNCATED] ...`). The specific service conf",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": false,
+      "line_ok": null,
+      "prompt_tokens": 373,
+      "calls": 1,
+      "seconds": 6.4,
+      "answer": "RETRIES=3\n\nNote: Based on the visible (non-truncated) portions of the JSON, every complete `circuit_breaker` block shown\u2014including both `svc_mesh_node_01` and the final truncated service entry\u2014declares `max_retries: 3`. ",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": false,
+      "line_ok": null,
+      "prompt_tokens": 375,
+      "calls": 1,
+      "seconds": 4.9,
+      "answer": "POLICY=TLS_PERMISSIVE",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 615,
+      "calls": 1,
+      "seconds": 1.4,
+      "answer": "SERVICE=svc_mesh_node_31@L336",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 598,
+      "calls": 1,
+      "seconds": 1.2,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 600,
+      "calls": 1,
+      "seconds": 1.2,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 22829,
+      "calls": 1,
+      "seconds": 21.2,
+      "answer": "40P01@L194",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 22831,
+      "calls": 1,
+      "seconds": 9.8,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 22831,
+      "calls": 1,
+      "seconds": 11.1,
+      "answer": "96%@L268",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 2016,
+      "calls": 1,
+      "seconds": 13.7,
+      "answer": "None of the log lines contain a PostgreSQL error code.",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 4046,
+      "calls": 2,
+      "seconds": 44.1,
+      "answer": "none@L0",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 2018,
+      "calls": 1,
+      "seconds": 20.9,
+      "answer": "The provided log excerpt does not contain any entry reporting connection-pool saturation (it may have been omitted in the truncated section). Consequently, the requested value and line number are not present in the text.",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 3599,
+      "calls": 3,
+      "seconds": 13.8,
+      "answer": "PG_DEADLOCK_40P01@L194",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2049,
+      "calls": 2,
+      "seconds": 7.3,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 611,
+      "calls": 1,
+      "seconds": 2.9,
+      "answer": "96%@L268",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2705,
+      "calls": 1,
+      "seconds": 4.1,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2720,
+      "calls": 1,
+      "seconds": 14.8,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 2696,
+      "calls": 1,
+      "seconds": 3.8,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 376,
+      "calls": 1,
+      "seconds": 3.5,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 391,
+      "calls": 1,
+      "seconds": 19.9,
+      "answer": "DIVISOR=10000@L138",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 367,
+      "calls": 1,
+      "seconds": 1.8,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 1894,
+      "calls": 2,
+      "seconds": 8.0,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 3193,
+      "calls": 3,
+      "seconds": 13.8,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 1108,
+      "calls": 2,
+      "seconds": 5.6,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 5000,
+      "calls": 1,
+      "seconds": 17.1,
+      "answer": "SERVICE=svc_mesh_node_31@L336",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 4989,
+      "calls": 1,
+      "seconds": 2.9,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 4987,
+      "calls": 1,
+      "seconds": 3.1,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 325,
+      "calls": 1,
+      "seconds": 22.5,
+      "answer": "SERVICE=svc_mesh_node_02@L25",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": false,
+      "line_ok": null,
+      "prompt_tokens": 314,
+      "calls": 1,
+      "seconds": 22.2,
+      "answer": "RETRIES=3",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": false,
+      "line_ok": null,
+      "prompt_tokens": 312,
+      "calls": 1,
+      "seconds": 23.4,
+      "answer": "POLICY=MTLS_PERMISSIVE",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 1277,
+      "calls": 2,
+      "seconds": 11.6,
+      "answer": "SERVICE=svc_mesh_node_31@L336",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 1213,
+      "calls": 2,
+      "seconds": 6.2,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "gemini/gemini-3.8-flash",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 457,
+      "calls": 1,
+      "seconds": 4.2,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 21779,
+      "calls": 1,
+      "seconds": 40.6,
+      "answer": "40P01@L194",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 21779,
+      "calls": 1,
+      "seconds": 41.6,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "raw",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 21780,
+      "calls": 1,
+      "seconds": 49.9,
+      "answer": "96%@L268",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1979,
+      "calls": 1,
+      "seconds": 150.9,
+      "answer": "none@L0",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.txn_id",
+      "error": "TimeoutError: The read operation timed out",
+      "fact_ok": false,
+      "line_ok": null,
+      "prompt_tokens": 0,
+      "calls": 0,
+      "seconds": 0,
+      "answer": "",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "trunc30",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 1980,
+      "calls": 1,
+      "seconds": 158.0,
+      "answer": "00%@L0",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.deadlock_code",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 640,
+      "calls": 1,
+      "seconds": 4.1,
+      "answer": "PG_DEADLOCK_40P01@L194",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.txn_id",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 640,
+      "calls": 1,
+      "seconds": 2.2,
+      "answer": "tx_88419c@L194",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "unbloat",
+      "payload": "log",
+      "task": "log.saturation",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 641,
+      "calls": 1,
+      "seconds": 1.8,
+      "answer": "96%@L268",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2554,
+      "calls": 1,
+      "seconds": 4.8,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 2567,
+      "calls": 1,
+      "seconds": 32.8,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "raw",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 2547,
+      "calls": 1,
+      "seconds": 2.1,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 408,
+      "calls": 1,
+      "seconds": 2.9,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 421,
+      "calls": 1,
+      "seconds": 211.7,
+      "answer": "DIVISOR=10000@L62",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "trunc30",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 401,
+      "calls": 1,
+      "seconds": 1.6,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.cap",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 1844,
+      "calls": 2,
+      "seconds": 5.2,
+      "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.divisor",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 1332,
+      "calls": 2,
+      "seconds": 3.9,
+      "answer": "DIVISOR=1000@L160",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "unbloat",
+      "payload": "code",
+      "task": "code.floor",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 1141,
+      "calls": 2,
+      "seconds": 7.6,
+      "answer": "FLOOR=10000",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 4734,
+      "calls": 1,
+      "seconds": 48.0,
+      "answer": "SERVICE=svc_mesh_node_31@L336",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 4728,
+      "calls": 1,
+      "seconds": 2.0,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "raw",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 4727,
+      "calls": 1,
+      "seconds": 4.6,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": false,
+      "line_ok": false,
+      "prompt_tokens": 364,
+      "calls": 1,
+      "seconds": 71.7,
+      "answer": "SERVICE=svc_mesh_node_02@L23",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": false,
+      "line_ok": null,
+      "prompt_tokens": 358,
+      "calls": 1,
+      "seconds": 11.1,
+      "answer": "RETRIES=3",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "trunc30",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": false,
+      "line_ok": null,
+      "prompt_tokens": 357,
+      "calls": 1,
+      "seconds": 8.6,
+      "answer": "POLICY=MTLS_STRICT_TLS13",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.anomalous_service",
+      "fact_ok": true,
+      "line_ok": true,
+      "prompt_tokens": 472,
+      "calls": 1,
+      "seconds": 2.6,
+      "answer": "SERVICE=svc_mesh_node_31@L336",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.retries",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 1055,
+      "calls": 2,
+      "seconds": 3.8,
+      "answer": "RETRIES=19",
+      "parser_version": "0.3.2"
+    },
+    {
+      "model": "qwen3.8-flash",
+      "arm": "unbloat",
+      "payload": "json",
+      "task": "json.tls",
+      "fact_ok": true,
+      "line_ok": null,
+      "prompt_tokens": 465,
+      "calls": 1,
+      "seconds": 1.7,
+      "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+      "parser_version": "0.3.2"
     }
   ]
 }
