@@ -59,6 +59,8 @@ def main() -> int:
     ap.add_argument("--baseline", default=str(ROOT / "benchmarks" / "results" / "live_multi_model.json"))
     ap.add_argument("--models", default=os.environ.get("GATE_MODELS", ""))
     ap.add_argument("--payloads", default="log,code,json")
+    ap.add_argument("--arms", default="raw,trunc30,unbloat",
+                    help="Comma-separated arms to run (e.g. 'unbloat' to save ~85% API cost).")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--token-slack", type=float, default=0.15,
                     help="Allowed relative token increase before the gate complains (default 15%).")
@@ -99,6 +101,7 @@ def main() -> int:
             sys.executable, str(ROOT / "benchmarks" / "live_multi_model.py"),
             "--models", ",".join(models),
             "--payloads", args.payloads,
+            "--arms", args.arms,
             "--workers", str(workers),
             "--out", out_path,
         ]

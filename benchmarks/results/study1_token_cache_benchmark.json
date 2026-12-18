@@ -72,24 +72,24 @@
     },
     "unbloat": {
       "turns": 100,
-      "cumulative_input_tokens": 303699,
-      "peak_context_tokens_max": 4839,
+      "cumulative_input_tokens": 300272,
+      "peak_context_tokens_max": 4825,
       "evidence_hits": 16,
       "evidence_total": 16,
       "hot_cache_invalidations": 7,
       "compactions_triggered": 12,
       "costs_usd": {
-        "uncached-generic": 0.6074,
-        "openai-frontier": 0.27776,
-        "anthropic-sonnet": 0.25295
+        "uncached-generic": 0.60054,
+        "openai-frontier": 0.27367,
+        "anthropic-sonnet": 0.24832
       },
       "evidence_retention_pct": 100.0,
-      "cumulative_token_reduction_vs_raw_pct": 87.7,
-      "peak_context_reduction_vs_raw_pct": 91.37,
+      "cumulative_token_reduction_vs_raw_pct": 87.84,
+      "peak_context_reduction_vs_raw_pct": 91.39,
       "cost_reduction_vs_raw_pct": {
-        "uncached-generic": 87.7,
-        "openai-frontier": 86.95,
-        "anthropic-sonnet": 86.08
+        "uncached-generic": 87.84,
+        "openai-frontier": 87.14,
+        "anthropic-sonnet": 86.34
       }
     }
   },
@@ -173,25 +173,25 @@
       "unbloat": {
         "strategy": "unbloat",
         "turns": 25,
-        "cumulative_input_tokens": 62653,
-        "peak_context_tokens": 3856,
+        "cumulative_input_tokens": 61527,
+        "peak_context_tokens": 3849,
         "evidence_retention_pct": 100.0,
         "compactions_triggered": 4,
         "hot_cache_invalidations": 2,
         "costs_usd": {
-          "uncached-generic": 0.12531,
-          "openai-frontier": 0.05979,
-          "anthropic-sonnet": 0.05677
+          "uncached-generic": 0.12305,
+          "openai-frontier": 0.05844,
+          "anthropic-sonnet": 0.05524
         },
         "cached_read_tokens": {
           "uncached-generic": 0,
-          "openai-frontier": 51647,
-          "anthropic-sonnet": 51647
+          "openai-frontier": 50866,
+          "anthropic-sonnet": 50866
         },
         "uncached_write_tokens": {
-          "uncached-generic": 62653,
-          "openai-frontier": 11006,
-          "anthropic-sonnet": 11006
+          "uncached-generic": 61527,
+          "openai-frontier": 10661,
+          "anthropic-sonnet": 10661
         },
         "vault_stats": {
           "vault_dir": "<ephemeral-benchmark-vault>",
@@ -200,9 +200,11 @@
           "oldest_slot_age_seconds": 1.0,
           "caps": {
             "max_fold_bytes": 8388608,
-            "max_unfold_lines": 500
+            "max_unfold_lines": 500,
+            "max_vault_bytes": 52428800
           },
-          "seconds_since_last_turn": 1796583986.1,
+          "auto_pruned_slots": 0,
+          "seconds_since_last_turn": 1796585003.7,
           "last_turn_at": 1001970.0,
           "slots_stored": 7,
           "active_boards": 1,
@@ -212,14 +214,14 @@
           "unfolds_count": 5,
           "searches_count": 0,
           "raw_tokens_ingested": 42049,
-          "folded_tokens_emitted": 1997,
+          "folded_tokens_emitted": 1652,
           "unfold_tokens_spent": 2780,
           "board_tokens_avoided": 9476,
           "branch_tokens_quarantined": 1118,
           "total_baseline_equivalent_tokens": 52643,
-          "total_unbloat_footprint_tokens": 4777,
-          "total_net_tokens_saved": 47866,
-          "net_reduction_pct": 90.93,
+          "total_unbloat_footprint_tokens": 4432,
+          "total_net_tokens_saved": 48211,
+          "net_reduction_pct": 91.58,
           "accounting_note": "Single-fold deltas: raw tokens ingested vs digest+unfold tokens emitted. It is NOT a session bill \u2014 real savings scale with how many turns would have replayed the payload, so measure session cost with provider usage counters."
         }
       }
@@ -303,36 +305,38 @@
       "unbloat": {
         "strategy": "unbloat",
         "turns": 25,
-        "cumulative_input_tokens": 76661,
-        "peak_context_tokens": 4839,
+        "cumulative_input_tokens": 75556,
+        "peak_context_tokens": 4825,
         "evidence_retention_pct": 100.0,
         "compactions_triggered": 3,
         "hot_cache_invalidations": 1,
         "costs_usd": {
-          "uncached-generic": 0.15332,
-          "openai-frontier": 0.06884,
-          "anthropic-sonnet": 0.06151
+          "uncached-generic": 0.15111,
+          "openai-frontier": 0.06752,
+          "anthropic-sonnet": 0.06001
         },
         "cached_read_tokens": {
           "uncached-generic": 0,
-          "openai-frontier": 65499,
-          "anthropic-sonnet": 65499
+          "openai-frontier": 64732,
+          "anthropic-sonnet": 64732
         },
         "uncached_write_tokens": {
-          "uncached-generic": 76661,
-          "openai-frontier": 11162,
-          "anthropic-sonnet": 11162
+          "uncached-generic": 75556,
+          "openai-frontier": 10824,
+          "anthropic-sonnet": 10824
         },
         "vault_stats": {
           "vault_dir": "<ephemeral-benchmark-vault>",
           "tokenizer": "tiktoken:o200k_base",
           "vault_bytes": 30417,
-          "oldest_slot_age_seconds": 0.7,
+          "oldest_slot_age_seconds": 0.8,
           "caps": {
             "max_fold_bytes": 8388608,
-            "max_unfold_lines": 500
+            "max_unfold_lines": 500,
+            "max_vault_bytes": 52428800
           },
-          "seconds_since_last_turn": 1796584137.0,
+          "auto_pruned_slots": 0,
+          "seconds_since_last_turn": 1796585154.5,
           "last_turn_at": 1001820.0,
           "slots_stored": 4,
           "active_boards": 1,
@@ -342,14 +346,14 @@
           "unfolds_count": 4,
           "searches_count": 0,
           "raw_tokens_ingested": 10658,
-          "folded_tokens_emitted": 1106,
+          "folded_tokens_emitted": 768,
           "unfold_tokens_spent": 2625,
           "board_tokens_avoided": 9476,
           "branch_tokens_quarantined": 1413,
           "total_baseline_equivalent_tokens": 21547,
-          "total_unbloat_footprint_tokens": 3731,
-          "total_net_tokens_saved": 17816,
-          "net_reduction_pct": 82.68,
+          "total_unbloat_footprint_tokens": 3393,
+          "total_net_tokens_saved": 18154,
+          "net_reduction_pct": 84.25,
           "accounting_note": "Single-fold deltas: raw tokens ingested vs digest+unfold tokens emitted. It is NOT a session bill \u2014 real savings scale with how many turns would have replayed the payload, so measure session cost with provider usage counters."
         }
       }
@@ -433,36 +437,38 @@
       "unbloat": {
         "strategy": "unbloat",
         "turns": 25,
-        "cumulative_input_tokens": 78148,
-        "peak_context_tokens": 4764,
+        "cumulative_input_tokens": 78001,
+        "peak_context_tokens": 4750,
         "evidence_retention_pct": 100.0,
         "compactions_triggered": 3,
         "hot_cache_invalidations": 2,
         "costs_usd": {
-          "uncached-generic": 0.1563,
-          "openai-frontier": 0.07325,
-          "anthropic-sonnet": 0.06835
+          "uncached-generic": 0.156,
+          "openai-frontier": 0.07311,
+          "anthropic-sonnet": 0.06821
         },
         "cached_read_tokens": {
           "uncached-generic": 0,
-          "openai-frontier": 65131,
-          "anthropic-sonnet": 65131
+          "openai-frontier": 65012,
+          "anthropic-sonnet": 65012
         },
         "uncached_write_tokens": {
-          "uncached-generic": 78148,
-          "openai-frontier": 13017,
-          "anthropic-sonnet": 13017
+          "uncached-generic": 78001,
+          "openai-frontier": 12989,
+          "anthropic-sonnet": 12989
         },
         "vault_stats": {
           "vault_dir": "<ephemeral-benchmark-vault>",
           "tokenizer": "tiktoken:o200k_base",
           "vault_bytes": 29884,
-          "oldest_slot_age_seconds": 0.7,
+          "oldest_slot_age_seconds": 0.6,
           "caps": {
             "max_fold_bytes": 8388608,
-            "max_unfold_lines": 500
+            "max_unfold_lines": 500,
+            "max_vault_bytes": 52428800
           },
-          "seconds_since_last_turn": 1796583917.9,
+          "auto_pruned_slots": 0,
+          "seconds_since_last_turn": 1796584935.3,
           "last_turn_at": 1002040.0,
           "slots_stored": 3,
           "active_boards": 1,
@@ -472,14 +478,14 @@
           "unfolds_count": 4,
           "searches_count": 0,
           "raw_tokens_ingested": 19304,
-          "folded_tokens_emitted": 524,
+          "folded_tokens_emitted": 496,
           "unfold_tokens_spent": 1932,
           "board_tokens_avoided": 9476,
           "branch_tokens_quarantined": 817,
           "total_baseline_equivalent_tokens": 29597,
-          "total_unbloat_footprint_tokens": 2456,
-          "total_net_tokens_saved": 27141,
-          "net_reduction_pct": 91.7,
+          "total_unbloat_footprint_tokens": 2428,
+          "total_net_tokens_saved": 27169,
+          "net_reduction_pct": 91.8,
           "accounting_note": "Single-fold deltas: raw tokens ingested vs digest+unfold tokens emitted. It is NOT a session bill \u2014 real savings scale with how many turns would have replayed the payload, so measure session cost with provider usage counters."
         }
       }
@@ -563,25 +569,25 @@
       "unbloat": {
         "strategy": "unbloat",
         "turns": 25,
-        "cumulative_input_tokens": 86237,
-        "peak_context_tokens": 4628,
+        "cumulative_input_tokens": 85188,
+        "peak_context_tokens": 4621,
         "evidence_retention_pct": 100.0,
         "compactions_triggered": 2,
         "hot_cache_invalidations": 2,
         "costs_usd": {
-          "uncached-generic": 0.17247,
-          "openai-frontier": 0.07588,
-          "anthropic-sonnet": 0.06632
+          "uncached-generic": 0.17038,
+          "openai-frontier": 0.0746,
+          "anthropic-sonnet": 0.06486
         },
         "cached_read_tokens": {
           "uncached-generic": 0,
-          "openai-frontier": 74513,
-          "anthropic-sonnet": 74513
+          "openai-frontier": 73795,
+          "anthropic-sonnet": 73795
         },
         "uncached_write_tokens": {
-          "uncached-generic": 86237,
-          "openai-frontier": 11724,
-          "anthropic-sonnet": 11724
+          "uncached-generic": 85188,
+          "openai-frontier": 11393,
+          "anthropic-sonnet": 11393
         },
         "vault_stats": {
           "vault_dir": "<ephemeral-benchmark-vault>",
@@ -590,9 +596,11 @@
           "oldest_slot_age_seconds": 0.6,
           "caps": {
             "max_fold_bytes": 8388608,
-            "max_unfold_lines": 500
+            "max_unfold_lines": 500,
+            "max_vault_bytes": 52428800
           },
-          "seconds_since_last_turn": 1796584800.7,
+          "auto_pruned_slots": 0,
+          "seconds_since_last_turn": 1796585818.1,
           "last_turn_at": 1001158.0,
           "slots_stored": 4,
           "active_boards": 1,
@@ -602,14 +610,14 @@
           "unfolds_count": 3,
           "searches_count": 0,
           "raw_tokens_ingested": 22393,
-          "folded_tokens_emitted": 1345,
+          "folded_tokens_emitted": 1014,
           "unfold_tokens_spent": 1720,
           "board_tokens_avoided": 9476,
           "branch_tokens_quarantined": 342,
           "total_baseline_equivalent_tokens": 32211,
-          "total_unbloat_footprint_tokens": 3065,
-          "total_net_tokens_saved": 29146,
-          "net_reduction_pct": 90.48,
+          "total_unbloat_footprint_tokens": 2734,
+          "total_net_tokens_saved": 29477,
+          "net_reduction_pct": 91.51,
           "accounting_note": "Single-fold deltas: raw tokens ingested vs digest+unfold tokens emitted. It is NOT a session bill \u2014 real savings scale with how many turns would have replayed the payload, so measure session cost with provider usage counters."
         }
       }

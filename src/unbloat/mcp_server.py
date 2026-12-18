@@ -71,7 +71,7 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "name": {"type": "string", "description": "Board identifier (required for 'set' and 'get')."},
                 "content": {"type": "string", "description": "Latest full artifact content (required for 'set')."},
                 "note": {"type": "string", "description": "Optional one-line revision summary."},
-                "since_version": {"type": "integer", "description": "For 'get': return only the diff since this version (previous generation only)."},
+                "since_version": {"type": "integer", "description": "For 'get': return only the diff since this version (last 3 prior generations retained; falls back to full state if older or larger)."},
             },
             "required": ["action"],
         },
@@ -114,6 +114,24 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "unbloat_budget",
+        "description": (
+            "Proactively report remaining context-window budget, utilization status "
+            "(OK/CAUTION/HIGH/CRITICAL), recommended next action, suggested per-fold digest "
+            "budget, vault disk usage, and largest vaulted slots."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "window_tokens": {"type": "integer", "description": "Total model context window size in tokens (e.g. 8192, 128000, 200000)."},
+                "used_tokens": {"type": "integer", "description": "Estimated active context tokens currently used."},
+                "expected_remaining_turns": {"type": "integer", "default": 8},
+            },
+            "required": ["window_tokens", "used_tokens"],
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
         "name": "unbloat_stats",
         "description": "Report live token savings, compression ratio, active slots/whiteboards, seconds since last turn, and vault disk usage.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -130,6 +148,7 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
             "properties": {
                 "max_age_days": {"type": "number", "description": "Drop slots older than N days."},
                 "keep_newest": {"type": "integer", "description": "Always keep the N newest slots."},
+                "max_bytes": {"type": "integer", "description": "Drop oldest slots until total vault size is <= N bytes."},
                 "dry_run": {"type": "boolean", "default": False},
             },
             "required": [],
@@ -269,6 +288,16 @@ class UnbloatMCPServer:
             )
             return json.dumps(out, indent=2)
 
+        if name == "unbloat_budget":
+            return json.dumps(
+                self.vault.budget(
+                    window_tokens=int(args["window_tokens"]),
+                    used_tokens=int(args["used_tokens"]),
+                    expected_remaining_turns=int(args.get("expected_remaining_turns", 8)),
+                ),
+                indent=2,
+            )
+
         if name == "unbloat_stats":
             return json.dumps(self.vault.stats(), indent=2)
 
@@ -276,6 +305,7 @@ class UnbloatMCPServer:
             result = self.vault.prune(
                 max_age_days=args.get("max_age_days"),
                 keep_newest=args.get("keep_newest"),
+                max_bytes=args.get("max_bytes"),
                 dry_run=bool(args.get("dry_run", False)),
             )
             return json.dumps(result, indent=2)

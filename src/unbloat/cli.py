@@ -62,8 +62,9 @@ def build_parser() -> argparse.ArgumentParser:
     b_set.add_argument("file", nargs="?", default="-", help="File containing content, or '-' for stdin.")
     b_set.add_argument("--text", default=None, help="Inline text content instead of file/stdin.")
     b_set.add_argument("--note", default="", help="One-line revision note.")
-    b_get = b_sub.add_parser("get", help="Read latest whiteboard state.")
+    b_get = b_sub.add_parser("get", help="Read latest whiteboard state (or delta since a prior version).")
     b_get.add_argument("name", help="Board name.")
+    b_get.add_argument("--since-version", type=int, default=None, help="Return diff since this version (last 3 kept).")
     b_sub.add_parser("list", help="List active whiteboards.")
 
     # branch
@@ -87,6 +88,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_chk.add_argument("--remaining-turns", type=int, default=8, help="Expected remaining turns.")
     p_chk.add_argument("--provider", choices=list(PRICING_PRESETS.keys()), default="anthropic-sonnet")
 
+    # budget
+    p_bud = sub.add_parser("budget", help="Report remaining context budget and recommended next action.")
+    p_bud.add_argument("--window", type=int, required=True, help="Total context window size in tokens.")
+    p_bud.add_argument("--used", type=int, required=True, help="Current active tokens used.")
+    p_bud.add_argument("--remaining-turns", type=int, default=8, help="Expected remaining turns.")
+    p_bud.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
     # stats
     p_st = sub.add_parser("stats", help="Display live Unbloat token savings telemetry.")
     p_st.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
@@ -95,6 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune = sub.add_parser("prune", help="Garbage-collect stale vault slots (bounds disk growth).")
     p_prune.add_argument("--max-age-days", type=float, default=None, help="Drop slots older than N days.")
     p_prune.add_argument("--keep-newest", type=int, default=None, help="Always keep the N newest slots.")
+    p_prune.add_argument("--max-bytes", type=int, default=None, help="Drop oldest slots until total vault size is <= N bytes.")
     p_prune.add_argument("--dry-run", action="store_true", help="Report what would be deleted.")
     p_prune.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
@@ -169,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(vault.list_boards(), indent=2))
             return 0
         if args.board_cmd == "get":
-            print(vault.board_get(args.name))
+            print(vault.board_get(args.name, since_version=args.since_version))
             return 0
         if args.board_cmd == "set":
             if args.text is not None:
@@ -208,10 +217,31 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(out, indent=2))
         return 0
 
+    if args.cmd == "budget":
+        out = vault.budget(
+            window_tokens=args.window,
+            used_tokens=args.used,
+            expected_remaining_turns=args.remaining_turns,
+        )
+        if args.json:
+            print(json.dumps(out, indent=2))
+        else:
+            print(
+                f"Unbloat Budget [{out['status']}] -> {out['recommended_action']}\n"
+                f"  Context : {out['used_tokens']:,} / {out['window_tokens']:,} tok "
+                f"({out['used_pct']:.1f}% used, {out['remaining_tokens']:,} remaining)\n"
+                f"  Per-Fold: <= {out['per_fold_digest_budget']} tok/digest "
+                f"(over {out['expected_remaining_turns']} remaining turns)\n"
+                f"  Vault   : {out['vault_bytes'] / 1024:.0f} KiB"
+                + (f" / {out['max_vault_bytes'] / (1024 * 1024):.0f} MiB ({out['vault_used_pct']:.1f}%)" if out["max_vault_bytes"] else " (auto-prune off)")
+            )
+        return 0
+
     if args.cmd == "prune":
         out = vault.prune(
             max_age_days=args.max_age_days,
             keep_newest=args.keep_newest,
+            max_bytes=args.max_bytes,
             dry_run=args.dry_run,
         )
         if args.json:

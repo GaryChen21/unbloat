@@ -22,6 +22,8 @@ from .tokenizer import count_tokens, tokenizer_backend
 MAX_FOLD_BYTES = 8 * 1024 * 1024      # single payload ceiling (8 MiB)
 MAX_UNFOLD_LINES = 500                # one unfold reply ceiling (page with start/end)
 MAX_SEARCH_SECONDS = 2.0              # ReDoS / pathological-regex wall clock
+DEFAULT_MAX_VAULT_BYTES = 50 * 1024 * 1024  # auto-prune threshold (50 MiB; 0 disables)
+BOARD_SNAPSHOT_KEEP = 3               # retain last N prior board generations for delta views
 SLOT_ID_RE = re.compile(r"^s_[0-9a-f]{8,64}$")
 
 
@@ -36,12 +38,18 @@ class FoldResult:
     saved_tokens: int
     deduplicated: bool
     rendered: str
+    auto_pruned: int = 0
 
 
 class UnbloatVault:
     """Persistent local store backing Unbloat's 4 lossless context primitives."""
 
-    def __init__(self, root_dir: str | Path | None = None, min_fold_tokens: int = 140) -> None:
+    def __init__(
+        self,
+        root_dir: str | Path | None = None,
+        min_fold_tokens: int = 140,
+        max_vault_bytes: int | None = None,
+    ) -> None:
         env_dir = os.environ.get("UNBLOAT_DIR")
         base = Path(root_dir) if root_dir else (Path(env_dir) if env_dir else Path.cwd() / ".unbloat")
         self.root = base.resolve()
@@ -50,6 +58,14 @@ class UnbloatVault:
         self.branches_dir = self.root / "branches"
         self.ledger_path = self.root / "ledger.json"
         self.min_fold_tokens = min_fold_tokens
+        if max_vault_bytes is None:
+            env_cap = os.environ.get("UNBLOAT_MAX_VAULT_BYTES")
+            try:
+                self.max_vault_bytes = int(env_cap) if env_cap is not None else DEFAULT_MAX_VAULT_BYTES
+            except ValueError:
+                self.max_vault_bytes = DEFAULT_MAX_VAULT_BYTES
+        else:
+            self.max_vault_bytes = max(0, int(max_vault_bytes))
         self._ensure_dirs()
 
     def _ensure_dirs(self) -> None:
@@ -274,9 +290,8 @@ class UnbloatVault:
             )
             body = (
                 f"{header}\n"
-                f"Identical payload already vaulted in `{slot_id}`.\n"
-                f"Recall exact lines: `unbloat unfold {slot_id} <start>-<end>` "
-                f"or `unbloat search {slot_id} \"<pattern>\"`"
+                f"Cached in `{slot_id}` — `unbloat unfold {slot_id} <start>-<end>` "
+                f"| `unbloat search {slot_id} \"<q>\"`"
             )
         else:
             # Candidate 1: full structural outline (optionally shrunk to a token budget).
@@ -287,13 +302,13 @@ class UnbloatVault:
                 return (
                     f"[UNBLOAT:{slot_id} | label={label} | type={digest.content_type} | {n_lines} lines]\n"
                     + "\n".join(d.summary_lines)
-                    + f"\nRecall verbatim lines on demand: `unbloat unfold {slot_id} <start>-<end>` "
-                    + f"| Search: `unbloat search {slot_id} \"<query>\"`"
+                    + f"\nRecall: `unbloat unfold {slot_id} <start>-<end>` "
+                    + f"| `unbloat search {slot_id} \"<q>\"`"
                 )
 
             candidates: list[str] = [_full_body(max_outline_items)]
             budget_met = True
-            if budget_tokens:
+            if budget_tokens and count_tokens(candidates[0]) > budget_tokens:
                 ladder = [i for i in (13, 7, 3, 1, 0) if i < max_outline_items]
                 for items in ladder:
                     cand = _full_body(items)
@@ -372,12 +387,23 @@ class UnbloatVault:
             }
             self._atomic_write(slot_path, json.dumps(record, ensure_ascii=False))
 
+        auto_pruned = 0
+        if not dedup and self.max_vault_bytes > 0:
+            total_bytes = sum(
+                p.stat().st_size for p in self.slots_dir.glob("s_*.json") if p.exists()
+            )
+            if total_bytes > self.max_vault_bytes:
+                pr = self.prune(max_bytes=self.max_vault_bytes, exclude_slot_ids={slot_id})
+                auto_pruned = int(pr["slots_removed"])
+
         self._remember_label(label, slot_id)
         with self._ledger_update() as ledger:
             ledger["last_turn_at"] = now
             ledger["folds_count"] += 1
             ledger["raw_tokens_ingested"] += raw_tokens
             ledger["folded_tokens_emitted"] += emitted_tokens
+            if auto_pruned:
+                ledger["auto_pruned_slots"] = int(ledger.get("auto_pruned_slots", 0)) + auto_pruned
             if body.startswith(f"[UNBLOAT:{slot_id} |") and "Changed vs" in body:
                 ledger["delta_folds_count"] = int(ledger.get("delta_folds_count", 0)) + 1
 
@@ -391,6 +417,7 @@ class UnbloatVault:
             saved_tokens=saved,
             deduplicated=dedup,
             rendered=final_rendered,
+            auto_pruned=auto_pruned,
         )
 
     def unfold(
@@ -561,12 +588,18 @@ class UnbloatVault:
         new_tokens = count_tokens(content)
 
         prev_content: str | None = None
+        snapshots: dict[str, str] = {}
         if path.exists():
             board = json.loads(path.read_text(encoding="utf-8"))
 
             prev_content = board["current_content"]
+            prev_version = int(board["version"])
             prev_tokens: int = board["current_tokens"]
-            version = int(board["version"]) + 1
+            version = prev_version + 1
+            snapshots = dict(board.get("snapshots") or {})
+            snapshots[str(prev_version)] = prev_content
+            keep_keys = sorted(snapshots.keys(), key=int)[-BOARD_SNAPSHOT_KEEP:]
+            snapshots = {k: snapshots[k] for k in keep_keys}
             diff_lines = list(
                 difflib.unified_diff(
                     prev_content.splitlines(),
@@ -606,6 +639,7 @@ class UnbloatVault:
             "delta_summary": delta_summary,
             "current_content": content,
             "previous_content": prev_content,
+            "snapshots": snapshots,
             "history": history[-15:],
         }
         self._atomic_write(path, json.dumps(record, indent=2, ensure_ascii=False))
@@ -644,25 +678,31 @@ class UnbloatVault:
         )
 
     def _board_delta(self, slug: str, board: dict[str, Any], since_version: int) -> str:
-        """Return only what changed since v<since_version>, not the whole artifact again.
+        """Return only what changed since v<since_version>, up to BOARD_SNAPSHOT_KEEP versions back.
 
-        Re-pasting a 400-line draft to read its 6 changed lines is the same quadratic tax
-        the fold removes from logs — boards deserve the same treatment. Only the previous
-        generation is retained, so an older `since` falls back to the full state and says so.
+        Falls back to the full latest state when `since_version` is older than the retained
+        snapshot window or when the diff itself is not smaller than the full artifact.
         """
         current = int(board["version"])
         if since_version >= current:
             return f"[UNBLOAT:BOARD {slug} v{current} | no changes since v{since_version}]"
-        prev_content = board.get("previous_content")
-        if since_version != current - 1 or prev_content is None:
+        snapshots: dict[str, str] = dict(board.get("snapshots") or {})
+        base_content = snapshots.get(str(since_version))
+        if base_content is None and since_version == current - 1:
+            base_content = board.get("previous_content")
+        if base_content is None:
+            avail = sorted(int(k) for k in snapshots.keys()) if snapshots else (
+                [current - 1] if board.get("previous_content") is not None else []
+            )
+            avail_str = f"v{avail[0]}..v{avail[-1]}" if len(avail) > 1 else (f"v{avail[0]}" if avail else "none")
             return (
-                f"[UNBLOAT:BOARD {slug} v{current} | FULL STATE (delta only available for v{current - 1})\n"
+                f"[UNBLOAT:BOARD {slug} v{current} | FULL STATE (delta available for {avail_str})]\n"
                 f"{board['current_content']}"
             )
         diff_lines = [
             ln
             for ln in difflib.unified_diff(
-                prev_content.splitlines(),
+                base_content.splitlines(),
                 board["current_content"].splitlines(),
                 fromfile=f"v{since_version}",
                 tofile=f"v{current}",
@@ -673,10 +713,18 @@ class UnbloatVault:
         ]
         if not diff_lines:
             return f"[UNBLOAT:BOARD {slug} v{current} | no textual delta vs v{since_version}]"
+        diff_text = "\n".join(diff_lines)
+        if count_tokens(diff_text) >= count_tokens(board["current_content"]):
+            return (
+                f"[UNBLOAT:BOARD {slug} v{current} (latest, full state smaller than delta) "
+                f"| {board['line_count']} lines]\n{board['current_content']}"
+            )
+        added = sum(1 for ln in diff_lines if ln.startswith("+"))
+        removed = sum(1 for ln in diff_lines if ln.startswith("-"))
         return (
             f"[UNBLOAT:BOARD {slug} v{current} | DELTA v{since_version} -> v{current} "
-            f"({board.get('delta_summary', '')} | full latest: board_get {slug})]\n"
-            + "\n".join(diff_lines)
+            f"(+{added}/-{removed} lines vs v{since_version} | full latest: board_get {slug})]\n"
+            + diff_text
         )
 
     def list_boards(self) -> list[dict[str, Any]]:
@@ -831,17 +879,20 @@ class UnbloatVault:
         self,
         max_age_days: float | None = None,
         keep_newest: int | None = None,
+        max_bytes: int | None = None,
         dry_run: bool = False,
+        exclude_slot_ids: set[str] | None = None,
     ) -> dict[str, Any]:
         """Delete stale vault slots so the on-disk store cannot grow without bound.
 
         An unbounded vault is the failure mode that looks fine for a week and then
         eats gigabytes: every fold stores the full raw lines as JSON.
         """
-        if max_age_days is None and keep_newest is None:
-            raise ValueError("Provide max_age_days and/or keep_newest; refusing to delete everything.")
+        if max_age_days is None and keep_newest is None and max_bytes is None:
+            raise ValueError("Provide max_age_days, keep_newest, and/or max_bytes; refusing to delete everything.")
         now = time.time()
         cutoff = now - max_age_days * 86400 if max_age_days is not None else None
+        excluded = exclude_slot_ids or set()
 
         entries: list[tuple[float, Path, int]] = []
         for path in self.slots_dir.glob("s_*.json"):
@@ -854,11 +905,22 @@ class UnbloatVault:
 
         victims: list[tuple[float, Path, int]] = []
         if keep_newest is not None and keep_newest >= 0 and len(entries) > keep_newest:
-            victims.extend(entries[: len(entries) - keep_newest])
+            for entry in entries[: len(entries) - keep_newest]:
+                if entry[1].stem not in excluded:
+                    victims.append(entry)
         if cutoff is not None:
             for entry in entries:
-                if entry[0] < cutoff and entry not in victims:
+                if entry[0] < cutoff and entry not in victims and entry[1].stem not in excluded:
                     victims.append(entry)
+        if max_bytes is not None and max_bytes >= 0:
+            remaining_bytes = sum(e[2] for e in entries if e not in victims)
+            for entry in entries:
+                if remaining_bytes <= max_bytes:
+                    break
+                if entry in victims or entry[1].stem in excluded:
+                    continue
+                victims.append(entry)
+                remaining_bytes -= entry[2]
 
         freed = sum(v[2] for v in victims)
         if not dry_run:
@@ -915,7 +977,9 @@ class UnbloatVault:
             "caps": {
                 "max_fold_bytes": MAX_FOLD_BYTES,
                 "max_unfold_lines": MAX_UNFOLD_LINES,
+                "max_vault_bytes": self.max_vault_bytes,
             },
+            "auto_pruned_slots": int(ledger.get("auto_pruned_slots", 0)),
             "seconds_since_last_turn": round(max(0.0, time.time() - float(ledger["last_turn_at"])), 1),
             "last_turn_at": float(ledger["last_turn_at"]),
             "slots_stored": len(list(self.slots_dir.glob("s_*.json"))),
@@ -939,6 +1003,67 @@ class UnbloatVault:
                 "It is NOT a session bill — real savings scale with how many turns would have "
                 "replayed the payload, so measure session cost with provider usage counters."
             ),
+        }
+
+    def budget(
+        self,
+        window_tokens: int,
+        used_tokens: int,
+        expected_remaining_turns: int = 8,
+    ) -> dict[str, Any]:
+        """Proactively report remaining context budget and a concrete next action."""
+        window = max(1, int(window_tokens))
+        used = max(0, int(used_tokens))
+        remaining = max(0, window - used)
+        used_pct = round((used / window) * 100.0, 1)
+        turns = max(1, int(expected_remaining_turns))
+
+        if used_pct >= 92.0:
+            status = "CRITICAL"
+            action = "checkpoint_now"
+        elif used_pct >= 80.0:
+            status = "HIGH"
+            action = "checkpoint_when_cold"
+        elif used_pct >= 60.0:
+            status = "CAUTION"
+            action = "fold_new_outputs"
+        else:
+            status = "OK"
+            action = "continue"
+
+        per_fold_budget = max(120, min(600, remaining // max(4, turns)))
+        st = self.stats()
+        vault_bytes = int(st["vault_bytes"])
+        vault_pct = (
+            round((vault_bytes / self.max_vault_bytes) * 100.0, 1)
+            if self.max_vault_bytes > 0
+            else 0.0
+        )
+        slots = sorted(self.list_slots(), key=lambda s: int(s.get("raw_tokens", 0)), reverse=True)
+        largest = [
+            {
+                "slot_id": s.get("slot_id"),
+                "label": s.get("label"),
+                "content_type": s.get("content_type"),
+                "raw_tokens": s.get("raw_tokens"),
+            }
+            for s in slots[:3]
+        ]
+        return {
+            "window_tokens": window,
+            "used_tokens": used,
+            "remaining_tokens": remaining,
+            "used_pct": used_pct,
+            "status": status,
+            "recommended_action": action,
+            "per_fold_digest_budget": per_fold_budget,
+            "expected_remaining_turns": turns,
+            "seconds_since_last_turn": st["seconds_since_last_turn"],
+            "vault_bytes": vault_bytes,
+            "max_vault_bytes": self.max_vault_bytes,
+            "vault_used_pct": vault_pct,
+            "prune_recommended": self.max_vault_bytes > 0 and vault_pct >= 85.0,
+            "largest_slots": largest,
         }
 
     def export_handoff_capsule(self) -> str:

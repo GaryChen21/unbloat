@@ -39,6 +39,11 @@ _CODE_DEF_RE = re.compile(
 )
 _MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _NUMBERED_SEC_RE = re.compile(r"^(\d+(?:\.\d+){0,3})[.)]\s+([A-Z][^\n]{3,90})$")
+_PAGE_MARKER_RE = re.compile(
+    r"^\s*(?:---\s*)?Page\s+(\d+)(?:\s*(?:/|of)\s*\d+)?(?:\s*---)?\s*$",
+    re.IGNORECASE,
+)
+_NUMBERED_SYM_RE = re.compile(r"^(.*?)(\d+)$")
 _CODE_EXTENSIONS = {
     ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
     ".go", ".rs", ".java", ".kt", ".c", ".cpp", ".h", ".hpp",
@@ -54,12 +59,14 @@ class StructuralDigest:
 
 
 def detect_content_type(text: str, source_hint: str = "") -> str:
-    """Classify payload into `python`, `code`, `json`, `log`, or `document`."""
+    """Classify payload into `python`, `code`, `json`, `log`, `table`, `pdf`, or `document`."""
     ext = Path(source_hint).suffix.lower() if source_hint else ""
     stripped = text.lstrip()
 
     if ext == ".py":
         return "python"
+    if ext in {".csv", ".tsv"}:
+        return "table"
     if ext == ".json" or (stripped.startswith(("{", "[")) and _looks_like_json(stripped)):
         return "json"
     if ext in {".log", ".out", ".err"}:
@@ -75,6 +82,10 @@ def detect_content_type(text: str, source_hint: str = "") -> str:
                 return "python"
             if _code_density(text) >= 0.06:
                 return "code"
+        if _looks_like_pdf_text(text):
+            return "pdf"
+        if _detect_table_kind(text) is not None and not _has_markdown_headings(text):
+            return "table"
         return "document"
 
     if _log_density(text) >= 0.16:
@@ -83,6 +94,10 @@ def detect_content_type(text: str, source_hint: str = "") -> str:
         return "python"
     if _code_density(text) >= 0.06:
         return "code"
+    if _looks_like_pdf_text(text):
+        return "pdf"
+    if _detect_table_kind(text) is not None and not _has_markdown_headings(text):
+        return "table"
     return "document"
 
 
@@ -120,6 +135,33 @@ def _code_density(text: str) -> float:
     return hits / len(sample)
 
 
+def _has_markdown_headings(text: str) -> bool:
+    return any(_MD_HEADING_RE.match(ln) for ln in text.splitlines()[:60])
+
+
+def _looks_like_pdf_text(text: str) -> bool:
+    if "\f" in text:
+        return True
+    markers = sum(1 for ln in text.splitlines()[:400] if _PAGE_MARKER_RE.match(ln))
+    return markers >= 2
+
+
+def _detect_table_kind(text: str) -> str | None:
+    sample = [ln.strip() for ln in text.splitlines()[:40] if ln.strip()]
+    if len(sample) < 4:
+        return None
+    md_rows = sum(1 for ln in sample if ln.startswith("|") and ln.count("|") >= 3)
+    if md_rows >= 4 and md_rows / len(sample) >= 0.6:
+        return "markdown"
+    for delim, kind in (("\t", "tsv"), (",", "csv")):
+        counts = [ln.count(delim) for ln in sample[:15]]
+        if counts[0] >= 2:
+            same = sum(1 for c in counts if c == counts[0])
+            if same / len(counts) >= 0.75:
+                return kind
+    return None
+
+
 def build_structural_digest(
     text: str,
     source_hint: str = "",
@@ -138,6 +180,10 @@ def build_structural_digest(
         outline = _digest_json(text, lines, max_outline_items)
     elif ctype == "log":
         outline = _digest_log(lines, max_outline_items)
+    elif ctype == "table":
+        outline = _digest_table(text, lines, max_outline_items)
+    elif ctype == "pdf":
+        outline = _digest_pdf(text, lines, max_outline_items)
     else:
         outline = _digest_document(lines, max_outline_items)
 
@@ -156,7 +202,8 @@ def _digest_python(text: str, lines: list[str], max_items: int) -> list[str]:
         return _digest_generic_code(lines, max_items)
 
     imports: list[str] = []
-    symbols: list[str] = []
+    # Keep structured metadata for consecutive sibling-function grouping.
+    entries: list[tuple[str, dict[str, Any] | None]] = []
 
     for node in tree.body:
         if isinstance(node, ast.Import):
@@ -176,10 +223,11 @@ def _digest_python(text: str, lines: list[str], max_items: int) -> list[str]:
                 m_preview += f", +{len(methods) - 6} more"
             doc = ast.get_docstring(node)
             doc_snip = f" — {doc.splitlines()[0][:65]}" if doc else ""
-            symbols.append(
+            entries.append((
                 f"  [L{node.lineno}-L{end}] class {node.name}{doc_snip}"
-                + (f" | methods: {m_preview}" if m_preview else "")
-            )
+                + (f" | methods: {m_preview}" if m_preview else ""),
+                None,
+            ))
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             end = getattr(node, "end_lineno", node.lineno)
             args = [a.arg for a in node.args.args[:5]]
@@ -187,16 +235,34 @@ def _digest_python(text: str, lines: list[str], max_items: int) -> list[str]:
             prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
             doc = ast.get_docstring(node)
             doc_snip = f" — {doc.splitlines()[0][:60]}" if doc else ""
-            symbols.append(f"  [L{node.lineno}-L{end}] {prefix} {node.name}({arg_str}){doc_snip}")
+            rendered = f"  [L{node.lineno}-L{end}] {prefix} {node.name}({arg_str}){doc_snip}"
+            m_num = _NUMBERED_SYM_RE.match(node.name)
+            meta = (
+                {
+                    "prefix": prefix,
+                    "stem": m_num.group(1),
+                    "num": int(m_num.group(2)),
+                    "raw_num": m_num.group(2),
+                    "args": arg_str,
+                    "start": node.lineno,
+                    "end": end,
+                    "doc": doc_snip,
+                }
+                if m_num and m_num.group(1)
+                else None
+            )
+            entries.append((rendered, meta))
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id.isupper():
                     val_preview = lines[node.lineno - 1].strip()[:80]
-                    symbols.append(f"  [L{node.lineno}] const {val_preview}")
+                    entries.append((f"  [L{node.lineno}] const {val_preview}", None))
         elif isinstance(node, ast.AnnAssign) and node.value is not None:
             if isinstance(node.target, ast.Name) and node.target.id.isupper():
                 val_preview = lines[node.lineno - 1].strip()[:80]
-                symbols.append(f"  [L{node.lineno}] const {val_preview}")
+                entries.append((f"  [L{node.lineno}] const {val_preview}", None))
+
+    symbols = _collapse_numbered_symbols(entries)
 
     if imports:
         uniq = list(dict.fromkeys(imports))
@@ -479,4 +545,147 @@ def _json_collection_shape(
             out.append(f"    OUTLIER {loc}{child}: " + ", ".join(diffs[:6]))
         if len(rare) > 4:
             out.append(f"    ... (+{len(rare) - 4} more odd shapes)")
+    return out
+
+
+def _collapse_numbered_symbols(entries: list[tuple[str, dict[str, Any] | None]]) -> list[str]:
+    """Group >=3 consecutive numbered sibling functions with matching signatures into one line."""
+    out: list[str] = []
+    i = 0
+    n = len(entries)
+    while i < n:
+        rendered, meta = entries[i]
+        if meta is None:
+            out.append(rendered)
+            i += 1
+            continue
+        j = i + 1
+        while j < n:
+            _, nxt = entries[j]
+            if (
+                nxt is not None
+                and nxt["prefix"] == meta["prefix"]
+                and nxt["stem"] == meta["stem"]
+                and nxt["args"] == meta["args"]
+                and nxt["num"] == entries[j - 1][1]["num"] + 1  # type: ignore[index]
+            ):
+                j += 1
+            else:
+                break
+        run_len = j - i
+        if run_len >= 3:
+            last_meta = entries[j - 1][1]
+            assert last_meta is not None
+            out.append(
+                f"  [L{meta['start']}-L{last_meta['end']}] {run_len}x {meta['prefix']} "
+                f"{meta['stem']}{{{meta['raw_num']}..{last_meta['raw_num']}}}({meta['args']}){meta['doc']}"
+            )
+            i = j
+        else:
+            out.append(rendered)
+            i += 1
+    return out
+
+
+def _digest_table(text: str, lines: list[str], max_items: int) -> list[str]:
+    """Build a compact schema + outlier digest for CSV, TSV, or Markdown tables."""
+    kind = _detect_table_kind(text) or ("tsv" if "\t" in (lines[0] if lines else "") else "csv")
+    if kind == "markdown":
+        raw_rows = [
+            (idx, [c.strip() for c in ln.strip().strip("|").split("|")])
+            for idx, ln in enumerate(lines, start=1)
+            if ln.strip().startswith("|")
+            and not re.fullmatch(r"[\s|:\-]+", ln.strip())
+        ]
+    else:
+        import csv as _csv
+
+        delim = "\t" if kind == "tsv" else ","
+        raw_rows = []
+        for idx, ln in enumerate(lines, start=1):
+            if not ln.strip():
+                continue
+            try:
+                parsed = next(_csv.reader([ln], delimiter=delim))
+            except Exception:
+                parsed = ln.split(delim)
+            raw_rows.append((idx, [c.strip() for c in parsed]))
+
+    if not raw_rows:
+        return _head_tail_anchors(lines)
+
+    hdr_line, header = raw_rows[0]
+    data_rows = raw_rows[1:]
+    ncols = len(header)
+    col_preview = ", ".join(header[:12]) + (f", +{ncols - 12} more" if ncols > 12 else "")
+    out = [
+        f"Table ({kind}, {len(data_rows)} rows x {ncols} cols, {len(lines)} lines):",
+        f"  [L{hdr_line}] Columns: {col_preview}",
+    ]
+    if data_rows:
+        first_ln, first_vals = data_rows[0]
+        out.append(f"  [L{first_ln}] First: " + " | ".join(first_vals[:8])[:110])
+    if len(data_rows) > 1:
+        last_ln, last_vals = data_rows[-1]
+        out.append(f"  [L{last_ln}] Last:  " + " | ".join(last_vals[:8])[:110])
+
+    # Highlight rare single-occurrence categorical values when the column is otherwise uniform.
+    outliers: list[tuple[int, str]] = []
+    if len(data_rows) >= 6:
+        seen_lines: set[int] = set()
+        for ci in range(min(ncols, 12)):
+            vals = [(ln_no, r[ci]) for ln_no, r in data_rows if ci < len(r)]
+            counts = Counter(v for _, v in vals)
+            if 2 <= len(counts) <= 4:
+                top_val, top_cnt = counts.most_common(1)[0]
+                if top_cnt >= 0.7 * len(vals):
+                    col_name = header[ci] or f"col{ci}"
+                    for ln_no, v in vals:
+                        if v != top_val and counts[v] <= 2 and ln_no not in seen_lines:
+                            seen_lines.add(ln_no)
+                            outliers.append((ln_no, f"{col_name}={v} (typical: {top_val})"))
+    cap = max(0, min(4, max_items - len(out)))
+    for ln_no, note in outliers[:cap]:
+        out.append(f"  OUTLIER [L{ln_no}] {note}")
+    if len(outliers) > cap:
+        out.append(f"  ... (+{len(outliers) - cap} more outlier rows; use `search`)")
+    return out
+
+
+def _digest_pdf(text: str, lines: list[str], max_items: int) -> list[str]:
+    """Build a page-indexed digest for extracted PDF text (`\\f` or `Page N` markers)."""
+    pages: list[tuple[str, int, int, str]] = []
+    page_starts: list[tuple[str, int]] = []
+
+    if "\f" in text:
+        # str.splitlines() splits on '\f' and strips it, so derive line spans from chunks.
+        cursor = 1
+        for page_num, chunk in enumerate(text.split("\f"), start=1):
+            chunk_lines = chunk.splitlines()
+            page_starts.append((f"P{page_num}", cursor))
+            cursor += max(1, len(chunk_lines))
+    else:
+        for idx, ln in enumerate(lines, start=1):
+            m = _PAGE_MARKER_RE.match(ln)
+            if m:
+                page_starts.append((f"P{m.group(1)}", idx))
+
+    if not page_starts:
+        return _digest_document(lines, max_items)
+
+    for i, (label, start) in enumerate(page_starts):
+        end = page_starts[i + 1][1] - 1 if i + 1 < len(page_starts) else len(lines)
+        snip = ""
+        for ln in lines[start - 1 : end]:
+            cleaned = ln.replace("\f", "").strip()
+            if cleaned and not _PAGE_MARKER_RE.match(cleaned):
+                snip = cleaned[:85]
+                break
+        pages.append((label, start, max(start, end), snip))
+
+    out = [f"Paginated Document ({len(pages)} pages, {len(lines)} lines):"]
+    for label, start, end, snip in pages[:max_items]:
+        out.append(f"  [{label} L{start}-L{end}] {snip}")
+    if len(pages) > max_items:
+        out.append(f"  ... (+{len(pages) - max_items} more pages)")
     return out

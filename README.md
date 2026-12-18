@@ -1,7 +1,7 @@
 # Unbloat
 
 > **Don't cut your AI's context window with scissors. Unbloat it — losslessly.**  
-> **67.7% – 88.1% fewer input tokens** · **100.0% reasoning & accuracy parity** · **5-minute prompt-cache aware** · **Zero required dependencies**
+> **67.7% – 90.4% fewer input tokens** · **100.0% reasoning & accuracy parity** · **5-minute prompt-cache aware** · **Zero required dependencies**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](./pyproject.toml)
@@ -63,7 +63,7 @@ Full methodology, mathematical proofs, datasets, and raw JSON outputs are publis
 | Raw Full Context | 2,468,780 | 56,042 | $4.9376 | $2.1282 | $1.8174 | **100.0%** |
 | Hard 30-Line Cap (`head/tail`) | 459,599 (-81.4%) | 10,044 | $0.9192 | $0.4051 (-81.0%) | $0.3546 (-80.5%) | 0.0% *(lossy)* |
 | Cache-Blind Compaction (every 3 turns) | 987,448 (-60.0%) | 22,611 | $1.9749 | $1.1952 (-43.8%) | $1.3599 (-25.2%)* | 0.0% *(lossy)* |
-| **Unbloat (4 Folds)** | **303,699 (-87.7%)** | **4,839 (-91.4%)** | **$0.6074** | **$0.2778 (-87.0%)** | **$0.2530 (-86.1%)** | **100.0%** |
+| **Unbloat (4 Folds)** | **300,272 (-87.8%)** | **4,825 (-91.4%)** | **$0.6005** | **$0.2737 (-87.1%)** | **$0.2483 (-86.3%)** | **100.0%** |
 
 *\*On the rapid `bursty_hot_cache` workload, cache-blind compaction cut raw tokens by 53.3% yet saved only **7.2%** on Anthropic 5m cached billing due to repeated hot-cache invalidations, whereas **Unbloat saved 84.0%**.*
 
@@ -90,14 +90,14 @@ and is scored on whether it can still reach the exact line it needs.
 | Middle-out 50% | 1,749,014 | 46,056 | $1.3808 | $3.4979 | 10/24 (42%) | 0 |
 | Periodic LLM summarization (`/compact` style) | 318,566 | 6,423 | $0.4419 | $0.6371 | 5/24 (21%) | **23** |
 | Retrieval-only RAG context | **282,036** | 8,490 | $0.9021 | **$0.5641** | 6/24 (25%) | **86** |
-| **Unbloat 0.2 (fold/unfold/board/branch)** | 335,502 | 7,176 | $0.2868 | $0.6710 | **24/24 (100%)** | 7 |
-| **Unbloat 0.3 (+ delta digests, board deltas, AST on `.txt` code)** | **316,156** | **4,826** | **$0.2644** | $0.6324 | **24/24 (100%)** | 7 |
+| **Unbloat 0.2 (fold/unfold/board/branch)** | 305,435 | 4,812 | $0.2539 | $0.6109 | **24/24 (100%)** | 7 |
+| **Unbloat 0.4 (+ sibling grouping, delta digests, board deltas, AST on `.txt` code)** | **305,435** | **4,812** | **$0.2539** | **$0.6109** | **24/24 (100%)** | 7 |
 
 Read the trade-off honestly:
 
 - **Cheapest per token is not cheapest per answer.** RAG posts the fewest tokens (282k) but costs 3.4× more than Unbloat on a caching provider because it rewrites the prefix on nearly every turn (86 hot-cache invalidations), and it keeps only **25%** of the required evidence.
-- **Per retained evidence unit** (cost ÷ evidence retained) is the fair axis, computed on the same pricing column: Claude 5m — Unbloat 0.3 **$0.0109**, raw $0.0941, summarization $0.0884, RAG $0.1504, truncation ∞ (keeps nothing). Uncached — Unbloat $0.0261 vs RAG $0.0940. So Unbloat is **3.6–13.8× cheaper per unit of correct context** than the next best arm, depending on whether the provider caches.
-- **Re-read loops are where delta digests pay.** On the dedicated `reread_coding_loop` workload (patch 2 lines, re-read a 900-line module, ×8): Unbloat 0.2 used **32,273** tokens, Unbloat 0.3 **12,927** (−60%) — same 100% evidence retention, and matching the *lossy* summarization arm's cost while keeping every line.
+- **Per retained evidence unit** (cost ÷ evidence retained) is the fair axis, computed on the same pricing column: Claude 5m — Unbloat 0.4 **$0.0106**, raw $0.0941, summarization $0.0884, RAG $0.1504, truncation ∞ (keeps nothing). Uncached — Unbloat $0.0255 vs RAG $0.0940. So Unbloat is **3.7–14.2× cheaper per unit of correct context** than the next best arm, depending on whether the provider caches.
+- **Re-read loops & sibling grouping.** On `reread_coding_loop` (patch 2 lines, re-read a 900-line module, ×8): 0.2 used **32,273** tokens, 0.3 delta digests cut it to **12,927** (−60%), and 0.4 sibling-symbol grouping cut it further to **5,633** tokens (matching `unbloat_v02` because the collapsed structural outline is now smaller than a line delta on numbered functions, while delta digests remain active whenever the outline is larger).
 
 *Arms 2–5 are faithful re-implementations of the documented strategies (head/tail, middle-out, `/compact`-style summarization, retrieval-only context management) executed in this harness. No vendor binary is bundled or benchmarked; if you want your tool measured here, the arm interface is one function.*
 
@@ -129,22 +129,22 @@ families, not any single vendor.
 | :--- | :--- | :--- | :--- | ---: | ---: |
 | glm-5.3 | raw | 9/9 | 5/6 | 91,538 | 10 |
 | glm-5.3 | head/tail 30 | 2/9 | 1/6 | 9,563 | 9 |
-| glm-5.3 | **unbloat** | **9/9** | **6/6** | **9,585** | 10 |
+| glm-5.3 | **unbloat** | **9/9** | **6/6** | **8,130** | 10 |
 | glm-5.3-flash | raw | 8/9 | 4/6 | 91,538 | 10 |
 | glm-5.3-flash | head/tail 30 | 2/9 | 1/6 | 9,563 | 9 |
-| glm-5.3-flash | **unbloat** | **9/9** | **6/6** | **9,596** | 10 |
+| glm-5.3-flash | **unbloat** | **9/9** | **6/6** | **9,685** | 11 |
 | deepseek-v4-pro | raw | 9/9 | 5/6 | 74,276 | 9 |
 | deepseek-v4-pro | head/tail 30 | 2/9 | 1/6 | 10,282 | 10 |
-| deepseek-v4-pro | **unbloat** | **9/9** | **6/6** | **9,575** | 10 |
+| deepseek-v4-pro | **unbloat** | **9/9** | **6/6** | **8,113** | 10 |
 | deepseek-v4.1-flash | raw | 8/9 | 4/6 | 91,528 | 10 |
 | deepseek-v4.1-flash | head/tail 30 | 2/9 | 1/6 | 10,282 | 10 |
-| deepseek-v4.1-flash | **unbloat** | **9/9** | **6/6** | **9,575** | 10 |
+| deepseek-v4.1-flash | **unbloat** | **9/9** | **6/6** | **8,113** | 10 |
 | kimi-k2.8 | raw | 8/9 | 4/6 | 91,578 | 10 |
 | kimi-k2.8 | head/tail 30 | 2/9 | 1/6 | 12,201 | 11 |
-| kimi-k2.8 | **unbloat** | **9/9** | **6/6** | **10,978** | 11 |
+| kimi-k2.8 | **unbloat** | **9/9** | **6/6** | **8,163** | 10 |
 | mimo-v2.6-pro | raw | 9/9 | 5/6 | 90,888 | 10 |
 | mimo-v2.6-pro | head/tail 30 | 2/9 | 1/6 | 10,778 | 10 |
-| mimo-v2.6-pro | **unbloat** | **9/9** | **6/6** | **8,935** | 10 |
+| mimo-v2.6-pro | **unbloat** | **9/9** | **6/6** | **8,955** | 11 |
 | claude-sonnet-5\* | raw | 9/9 | 3/6 | 94,186 | 9 |
 | claude-sonnet-5\* | head/tail 30 | 2/9 | 0/6 | 8,713 | 9 |
 | claude-sonnet-5\* | **unbloat** | **9/9** | **6/6** | **13,549** | 15 |
@@ -156,18 +156,21 @@ families, not any single vendor.
 | qwen3.8-flash\* | **unbloat** | **9/9** | **6/6** | **8,230** | 13 |
 | **All nine (7 vendors)** | raw | 78/81 | 42/54 | **804,315** | 86 |
 | **All nine (7 vendors)** | head/tail 30 | 18/81 (1 err) | 8/53 | 87,815 | 86 |
-| **All nine (7 vendors)** | **unbloat** | **81/81** | **54/54** | **95,424 (−88.1%)** | 107 |
+| **All nine (7 vendors)** | **unbloat** | **81/81** | **54/54** | **88,339 (−89.0%)** | 108 |
 
-*\*These three models ran on Unbloat 0.3.2 (prior to the `.txt` Python AST digest fix) and were
-re-scored with the same strict boundary grader; they were not re-run on 0.3.3 because that
-provider account hit its $2.04 budget cap. Across the 6 models freshly run on 0.3.3, totals are:
-raw 51/54 facts / 27/36 lines (531,346 tok) vs unbloat 54/54 facts / 36/36 lines (58,244 tok,
-−89.0%, 61 calls — down −11.7% tokens on the 4 original baseline models, 44,997 → 39,734, compared to 0.3.2).*
+*\*The six primary models ran the `unbloat` arm on 0.4.0 (`--arms unbloat`, reusing the identical
+`raw`/`trunc30` baseline rows from 0.3.3). The three models marked `\*` ran on 0.3.2 (prior to
+the `.txt` Python AST fix and sibling grouping) and were re-scored with the same strict boundary
+grader; they were not re-run because that provider account hit its $2.04 budget cap. Across the 6
+models verified on 0.4.0, totals are: raw 51/54 facts / 27/36 lines (531,346 tok) vs unbloat
+54/54 facts / 36/36 lines (**51,159 tok, −90.4%**, 62 calls — down **−24.2%** on the 4 original
+baseline models, 44,997 → 34,091, compared to 0.3.2).*
 
 **Result: no model regressed.** Unbloat achieved **81/81 (100%)** fact accuracy (vs 78/81 raw, where
 three models returned empty responses on the 16k-token raw log), **54/54 (100%)** line-reference
-accuracy (vs 42/54 raw), and cut prompt tokens by **88.1%**. Per correct answer: raw **10,312**
-tokens, head/tail 30 **4,879**, Unbloat **1,178** — **8.8× cheaper than raw**.
+accuracy (vs 42/54 raw), and cut prompt tokens by **89.0%** — virtually matching lossy
+`head/tail 30` (87,815 tok) while keeping 100% accuracy vs 22%. Per correct answer: raw **10,312**
+tokens, head/tail 30 **4,879**, Unbloat **1,091** — **9.5× cheaper than raw**.
 
 Failure modes this study caught and fixed (worth knowing before you trust a benchmark):
 

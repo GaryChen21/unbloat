@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "unbloat"
-version = "0.3.3"
+version = "0.4.0"
 description = "Lossless context-window folding, single-version whiteboards, clean-room branching, and cache-TTL-aware compaction for AI agents."
 readme = "README.md"
 license = { text = "MIT" }

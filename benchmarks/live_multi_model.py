@@ -306,6 +306,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", default=os.environ.get("LIVE_MODELS", "glm-5.3"))
     ap.add_argument("--payloads", default="log,code,json")
+    ap.add_argument("--arms", default="raw,trunc30,unbloat",
+                    help="Comma-separated subset of arms to run (e.g. 'unbloat' to reuse existing raw/trunc30).")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--out", default=str(ROOT / "benchmarks" / "results" / "live_multi_model.json"))
     ap.add_argument("--merge", action="store_true",
@@ -322,6 +324,9 @@ def main() -> int:
 
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     payload_kinds = [p.strip() for p in args.payloads.split(",") if p.strip()]
+    arms = [a.strip() for a in args.arms.split(",") if a.strip() in ("raw", "trunc30", "unbloat")]
+    if not arms:
+        arms = ["raw", "trunc30", "unbloat"]
 
     bundles = {}
     for kind in payload_kinds:
@@ -335,7 +340,7 @@ def main() -> int:
     jobs = []
     for model in models:
         for kind, (payload, tasks, fold, vault) in bundles.items():
-            for arm in ("raw", "trunc30", "unbloat"):
+            for arm in arms:
                 for task in tasks:
                     jobs.append((model, kind, payload, task, arm, fold, vault))
 
@@ -378,11 +383,17 @@ def main() -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     if args.merge and out.exists():
         prev = json.loads(out.read_text(encoding="utf-8"))
-        replaced = set(models)
-        merged_models = [m for m in prev.get("models", []) if m not in replaced] + models
-        merged_rows = [r for r in prev.get("rows", []) if r.get("model") not in replaced] + rows
-        merged_summary = {m: s for m, s in prev.get("summary", {}).items() if m not in replaced}
-        merged_summary.update(summary)
+        replaced_pairs = {(m, a) for m in models for a in arms}
+        merged_models = list(prev.get("models", []))
+        for m in models:
+            if m not in merged_models:
+                merged_models.append(m)
+        merged_rows = [r for r in prev.get("rows", []) if (r.get("model"), r.get("arm")) not in replaced_pairs] + rows
+        merged_summary = {m: dict(s) for m, s in prev.get("summary", {}).items()}
+        for m in models:
+            slot = merged_summary.setdefault(m, {})
+            for a in arms:
+                slot[a] = summary[m][a]
         out_payload = {"models": merged_models, "summary": merged_summary, "rows": merged_rows}
     else:
         out_payload = {"models": models, "summary": summary, "rows": rows}

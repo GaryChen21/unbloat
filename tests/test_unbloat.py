@@ -265,7 +265,7 @@ class TestContextUnbloat(unittest.TestCase):
             )
 
     def test_reread_emits_delta_digest_and_stays_lossless(self) -> None:
-        base = "\n".join(f"def fn_{i}(x):\n    return x + {i}\n" for i in range(90))
+        base = "\n".join(f"def fn_{i}_{chr(97 + i % 26)}(x):\n    return x + {i}\n" for i in range(90))
         first = self.vault.fold(base, label="mod.py")
         self.assertTrue(first.folded)
         edited = base.replace("return x + 7", "return x + 777")
@@ -284,7 +284,7 @@ class TestContextUnbloat(unittest.TestCase):
         self.assertNotIn("Changed vs", res.rendered)
 
     def test_budget_tokens_shrinks_the_digest(self) -> None:
-        payload = "\n".join(f"def handler_{i}(event):\n    return event + {i}" for i in range(200))
+        payload = "\n".join(f"def handler_{chr(97 + i % 26)}_{i}_op(event):\n    return event + {i}" for i in range(200))
         tight = self.vault.fold(payload, label="big.py", budget_tokens=180)
         roomy = self.vault.fold(payload + "\n# variant", label="big2.py")
         self.assertLessEqual(tight.emitted_tokens, 180)
@@ -370,6 +370,114 @@ class TestContextUnbloat(unittest.TestCase):
         self.assertEqual(lmm._score("PG_DEADLOCK_40P01@L194", code_task), (True, True))
         self.assertEqual(lmm._score("40P01@L194", code_task), (True, True))
         self.assertEqual(lmm._score("40P010@L194", code_task), (False, True))
+
+    def test_python_digest_collapses_numbered_siblings(self) -> None:
+        sys.path.insert(0, str(ROOT / "benchmarks"))
+        from datasets.workloads import make_python_billing_module
+
+        payload = make_python_billing_module()
+        digest = build_structural_digest(payload, source_hint="billing.py")
+        text = "\n".join(digest.summary_lines)
+        self.assertIn("8x def validate_ledger_partition_{1..8}", text)
+        self.assertIn("4x def format_audit_digest_{1..4}", text)
+        self.assertIn("MAX_REBATE_CAP_CENTS", text)
+        self.assertIn("compute_tiered_rebate", text)
+        self.assertLess(count_tokens(text), 300)
+
+    def test_table_and_pdf_digests(self) -> None:
+        csv_lines = ["service,region,status,latency_ms"]
+        for i in range(1, 25):
+            status = "DEGRADED" if i == 17 else "OK"
+            csv_lines.append(f"svc_{i:02d},us-east-1,{status},{10 + i}")
+        csv_text = "\n".join(csv_lines)
+        self.assertEqual(detect_content_type(csv_text, source_hint="metrics.csv"), "table")
+        td = build_structural_digest(csv_text, source_hint="metrics.csv")
+        t_out = "\n".join(td.summary_lines)
+        self.assertIn("24 rows x 4 cols", t_out)
+        self.assertIn("OUTLIER [L18]", t_out)
+        self.assertIn("DEGRADED", t_out)
+
+        md_table = "\n".join(
+            ["| id | env | active |", "| --- | --- | --- |"]
+            + [f"| r{i} | prod | {'false' if i == 9 else 'true'} |" for i in range(1, 15)]
+        )
+        self.assertEqual(detect_content_type(md_table), "table")
+
+        pdf_ff = "Executive Summary\nLine A\fArchitecture Details\nLine B\fAppendix\nLine C"
+        self.assertEqual(detect_content_type(pdf_ff, source_hint="report.txt"), "pdf")
+        pd = build_structural_digest(pdf_ff, source_hint="report.txt")
+        p_out = "\n".join(pd.summary_lines)
+        self.assertIn("3 pages", p_out)
+        self.assertIn("[P1 ", p_out)
+        self.assertIn("[P2 ", p_out)
+        self.assertIn("Architecture Details", p_out)
+
+        pdf_mk = "--- Page 1 ---\nIntro text\n--- Page 2 ---\nFindings\nMore text"
+        self.assertEqual(detect_content_type(pdf_mk), "pdf")
+
+    def test_board_multigeneration_delta(self) -> None:
+        base_lines = [f"Section {i}: steady specification line content for testing." for i in range(1, 35)]
+        for v in range(1, 6):
+            lines = list(base_lines)
+            lines[v] = f"Section {v + 1}: updated in v{v} with new wording."
+            self.vault.board_set("spec", "\n".join(lines), note=f"rev {v}")
+
+        # v2, v3, v4 should all produce deltas against v5 (last 3 prior generations retained)
+        for old_v in (2, 3, 4):
+            d = self.vault.board_get("spec", since_version=old_v)
+            self.assertIn(f"DELTA v{old_v} -> v5", d)
+        # v1 is older than the 3-snapshot window -> full state with clear range note
+        old = self.vault.board_get("spec", since_version=1)
+        self.assertIn("FULL STATE (delta available for v2..v4)", old)
+
+    def test_auto_prune_enforces_max_vault_bytes(self) -> None:
+        v = UnbloatVault(root_dir=tempfile.mkdtemp(), min_fold_tokens=50, max_vault_bytes=40_000)
+        r1 = v.fold(self._big_payload("one"), label="one.txt")
+        r2 = v.fold(self._big_payload("two"), label="two.txt")
+        r3 = v.fold(self._big_payload("three"), label="three.txt")
+        self.assertTrue(r1.folded and r2.folded and r3.folded)
+        # Newest slot must always survive auto-prune, and oldest should have been evicted
+        self.assertIn(r3.slot_id, {s["slot_id"] for s in v.list_slots()})
+        self.assertGreater(r2.auto_pruned + r3.auto_pruned, 0)
+        self.assertLessEqual(v.stats()["vault_bytes"], 40_000)
+
+    def test_budget_tool_and_8k_small_context_fit(self) -> None:
+        sys.path.insert(0, str(ROOT / "benchmarks"))
+        from datasets.workloads import (
+            make_json_cluster_manifest,
+            make_microservice_log,
+            make_python_billing_module,
+        )
+
+        # Fold 3 realistic bulky artifacts (~22k+ raw tokens total) into an 8,192-token window
+        f_log = self.vault.fold(make_microservice_log(340, 194, "PG_DEADLOCK_40P01", "tx_88419c", 4750, 268, 96), label="app.log")
+        f_code = self.vault.fold(make_python_billing_module(), label="billing.py")
+        f_json = self.vault.fold(make_json_cluster_manifest(31), label="mesh.json")
+        total_raw = f_log.raw_tokens + f_code.raw_tokens + f_json.raw_tokens
+        total_digest = f_log.emitted_tokens + f_code.emitted_tokens + f_json.emitted_tokens
+        self.assertGreater(total_raw, 18_000)
+        self.assertLess(total_digest, 2_000)
+
+        b_ok = self.vault.budget(window_tokens=8192, used_tokens=total_digest + 500)
+        self.assertEqual(b_ok["status"], "OK")
+        self.assertEqual(b_ok["recommended_action"], "continue")
+        self.assertGreater(b_ok["remaining_tokens"], 5_000)
+
+        b_crit = self.vault.budget(window_tokens=8192, used_tokens=7700)
+        self.assertEqual(b_crit["status"], "CRITICAL")
+        self.assertEqual(b_crit["recommended_action"], "checkpoint_now")
+
+        srv = UnbloatMCPServer(vault=self.vault)
+        resp = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {"name": "unbloat_budget", "arguments": {"window_tokens": 8192, "used_tokens": 5500}},
+        })
+        assert resp is not None
+        parsed = json.loads(resp["result"]["content"][0]["text"])
+        self.assertEqual(parsed["status"], "CAUTION")
+        self.assertEqual(parsed["recommended_action"], "fold_new_outputs")
 
 
 if __name__ == "__main__":

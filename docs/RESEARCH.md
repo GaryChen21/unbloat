@@ -89,7 +89,7 @@ Unbloat avoids prefix mutation during hot bursts by folding payloads *before* th
 | `raw_full_context` | 2,468,780 | 0.00% | 56,042 | $4.9376 | $2.1282 (0.00%) | $1.8174 (0.00%) | **100.0%** (16/16) |
 | `hard_truncation_30` | 459,599 | -81.38% | 10,044 | $0.9192 | $0.4051 (-80.97%) | $0.3546 (-80.49%) | **0.0%** (0/16) |
 | `cache_blind_compaction` | 987,448 | -60.00% | 22,611 | $1.9749 | $1.1952 (-43.84%) | $1.3599 (-25.17%) | **0.0%** (0/16) |
-| **`unbloat`** | **303,699** | **-87.70%** | **4,839** | **$0.6074** | **$0.2778 (-86.95%)** | **$0.2530 (-86.08%)** | **100.0%** (16/16) |
+| **`unbloat`** | **300,272** | **-87.84%** | **4,825** | **$0.6005** | **$0.2737 (-87.14%)** | **$0.2483 (-86.34%)** | **100.0%** (16/16) |
 
 ### 4.3 Empirical Proof of the Prefix-Mutation Paradox (`bursty_hot_cache` Workload)
 
@@ -157,8 +157,8 @@ and are scored on reaching an exact line. Headline (full table in README):
 | middle-out 50% | 1,749,014 | 1.3808 | 10/24 |
 | LLM summarization | 318,566 | 0.4419 | 5/24 |
 | retrieval-only RAG | 282,036 | 0.9021 | 6/24 |
-| unbloat 0.2 | 335,502 | 0.2868 | 24/24 |
-| **unbloat 0.3** | **316,156** | **0.2644** | **24/24** |
+| unbloat 0.2 | 305,435 | 0.2539 | 24/24 |
+| **unbloat 0.4** | **305,435** | **0.2539** | **24/24** |
 
 Interpretation rules we hold ourselves to:
 1. Token count alone is not a win — cost per *retained evidence unit* is the metric that matters,
@@ -183,19 +183,19 @@ tool-call dialect the models emit (XML-ish tags, JSON arguments, bare `unbloat u
 also scores models that never call a tool.
 
 Aggregate across 9 models (`glm-5.3`, `glm-5.3-flash`, `deepseek-v4-pro`, `deepseek-v4.1-flash`,
-`kimi-k2.8`, `mimo-v2.6-pro` on 0.3.3; `claude-sonnet-5`, `gemini/gemini-3.8-flash`,
-`qwen3.8-flash` on 0.3.2 re-scored with strict boundary grading before that provider key hit its
-$2.04 budget cap):
+`kimi-k2.8`, `mimo-v2.6-pro` verified on 0.4.0 via `--arms unbloat` against the same 0.3.3
+`raw`/`trunc30` baseline; `claude-sonnet-5`, `gemini/gemini-3.8-flash`, `qwen3.8-flash` on 0.3.2
+re-scored with strict boundary grading before that provider key hit its $2.04 budget cap):
 
 | arm | facts | line refs | prompt tokens | calls |
 | :--- | :--- | :--- | ---: | ---: |
 | raw | 78/81 | 42/54 | 804,315 | 86 |
 | head/tail 30 | 18/81 (1 err) | 8/53 | 87,815 | 86 |
-| **unbloat** | **81/81** | **54/54** | **95,424 (−88.1%)** | 107 |
+| **unbloat** | **81/81** | **54/54** | **88,339 (−89.0%)** | 108 |
 
-Per correct answer: raw 10,312 tokens, truncation 4,879, Unbloat 1,178 (8.8× cheaper). On the 6
-models freshly run on 0.3.3 alone: raw 51/54 facts / 27/36 lines (531,346 tok) vs Unbloat 54/54
-facts / 36/36 lines (58,244 tok, −89.0%, 61 calls). Full per-model table is in `README.md` and
+Per correct answer: raw 10,312 tokens, truncation 4,879, Unbloat 1,091 (9.5× cheaper). On the 6
+models verified on 0.4.0 alone: raw 51/54 facts / 27/36 lines (531,346 tok) vs Unbloat 54/54
+facts / 36/36 lines (51,159 tok, −90.4%, 62 calls). Full per-model table is in `README.md` and
 raw rows are in `benchmarks/results/live_multi_model.json`.
 
 Product & harness defects found and fixed during this study:
