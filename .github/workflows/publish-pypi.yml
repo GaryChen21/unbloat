@@ -1,6 +1,8 @@
 name: Publish to PyPI
 
 on:
+  push:
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -9,17 +11,53 @@ permissions:
   contents: read
 
 jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      should_publish: ${{ steps.ver.outputs.should_publish }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check if current version is already published on PyPI
+        id: ver
+        shell: python
+        run: |
+          import json, os, tomllib, urllib.error, urllib.request
+          with open("pyproject.toml", "rb") as f:
+              data = tomllib.load(f)
+          name = data["project"]["name"]
+          version = data["project"]["version"]
+          published = False
+          try:
+              with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/json", timeout=15) as r:
+                  meta = json.loads(r.read().decode())
+                  published = version in (meta.get("releases") or {})
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  raise
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={version}\n")
+              out.write(f"should_publish={'false' if published else 'true'}\n")
+          print(f"{name}=={version} already on PyPI: {published}")
+
   build-and-publish:
+    needs: check-version
+    if: needs.check-version.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     environment:
       name: pypi
       url: https://pypi.org/p/unbloat
     permissions:
       id-token: write
+      contents: write
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -40,3 +78,14 @@ jobs:
 
       - name: Publish to PyPI via Trusted Publishing (OIDC)
         uses: pypa/gh-action-pypi-publish@release/v1
+
+      - name: Create GitHub Release if missing
+        if: github.event_name != 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          TAG="v${VERSION}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Unbloat ${VERSION}" --generate-notes
+          fi

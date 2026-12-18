@@ -1,0 +1,428 @@
+{
+  "study": "Study 6: Batched single-shot Antigravity Gemini 4 live parity",
+  "unbloat_version": "0.5.0",
+  "tokenizer": "tiktoken:o200k_base",
+  "timestamp_utc": "2026-12-18T11:50:26Z",
+  "protocol": "1 single-shot batched call per model containing all 3 payloads (log, code, json) and all 9 strict-graded questions. Raw payload prompt baseline is measured with the exact same tokenizer without spending extra raw-dump quota.",
+  "payload_stats": {
+    "log": {
+      "label": "worker.log",
+      "lines": 340,
+      "raw_tokens": 16261,
+      "trunc30_tokens": 1423,
+      "unbloat_focus_tokens": 1051,
+      "focus_query": "deadlock|saturat",
+      "reduction_vs_raw_pct": 93.5
+    },
+    "code": {
+      "label": "billing.py",
+      "lines": 203,
+      "raw_tokens": 2263,
+      "trunc30_tokens": 301,
+      "unbloat_focus_tokens": 664,
+      "focus_query": "REBATE_CAP|FLOOR|effective_bps",
+      "reduction_vs_raw_pct": 70.7
+    },
+    "json": {
+      "label": "mesh.json",
+      "lines": 502,
+      "raw_tokens": 3869,
+      "trunc30_tokens": 228,
+      "unbloat_focus_tokens": 386,
+      "focus_query": "fail_open.*true",
+      "reduction_vs_raw_pct": 90.0
+    }
+  },
+  "prompt_tokens_est": {
+    "raw": 22719,
+    "trunc30": 2278,
+    "unbloat_focus": 2426
+  },
+  "raw_vs_unbloat_reduction_pct": 89.3,
+  "runs": [
+    {
+      "model": "gemini-4-hydrogen-low",
+      "arm": "trunc30",
+      "calls": 1,
+      "prompt_tokens_est": 2278,
+      "usage": {
+        "input_tokens": 29909,
+        "output_tokens": 648,
+        "thinking_tokens": 520,
+        "cache_read_tokens": 0,
+        "total_tokens": 30557
+      },
+      "elapsed_s": 12.53,
+      "ok": true,
+      "error": null,
+      "score": {
+        "facts_correct": 2,
+        "facts_total": 9,
+        "lines_correct": 1,
+        "lines_total": 6,
+        "details": [
+          {
+            "task": "log.deadlock_code",
+            "answer": "NOT_IN_EXCERPT",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "40P01",
+            "expected_line": 194
+          },
+          {
+            "task": "log.txn_id",
+            "answer": "NOT_IN_EXCERPT",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "tx_88419c",
+            "expected_line": 194
+          },
+          {
+            "task": "log.saturation",
+            "answer": "NOT_IN_EXCERPT",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "96%",
+            "expected_line": 268
+          },
+          {
+            "task": "code.cap",
+            "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "MAX_REBATE_CAP_CENTS=250000",
+            "expected_line": 8
+          },
+          {
+            "task": "code.divisor",
+            "answer": "NOT_IN_EXCERPT",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "DIVISOR=1000",
+            "expected_line": 160
+          },
+          {
+            "task": "code.floor",
+            "answer": "FLOOR=10000",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "FLOOR=10000",
+            "expected_line": null
+          },
+          {
+            "task": "json.anomalous_service",
+            "answer": "NOT_IN_EXCERPT",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "SERVICE=svc_mesh_node_31",
+            "expected_line": 336
+          },
+          {
+            "task": "json.retries",
+            "answer": "NOT_IN_EXCERPT",
+            "fact_ok": false,
+            "line_ok": null,
+            "expected_needle": "RETRIES=19",
+            "expected_line": null
+          },
+          {
+            "task": "json.tls",
+            "answer": "NOT_IN_EXCERPT",
+            "fact_ok": false,
+            "line_ok": null,
+            "expected_needle": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "expected_line": null
+          }
+        ]
+      }
+    },
+    {
+      "model": "gemini-4-hydrogen-low",
+      "arm": "unbloat_focus",
+      "calls": 1,
+      "prompt_tokens_est": 2426,
+      "usage": {
+        "input_tokens": 30030,
+        "output_tokens": 426,
+        "thinking_tokens": 270,
+        "cache_read_tokens": 0,
+        "total_tokens": 30456
+      },
+      "elapsed_s": 12.72,
+      "ok": true,
+      "error": null,
+      "score": {
+        "facts_correct": 9,
+        "facts_total": 9,
+        "lines_correct": 6,
+        "lines_total": 6,
+        "details": [
+          {
+            "task": "log.deadlock_code",
+            "answer": "PG_DEADLOCK_40P01@L194",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "40P01",
+            "expected_line": 194
+          },
+          {
+            "task": "log.txn_id",
+            "answer": "tx_88419c@L194",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "tx_88419c",
+            "expected_line": 194
+          },
+          {
+            "task": "log.saturation",
+            "answer": "96%@L268",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "96%",
+            "expected_line": 268
+          },
+          {
+            "task": "code.cap",
+            "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "MAX_REBATE_CAP_CENTS=250000",
+            "expected_line": 8
+          },
+          {
+            "task": "code.divisor",
+            "answer": "DIVISOR=1000@L160",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "DIVISOR=1000",
+            "expected_line": 160
+          },
+          {
+            "task": "code.floor",
+            "answer": "FLOOR=10000",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "FLOOR=10000",
+            "expected_line": null
+          },
+          {
+            "task": "json.anomalous_service",
+            "answer": "SERVICE=svc_mesh_node_31@L336",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "SERVICE=svc_mesh_node_31",
+            "expected_line": 336
+          },
+          {
+            "task": "json.retries",
+            "answer": "RETRIES=19",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "RETRIES=19",
+            "expected_line": null
+          },
+          {
+            "task": "json.tls",
+            "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "expected_line": null
+          }
+        ]
+      }
+    },
+    {
+      "model": "gemini-4-neon-low",
+      "arm": "unbloat_focus",
+      "calls": 1,
+      "prompt_tokens_est": 2426,
+      "usage": {
+        "input_tokens": 29313,
+        "output_tokens": 904,
+        "thinking_tokens": 748,
+        "cache_read_tokens": 0,
+        "total_tokens": 30217
+      },
+      "elapsed_s": 15.49,
+      "ok": true,
+      "error": null,
+      "score": {
+        "facts_correct": 9,
+        "facts_total": 9,
+        "lines_correct": 6,
+        "lines_total": 6,
+        "details": [
+          {
+            "task": "log.deadlock_code",
+            "answer": "PG_DEADLOCK_40P01@L194",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "40P01",
+            "expected_line": 194
+          },
+          {
+            "task": "log.txn_id",
+            "answer": "tx_88419c@L194",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "tx_88419c",
+            "expected_line": 194
+          },
+          {
+            "task": "log.saturation",
+            "answer": "96%@L268",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "96%",
+            "expected_line": 268
+          },
+          {
+            "task": "code.cap",
+            "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "MAX_REBATE_CAP_CENTS=250000",
+            "expected_line": 8
+          },
+          {
+            "task": "code.divisor",
+            "answer": "DIVISOR=1000@L160",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "DIVISOR=1000",
+            "expected_line": 160
+          },
+          {
+            "task": "code.floor",
+            "answer": "FLOOR=10000",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "FLOOR=10000",
+            "expected_line": null
+          },
+          {
+            "task": "json.anomalous_service",
+            "answer": "SERVICE=svc_mesh_node_31@L336",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "SERVICE=svc_mesh_node_31",
+            "expected_line": 336
+          },
+          {
+            "task": "json.retries",
+            "answer": "RETRIES=19",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "RETRIES=19",
+            "expected_line": null
+          },
+          {
+            "task": "json.tls",
+            "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "expected_line": null
+          }
+        ]
+      }
+    },
+    {
+      "model": "gemini-4-carbon-low",
+      "arm": "unbloat_focus",
+      "calls": 1,
+      "prompt_tokens_est": 2426,
+      "usage": {
+        "input_tokens": 29325,
+        "output_tokens": 156,
+        "thinking_tokens": 0,
+        "cache_read_tokens": 0,
+        "total_tokens": 29481
+      },
+      "elapsed_s": 12.04,
+      "ok": true,
+      "error": null,
+      "score": {
+        "facts_correct": 9,
+        "facts_total": 9,
+        "lines_correct": 6,
+        "lines_total": 6,
+        "details": [
+          {
+            "task": "log.deadlock_code",
+            "answer": "PG_DEADLOCK_40P01@L194",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "40P01",
+            "expected_line": 194
+          },
+          {
+            "task": "log.txn_id",
+            "answer": "tx_88419c@L194",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "tx_88419c",
+            "expected_line": 194
+          },
+          {
+            "task": "log.saturation",
+            "answer": "96%@L268",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "96%",
+            "expected_line": 268
+          },
+          {
+            "task": "code.cap",
+            "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "MAX_REBATE_CAP_CENTS=250000",
+            "expected_line": 8
+          },
+          {
+            "task": "code.divisor",
+            "answer": "DIVISOR=1000@L160",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "DIVISOR=1000",
+            "expected_line": 160
+          },
+          {
+            "task": "code.floor",
+            "answer": "FLOOR=10000",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "FLOOR=10000",
+            "expected_line": null
+          },
+          {
+            "task": "json.anomalous_service",
+            "answer": "SERVICE=svc_mesh_node_31@L336",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "SERVICE=svc_mesh_node_31",
+            "expected_line": 336
+          },
+          {
+            "task": "json.retries",
+            "answer": "RETRIES=19",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "RETRIES=19",
+            "expected_line": null
+          },
+          {
+            "task": "json.tls",
+            "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "expected_line": null
+          }
+        ]
+      }
+    }
+  ]
+}

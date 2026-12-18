@@ -216,3 +216,26 @@ Not measured / incomplete: `gpt-5.4-mini` (0.3.2 run exposed defect #5; 0.3.3 re
 provider `budget_exceeded`), `kimi-k3` and `grok-4.7` (`model_disabled` on primary key,
 `budget_exceeded` on secondary key), and `claude-opus-5`, `gpt-5.6`, `gemini-4-argon`
 (`model_disabled`). The harness is endpoint-agnostic; add them with `--models --merge`.
+
+---
+
+## Study 6: Batched Single-Shot Parity on Google Antigravity Gemini 4 (`0.5.0`)
+
+To validate Unbloat 0.5.0's single-shot `fold(focus=...)` feature on the Gemini 4 family while
+minimizing quota, `benchmarks/live_antigravity_gemini4.py` packs all three Study 5 payloads
+(340-line `worker.log`, 203-line `billing.py`, 502-line `mesh.json`) and all 9 strict-graded
+questions into **one** batched `agy -p --output-format json` call per model at `-low` effort.
+Focus queries are derived strictly from question keywords (`deadlock|saturat`,
+`REBATE_CAP|FLOOR|effective_bps`, `fail_open.*true`).
+
+Per-payload token sizes (`tiktoken:o200k_base`):
+- `worker.log` (340 lines): 16,261 raw → 1,423 `trunc30` → **1,051** `fold+focus` (−93.5%)
+- `billing.py` (203 lines): 2,263 raw → 301 `trunc30` → **664** `fold+focus` (−70.7%)
+- `mesh.json` (502 lines): 3,869 raw → 228 `trunc30` → **386** `fold+focus` (−90.0%)
+- Full batched prompt (including instructions & 9 questions): **22,719** raw → 2,278 `trunc30` → **2,426** `fold+focus` (**−89.3%**).
+
+Live results (`benchmarks/results/live_antigravity_gemini4.json`):
+- `gemini-4-hydrogen-low` (`trunc30`): 2/9 facts, 1/6 lines, 12.53s (server usage: 29,909 input incl. fixed ~27k `agy` system envelope, 520 thinking, 648 output).
+- `gemini-4-hydrogen-low` (`unbloat_focus`): **9/9 facts, 6/6 lines**, 12.72s (30,030 input, 270 thinking, 426 output).
+- `gemini-4-neon-low` (`unbloat_focus`): **9/9 facts, 6/6 lines**, 15.49s (29,313 input, 748 thinking, 904 output).
+- `gemini-4-carbon-low` (`unbloat_focus`): **9/9 facts, 6/6 lines**, 12.04s (29,325 input, 0 thinking, 156 output).

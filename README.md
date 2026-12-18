@@ -3,6 +3,7 @@
 > **Don't cut your AI's context window with scissors. Unbloat it — losslessly.**  
 > **67.7% – 90.4% fewer input tokens** · **100.0% reasoning & accuracy parity** · **5-minute prompt-cache aware** · **Zero required dependencies**
 
+[![PyPI version](https://img.shields.io/pypi/v/unbloat.svg?color=10b981)](https://pypi.org/project/unbloat/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](./pyproject.toml)
 [![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%202025--03--26-00A67E.svg)](./mcp_config.json)
@@ -12,20 +13,46 @@
 
 Works with **Claude Code, Google Antigravity, Cursor, Codex, Gemini CLI, Claude Desktop, Windsurf, VS Code Copilot, Cline, and Hermes**.
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/01_hero_benchmark.png" alt="Unbloat 0.5.0 Live Gemini 4 Benchmark: -89.3% prompt tokens, 100% accuracy across Hydrogen, Neon, and Carbon" width="100%" />
+</p>
+
 ---
 
-## Try It in 5 Seconds (See What You Actually Wasted)
+## Quick Setup (PyPI — 5 Seconds)
 
 ```bash
+# Install from PyPI (zero required dependencies)
+pip install unbloat
+# Optional: exact OpenAI o200k_base tokenizer accounting
+pip install "unbloat[exact]"
+
 # 1. Audit your real past sessions 100% offline (defaults to ~/.claude/projects)
 unbloat audit
 
 # 2. Wrap ANY noisy MCP server transparently — zero code changes, zero LLM cooperation needed
 unbloat proxy --label github -- npx -y @modelcontextprotocol/server-github
 
-# 3. Print ready-to-paste zero-touch hooks for Claude Code (PreToolUse + PostToolUse)
+# 3. Fold any large file/log with single-shot --focus (exact lines in 1 round-trip)
+unbloat fold worker.log --focus "deadlock|saturat"
+
+# 4. Print ready-to-paste zero-touch hooks for Claude Code (PreToolUse + PostToolUse)
 unbloat hook snippet --client claude-code
 ```
+
+### Proof in Pictures
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/03_terminal_fold_focus.png" alt="Before vs after: 16,261-token log folded to 840-token X-Ray map with exact lines" width="100%" />
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/02_strategy_cost_chart.png" alt="Study 3: Claude 5-minute cached cost vs evidence retained" width="100%" />
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/04_audit_and_proxy.png" alt="Offline session auditor and 1-line MCP proxy setup" width="100%" />
+</p>
 
 ### What's New in 0.5.0
 
@@ -230,6 +257,21 @@ Failure modes this study caught and fixed (worth knowing before you trust a benc
 
 The harness takes any OpenAI-compatible endpoint; add any model with `--models` and `--merge`.
 
+### Study 6: Live Single-Shot Parity on Google Antigravity Gemini 4 (`Hydrogen`, `Neon`, `Carbon`)
+
+Using the **exact same 3 payloads** (340-line log, 203-line Python billing module, 502-line JSON mesh manifest), **9 strict-graded forensic questions**, and **alphanumeric-boundary grader** from Study 5, we batched all 3 Unbloat 0.5.0 `fold(focus=...)` digests into **1 single-shot call per model** via `agy -p --output-format json` (`-low` effort). Focus queries were derived strictly from question keywords (`deadlock|saturat`, `REBATE_CAP|FLOOR|effective_bps`, `fail_open.*true`) — never the answers.
+
+| Model | Arm | Facts correct | Line refs correct | User prompt tokens (`o200k_base`) | Server total `input_tokens`\* | Calls | Latency |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Raw baseline *(exact payload)* | `raw` | — | — | **22,719** | — | — | — |
+| `gemini-4-hydrogen-low` | `trunc30` | 2/9 (22.2%) | 1/6 (16.7%) | 2,278 (−90.0%) | 29,909 *(520 think)* | 1 | 12.5s |
+| `gemini-4-hydrogen-low` | **`unbloat 0.5 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,426 (−89.3%)** | 30,030 *(270 think)* | **1** | 12.7s |
+| `gemini-4-neon-low` | **`unbloat 0.5 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,426 (−89.3%)** | 29,313 *(748 think)* | **1** | 15.5s |
+| `gemini-4-carbon-low` | **`unbloat 0.5 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,426 (−89.3%)** | 29,325 *(0 think)* | **1** | 12.0s |
+| **All three Gemini 4 models** | **`unbloat 0.5 (focus)`** | **27/27 (100%)** | **18/18 (100%)** | **2,426 / model (−89.3%)** | — | **3 total** | — |
+
+*\*`agy -p` includes Antigravity's fixed ~27k-token agent system prompt and tool definitions in `usage.input_tokens` on every call; notice `unbloat` added only `+121` actual billed tokens vs `trunc30` on `gemini-4-hydrogen-low` (30,030 vs 29,909, matching the `+148` `o200k_base` delta) while jumping from **2/9 → 9/9** facts, **1/6 → 6/6** line refs, and cutting `thinking_tokens` from **520 → 270** (−48%). The raw 22,719-token payload baseline was measured with the exact same tokenizer without burning extra raw-dump quota. Reproduce via `python benchmarks/live_antigravity_gemini4.py` (raw JSON: [`benchmarks/results/live_antigravity_gemini4.json`](./benchmarks/results/live_antigravity_gemini4.json)).*
+
 ## Model Portability (why this is not tied to one vendor)
 
 Unbloat is deliberately boring at the interface layer, which is what makes it portable:
@@ -271,21 +313,28 @@ flowchart LR
 
 ## Quick Install (Plug Into Any AI Agent)
 
-### Option A: Universal Agent Skill (`npx skills`)
+### Option A: PyPI (Recommended for CLI, MCP Proxy, Hooks & Audit)
+```bash
+pip install unbloat
+# Optional exact OpenAI o200k_base BPE counter:
+pip install "unbloat[exact]"
+```
+
+### Option B: Universal Agent Skill (`npx skills`)
 Installs the self-contained skill + bundled zero-dependency Python runner into Claude Code, Cursor, Antigravity, Codex, Windsurf, Cline, and Gemini CLI:
 
 ```bash
 npx skills add GaryChen21/unbloat
 ```
 
-### Option B: Direct Multi-Agent Installer (`npx`)
+### Option C: Direct Multi-Agent Installer (`npx`)
 ```bash
 git clone https://github.com/GaryChen21/unbloat.git
 cd unbloat
 node bin/unbloat.mjs install
 ```
 
-### Option C: Native Plugin Doors
+### Option D: Native Plugin Doors
 - **Google Antigravity:**
   ```bash
   agy plugin install https://github.com/GaryChen21/unbloat
@@ -294,11 +343,9 @@ node bin/unbloat.mjs install
   ```bash
   claude mcp add unbloat -- python -m unbloat.cli mcp
   ```
-- **Python CLI (`unbloat`):**
+- **From source (editable):**
   ```bash
-  pip install .
-  # Optional exact OpenAI o200k_base BPE counter:
-  pip install ".[exact]"
+  pip install -e ".[exact]"
   ```
 
 ---

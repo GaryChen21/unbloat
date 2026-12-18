@@ -9,7 +9,7 @@ description: >-
 license: MIT
 metadata:
   author: GaryChen21
-  version: "0.5.0"
+  version: "0.5.1"
   tags: "Context Engineering, Token Optimization, Prompt Caching, MCP, Lossless Folding"
 ---
 
