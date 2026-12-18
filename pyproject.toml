@@ -41,7 +41,6 @@ bench = ["tiktoken>=0.7.0", "httpx>=0.27.0"]
 
 [project.scripts]
 unbloat = "unbloat.cli:main"
-unbloat = "unbloat.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/GaryChen21/unbloat"
