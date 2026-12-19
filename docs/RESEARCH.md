@@ -231,13 +231,13 @@ Per-payload token sizes (`tiktoken:o200k_base`):
 - `mesh.json` (502 lines): 3,869 raw → 228 `trunc30` → **386** `fold+focus` (−90.0%)
 - Full batched prompt (including instructions & 9 questions): **22,719** raw → 2,278 `trunc30` → **2,426** `fold+focus` (**−89.3%**).
 
-Live results (`benchmarks/results/live_antigravity_gemini4.json`):
-- `gemini-4-hydrogen-low` (`trunc30`): 2/9 facts, 1/6 lines, 12.53s (29,909 input incl. fixed ~27k host CLI system envelope, 520 thinking, 648 output).
-- `gemini-4-hydrogen-low` (`unbloat_focus`): **9/9 facts, 6/6 lines**, 12.72s (30,030 input, 270 thinking, 426 output).
-- `gemini-4-neon-low` (`trunc30`): 2/9 facts, 1/6 lines, 19.44s (29,193 input, 928 thinking, 1,014 output).
-- `gemini-4-neon-low` (`unbloat_focus`): **9/9 facts, 6/6 lines**, 15.49s (29,313 input, 748 thinking, 904 output).
-- `gemini-4-carbon-low` (`trunc30`): 2/9 facts, 1/6 lines, 11.51s (29,207 input, 0 thinking, 125 output).
-- `gemini-4-carbon-low` (`unbloat_focus`): **9/9 facts, 6/6 lines**, 12.04s (29,325 input, 0 thinking, 156 output).
+Live results (`benchmarks/results/live_single_shot_parity.json`, medium reasoning effort, 0.6.0):
+- `gemini-4-hydrogen-medium` (`trunc30`): 2/9 facts, 1/6 lines, 14.23s (30,106 input incl. fixed ~27k host CLI system envelope, 1,147 thinking, 1,324 output).
+- `gemini-4-hydrogen-medium` (`unbloat_focus`): **9/9 facts, 6/6 lines**, 15.11s (30,251 input, 1,213 thinking, 1,369 output).
+- `gemini-4-neon-medium` (`trunc30`): 2/9 facts, 1/6 lines, 22.42s (29,400 input, 1,670 thinking, 1,756 output).
+- `gemini-4-neon-medium` (`unbloat_focus`): **9/9 facts, 6/6 lines**, 22.62s (29,539 input, 1,686 thinking, 1,842 output).
+- `gemini-4-carbon-medium` (`trunc30`): 4/9 facts, 1/6 lines, 41.15s (29,398 input, 2,439 thinking, 2,589 output).
+- `gemini-4-carbon-medium` (`unbloat_focus`): **9/9 facts, 6/6 lines**, 24.87s (29,540 input, 1,348 thinking, 1,504 output).
 
 ---
 

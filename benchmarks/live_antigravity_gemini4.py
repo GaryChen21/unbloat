@@ -109,7 +109,7 @@ def build_batched_prompts() -> dict[str, Any]:
 def call_agy(model: str, prompt: str, timeout_s: int = 120) -> dict[str, Any]:
     """Invoke `agy -p` once with zero tool expansion and return parsed output + latency."""
     started = time.time()
-    with tempfile.TemporaryDirectory() as empty_cwd:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as empty_cwd:
         proc = subprocess.run(
             [
                 "agy",

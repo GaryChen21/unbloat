@@ -367,16 +367,16 @@ families, not any single vendor.
 | qwen3.8-flash\* | head/tail 30 | 2/9 (1 err) | 1/5 | 6,268 | 8 |
 | qwen3.8-flash\* | **unbloat** | **9/9** | **6/6** | **8,230** | 13 |
 | *batched raw baseline†* | raw *(exact payload)* | - | - | **22,719** | 1 |
-| gemini-4-hydrogen-low† | head/tail 30 | 2/9 | 1/6 | 2,278 (−90.0%) | 1 |
-| gemini-4-hydrogen-low† | **unbloat (focus)** | **9/9** | **6/6** | **2,426 (−89.3%)** | 1 |
-| gemini-4-neon-low† | head/tail 30 | 2/9 | 1/6 | 2,278 (−90.0%) | 1 |
-| gemini-4-neon-low† | **unbloat (focus)** | **9/9** | **6/6** | **2,426 (−89.3%)** | 1 |
-| gemini-4-carbon-low† | head/tail 30 | 2/9 | 1/6 | 2,278 (−90.0%) | 1 |
-| gemini-4-carbon-low† | **unbloat (focus)** | **9/9** | **6/6** | **2,426 (−89.3%)** | 1 |
+| gemini-4-hydrogen-medium† | head/tail 30 | 2/9 | 1/6 | 2,278 (−90.0%) | 1 |
+| gemini-4-hydrogen-medium† | **unbloat (focus)** | **9/9** | **6/6** | **2,444 (−89.2%)** | 1 |
+| gemini-4-neon-medium† | head/tail 30 | 2/9 | 1/6 | 2,278 (−90.0%) | 1 |
+| gemini-4-neon-medium† | **unbloat (focus)** | **9/9** | **6/6** | **2,444 (−89.2%)** | 1 |
+| gemini-4-carbon-medium† | head/tail 30 | 4/9 | 1/6 | 2,278 (−90.0%) | 1 |
+| gemini-4-carbon-medium† | **unbloat (focus)** | **9/9** | **6/6** | **2,444 (−89.2%)** | 1 |
 | **Nine per-question (7 vendors)** | raw | 78/81 | 42/54 | **804,315** | 86 |
 | **Nine per-question (7 vendors)** | head/tail 30 | 18/81 (1 err) | 8/53 | 87,815 | 86 |
 | **Nine per-question (7 vendors)** | **unbloat** | **81/81** | **54/54** | **88,339 (−89.0%)** | 108 |
-| **All twelve (incl. † batched)** | head/tail 30 | 24/108 (22.2%) | 11/71 (15.5%) | *see †* | 89 |
+| **All twelve (incl. † batched)** | head/tail 30 | 26/108 (24.1%) | 11/71 (15.5%) | *see †* | 89 |
 | **All twelve (incl. † batched)** | **unbloat** | **108/108 (100%)** | **72/72 (100%)** | *see †* | **111** |
 
 *\*The six primary models ran the `unbloat` arm on 0.4.0 (`--arms unbloat`, reusing the identical
@@ -387,10 +387,10 @@ models verified on 0.4.0, totals are: raw 51/54 facts / 27/36 lines (531,346 tok
 54/54 facts / 36/36 lines (**51,159 tok, −90.4%**, 62 calls, down **−24.2%** on the 4 original
 baseline models, 44,997 → 34,091, compared to 0.3.2).*
 
-*†The three rows marked `†` ran on Unbloat 0.5.0 using the **batched single-shot** `fold(focus=...)`
+*†The three rows marked `†` ran on Unbloat 0.6.0 at **medium** reasoning effort using the **batched single-shot** `fold(focus=...)`
 protocol (all 3 payloads and all 9 strict-graded questions in 1 call per model, rather than 9
 separate per-question calls; user prompt tokens measured with `tiktoken:o200k_base` against the
-22,719-token batched raw baseline = **−89.3%**, excluding the fixed ~27k host CLI system prompt).
+22,719-token batched raw baseline = **−89.2%**, excluding the fixed ~27k host CLI system prompt).
 Their token counts are therefore not summed into the per-question 9-model total above. Full details
 and server-reported usage are in **Study 6** below.*
 
@@ -427,23 +427,23 @@ Failure modes this study caught and fixed (worth knowing before you trust a benc
 
 The harness takes any OpenAI-compatible endpoint; add any model with `--models` and `--merge`.
 
-### Study 6: Single-Shot `fold(focus=...)` Parity (0.5.0)
+### Study 6: Single-Shot `fold(focus=...)` Parity (Medium Effort, 0.6.0)
 
-Using the **exact same 3 payloads** (340-line log, 203-line Python billing module, 502-line JSON mesh manifest), **9 strict-graded forensic questions**, and **alphanumeric-boundary grader** from Study 5, we batched all 3 Unbloat 0.5.0 `fold(focus=...)` digests into **1 single-shot call per model** via `agy -p --output-format json` (`-low` effort). Focus queries were derived strictly from question keywords (`deadlock|saturat`, `REBATE_CAP|FLOOR|effective_bps`, `fail_open.*true`), never the answers.
+Using the **exact same 3 payloads** (340-line log, 203-line Python billing module, 502-line JSON mesh manifest), **9 strict-graded forensic questions**, and **alphanumeric-boundary grader** from Study 5, we batched all 3 Unbloat 0.6.0 `fold(focus=...)` digests into **1 single-shot call per model** at **medium** reasoning effort. Focus queries were derived strictly from question keywords (`deadlock|saturat`, `REBATE_CAP|FLOOR|effective_bps`, `fail_open.*true`), never the answers.
 
 | Model | Arm | Facts correct | Line refs correct | User prompt tokens (`o200k_base`) | Server total `input_tokens`\* | Calls | Latency |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Raw baseline *(exact payload)* | `raw` | - | - | **22,719** | - | - | - |
-| `gemini-4-hydrogen-low` | `head/tail 30` | 2/9 (22.2%) | 1/6 (16.7%) | 2,278 (−90.0%) | 29,909 *(520 think)* | 1 | 12.5s |
-| `gemini-4-hydrogen-low` | **`unbloat 0.5 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,426 (−89.3%)** | 30,030 *(270 think)* | **1** | 12.7s |
-| `gemini-4-neon-low` | `head/tail 30` | 2/9 (22.2%) | 1/6 (16.7%) | 2,278 (−90.0%) | 29,193 *(928 think)* | 1 | 19.4s |
-| `gemini-4-neon-low` | **`unbloat 0.5 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,426 (−89.3%)** | 29,313 *(748 think)* | **1** | 15.5s |
-| `gemini-4-carbon-low` | `head/tail 30` | 2/9 (22.2%) | 1/6 (16.7%) | 2,278 (−90.0%) | 29,207 *(0 think)* | 1 | 11.5s |
-| `gemini-4-carbon-low` | **`unbloat 0.5 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,426 (−89.3%)** | 29,325 *(0 think)* | **1** | 12.0s |
-| **All three (combined)** | `head/tail 30` | 6/27 (22.2%) | 3/18 (16.7%) | 2,278 / model (−90.0%) | - | 3 total | - |
-| **All three (combined)** | **`unbloat 0.5 (focus)`** | **27/27 (100%)** | **18/18 (100%)** | **2,426 / model (−89.3%)** | - | **3 total** | - |
+| `gemini-4-hydrogen-medium` | `head/tail 30` | 2/9 (22.2%) | 1/6 (16.7%) | 2,278 (−90.0%) | 30,106 *(1,147 think)* | 1 | 14.2s |
+| `gemini-4-hydrogen-medium` | **`unbloat 0.6 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,444 (−89.2%)** | 30,251 *(1,213 think)* | **1** | 15.1s |
+| `gemini-4-neon-medium` | `head/tail 30` | 2/9 (22.2%) | 1/6 (16.7%) | 2,278 (−90.0%) | 29,400 *(1,670 think)* | 1 | 22.4s |
+| `gemini-4-neon-medium` | **`unbloat 0.6 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,444 (−89.2%)** | 29,539 *(1,686 think)* | **1** | 22.6s |
+| `gemini-4-carbon-medium` | `head/tail 30` | 4/9 (44.4%) | 1/6 (16.7%) | 2,278 (−90.0%) | 29,398 *(2,439 think)* | 1 | 41.2s |
+| `gemini-4-carbon-medium` | **`unbloat 0.6 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,444 (−89.2%)** | 29,540 *(1,348 think)* | **1** | **24.9s** |
+| **All three (combined)** | `head/tail 30` | 8/27 (29.6%) | 3/18 (16.7%) | 2,278 / model (−90.0%) | - | 3 total | - |
+| **All three (combined)** | **`unbloat 0.6 (focus)`** | **27/27 (100%)** | **18/18 (100%)** | **2,444 / model (−89.2%)** | - | **3 total** | - |
 
-*\*The host CLI (`agy -p`) includes a fixed ~27k-token agent system prompt and tool definitions in `usage.input_tokens` on every call; `unbloat` added only `+118` to `+121` actual billed input tokens over `head/tail 30` across all three models (matching the `+148` `o200k_base` delta) while jumping from **6/27 → 27/27** facts, **3/18 → 18/18** line refs, and cutting `thinking_tokens` on both Hydrogen (520 → 270) and Neon (928 → 748, also 3.9s faster). The raw 22,719-token payload baseline was measured with the exact same tokenizer without burning extra raw-dump quota. Reproduce via `python benchmarks/live_antigravity_gemini4.py` (raw JSON: [`benchmarks/results/live_antigravity_gemini4.json`](./benchmarks/results/live_antigravity_gemini4.json)).*
+*\*The host CLI (`agy -p`) includes a fixed ~27k-token agent system prompt and tool definitions in `usage.input_tokens` on every call; `unbloat` added only `+139` to `+145` actual billed input tokens over `head/tail 30` across all three medium-effort models (matching the `+166` `o200k_base` delta) while jumping from **8/27 → 27/27** facts and **3/18 → 18/18** line refs. On `gemini-4-carbon-medium`, Unbloat also cut `thinking_tokens` by **−44.7%** (2,439 → 1,348) and latency by **16.3s** (41.2s → 24.9s) because the model did not spin searching truncated context. Reproduce via `python benchmarks/live_single_shot_parity.py` (raw JSON: [`benchmarks/results/live_single_shot_parity.json`](./benchmarks/results/live_single_shot_parity.json)).*
 
 ## Model Portability (why this is not tied to one vendor)
 

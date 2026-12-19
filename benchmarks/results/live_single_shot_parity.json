@@ -1,0 +1,620 @@
+{
+  "study": "Study 6: Multi-vendor single-shot fold(focus=...) parity (medium effort)",
+  "unbloat_version": "0.7.0",
+  "tokenizer": "tiktoken:o200k_base",
+  "timestamp_utc": "2026-12-19T02:59:53Z",
+  "protocol": "2 symmetric single-shot batched calls per model (head/tail 30 vs unbloat focus) at medium reasoning effort, covering all 3 Study 5 payloads and all 9 strict-graded forensic questions.",
+  "payload_stats": {
+    "log": {
+      "label": "worker.log",
+      "lines": 340,
+      "raw_tokens": 16261,
+      "trunc30_tokens": 1423,
+      "unbloat_focus_tokens": 1051,
+      "focus_query": "deadlock|saturat",
+      "reduction_vs_raw_pct": 93.5
+    },
+    "code": {
+      "label": "billing.py",
+      "lines": 203,
+      "raw_tokens": 2263,
+      "trunc30_tokens": 301,
+      "unbloat_focus_tokens": 682,
+      "focus_query": "REBATE_CAP|FLOOR|effective_bps",
+      "reduction_vs_raw_pct": 69.9
+    },
+    "json": {
+      "label": "mesh.json",
+      "lines": 502,
+      "raw_tokens": 3869,
+      "trunc30_tokens": 228,
+      "unbloat_focus_tokens": 386,
+      "focus_query": "fail_open.*true",
+      "reduction_vs_raw_pct": 90.0
+    }
+  },
+  "prompt_tokens_est": {
+    "raw": 22719,
+    "trunc30": 2278,
+    "unbloat_focus": 2444
+  },
+  "raw_vs_unbloat_reduction_pct": 89.2,
+  "runs": [
+    {
+      "model": "gemini-4-hydrogen-medium",
+      "arm": "trunc30",
+      "calls": 1,
+      "prompt_tokens_est": 2278,
+      "usage": {
+        "input_tokens": 30106,
+        "output_tokens": 1324,
+        "thinking_tokens": 1147,
+        "cache_read_tokens": 0,
+        "total_tokens": 31430
+      },
+      "elapsed_s": 14.23,
+      "ok": true,
+      "error": null,
+      "score": {
+        "facts_correct": 2,
+        "facts_total": 9,
+        "lines_correct": 1,
+        "lines_total": 6,
+        "details": [
+          {
+            "task": "log.deadlock_code",
+            "answer": "NOT_IN_EXCERPT (truncated in worker.log)",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "40P01",
+            "expected_line": 194
+          },
+          {
+            "task": "log.txn_id",
+            "answer": "NOT_IN_EXCERPT (truncated in worker.log)",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "tx_88419c",
+            "expected_line": 194
+          },
+          {
+            "task": "log.saturation",
+            "answer": "NOT_IN_EXCERPT (truncated in worker.log)",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "96%",
+            "expected_line": 268
+          },
+          {
+            "task": "code.cap",
+            "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "MAX_REBATE_CAP_CENTS=250000",
+            "expected_line": 8
+          },
+          {
+            "task": "code.divisor",
+            "answer": "NOT_IN_EXCERPT (truncated in billing.py)",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "DIVISOR=1000",
+            "expected_line": 160
+          },
+          {
+            "task": "code.floor",
+            "answer": "FLOOR=10000",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "FLOOR=10000",
+            "expected_line": null
+          },
+          {
+            "task": "json.anomalous_service",
+            "answer": "NOT_IN_EXCERPT (truncated in mesh.json)",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "SERVICE=svc_mesh_node_31",
+            "expected_line": 336
+          },
+          {
+            "task": "json.retries",
+            "answer": "NOT_IN_EXCERPT (truncated in mesh.json)",
+            "fact_ok": false,
+            "line_ok": null,
+            "expected_needle": "RETRIES=19",
+            "expected_line": null
+          },
+          {
+            "task": "json.tls",
+            "answer": "NOT_IN_EXCERPT (truncated in mesh.json)",
+            "fact_ok": false,
+            "line_ok": null,
+            "expected_needle": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "expected_line": null
+          }
+        ]
+      }
+    },
+    {
+      "model": "gemini-4-hydrogen-medium",
+      "arm": "unbloat_focus",
+      "calls": 1,
+      "prompt_tokens_est": 2444,
+      "usage": {
+        "input_tokens": 30251,
+        "output_tokens": 1369,
+        "thinking_tokens": 1213,
+        "cache_read_tokens": 0,
+        "total_tokens": 31620
+      },
+      "elapsed_s": 15.11,
+      "ok": true,
+      "error": null,
+      "score": {
+        "facts_correct": 9,
+        "facts_total": 9,
+        "lines_correct": 6,
+        "lines_total": 6,
+        "details": [
+          {
+            "task": "log.deadlock_code",
+            "answer": "PG_DEADLOCK_40P01@L194",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "40P01",
+            "expected_line": 194
+          },
+          {
+            "task": "log.txn_id",
+            "answer": "tx_88419c@L194",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "tx_88419c",
+            "expected_line": 194
+          },
+          {
+            "task": "log.saturation",
+            "answer": "96%@L268",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "96%",
+            "expected_line": 268
+          },
+          {
+            "task": "code.cap",
+            "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "MAX_REBATE_CAP_CENTS=250000",
+            "expected_line": 8
+          },
+          {
+            "task": "code.divisor",
+            "answer": "DIVISOR=1000@L160",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "DIVISOR=1000",
+            "expected_line": 160
+          },
+          {
+            "task": "code.floor",
+            "answer": "FLOOR=10000",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "FLOOR=10000",
+            "expected_line": null
+          },
+          {
+            "task": "json.anomalous_service",
+            "answer": "SERVICE=svc_mesh_node_31@L336",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "SERVICE=svc_mesh_node_31",
+            "expected_line": 336
+          },
+          {
+            "task": "json.retries",
+            "answer": "RETRIES=19",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "RETRIES=19",
+            "expected_line": null
+          },
+          {
+            "task": "json.tls",
+            "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "expected_line": null
+          }
+        ]
+      }
+    },
+    {
+      "model": "gemini-4-neon-medium",
+      "arm": "trunc30",
+      "calls": 1,
+      "prompt_tokens_est": 2278,
+      "usage": {
+        "input_tokens": 29400,
+        "output_tokens": 1756,
+        "thinking_tokens": 1670,
+        "cache_read_tokens": 0,
+        "total_tokens": 31156
+      },
+      "elapsed_s": 22.42,
+      "ok": true,
+      "error": null,
+      "score": {
+        "facts_correct": 2,
+        "facts_total": 9,
+        "lines_correct": 1,
+        "lines_total": 6,
+        "details": [
+          {
+            "task": "log.deadlock_code",
+            "answer": "UNKNOWN",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "40P01",
+            "expected_line": 194
+          },
+          {
+            "task": "log.txn_id",
+            "answer": "UNKNOWN",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "tx_88419c",
+            "expected_line": 194
+          },
+          {
+            "task": "log.saturation",
+            "answer": "UNKNOWN",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "96%",
+            "expected_line": 268
+          },
+          {
+            "task": "code.cap",
+            "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "MAX_REBATE_CAP_CENTS=250000",
+            "expected_line": 8
+          },
+          {
+            "task": "code.divisor",
+            "answer": "UNKNOWN",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "DIVISOR=1000",
+            "expected_line": 160
+          },
+          {
+            "task": "code.floor",
+            "answer": "FLOOR=10000",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "FLOOR=10000",
+            "expected_line": null
+          },
+          {
+            "task": "json.anomalous_service",
+            "answer": "UNKNOWN",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "SERVICE=svc_mesh_node_31",
+            "expected_line": 336
+          },
+          {
+            "task": "json.retries",
+            "answer": "UNKNOWN",
+            "fact_ok": false,
+            "line_ok": null,
+            "expected_needle": "RETRIES=19",
+            "expected_line": null
+          },
+          {
+            "task": "json.tls",
+            "answer": "UNKNOWN",
+            "fact_ok": false,
+            "line_ok": null,
+            "expected_needle": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "expected_line": null
+          }
+        ]
+      }
+    },
+    {
+      "model": "gemini-4-neon-medium",
+      "arm": "unbloat_focus",
+      "calls": 1,
+      "prompt_tokens_est": 2444,
+      "usage": {
+        "input_tokens": 29539,
+        "output_tokens": 1842,
+        "thinking_tokens": 1686,
+        "cache_read_tokens": 0,
+        "total_tokens": 31381
+      },
+      "elapsed_s": 22.62,
+      "ok": true,
+      "error": null,
+      "score": {
+        "facts_correct": 9,
+        "facts_total": 9,
+        "lines_correct": 6,
+        "lines_total": 6,
+        "details": [
+          {
+            "task": "log.deadlock_code",
+            "answer": "PG_DEADLOCK_40P01@L194",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "40P01",
+            "expected_line": 194
+          },
+          {
+            "task": "log.txn_id",
+            "answer": "tx_88419c@L194",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "tx_88419c",
+            "expected_line": 194
+          },
+          {
+            "task": "log.saturation",
+            "answer": "96%@L268",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "96%",
+            "expected_line": 268
+          },
+          {
+            "task": "code.cap",
+            "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "MAX_REBATE_CAP_CENTS=250000",
+            "expected_line": 8
+          },
+          {
+            "task": "code.divisor",
+            "answer": "DIVISOR=1000@L160",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "DIVISOR=1000",
+            "expected_line": 160
+          },
+          {
+            "task": "code.floor",
+            "answer": "FLOOR=10000",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "FLOOR=10000",
+            "expected_line": null
+          },
+          {
+            "task": "json.anomalous_service",
+            "answer": "SERVICE=svc_mesh_node_31@L336",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "SERVICE=svc_mesh_node_31",
+            "expected_line": 336
+          },
+          {
+            "task": "json.retries",
+            "answer": "RETRIES=19",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "RETRIES=19",
+            "expected_line": null
+          },
+          {
+            "task": "json.tls",
+            "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "expected_line": null
+          }
+        ]
+      }
+    },
+    {
+      "model": "gemini-4-carbon-medium",
+      "arm": "trunc30",
+      "calls": 1,
+      "prompt_tokens_est": 2278,
+      "usage": {
+        "input_tokens": 29398,
+        "output_tokens": 2589,
+        "thinking_tokens": 2439,
+        "cache_read_tokens": 0,
+        "total_tokens": 31987
+      },
+      "elapsed_s": 41.15,
+      "ok": true,
+      "error": null,
+      "score": {
+        "facts_correct": 4,
+        "facts_total": 9,
+        "lines_correct": 1,
+        "lines_total": 6,
+        "details": [
+          {
+            "task": "log.deadlock_code",
+            "answer": "40P01@L171",
+            "fact_ok": true,
+            "line_ok": false,
+            "expected_needle": "40P01",
+            "expected_line": 194
+          },
+          {
+            "task": "log.txn_id",
+            "answer": "txn_884210@L171",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "tx_88419c",
+            "expected_line": 194
+          },
+          {
+            "task": "log.saturation",
+            "answer": "96%@L172",
+            "fact_ok": true,
+            "line_ok": false,
+            "expected_needle": "96%",
+            "expected_line": 268
+          },
+          {
+            "task": "code.cap",
+            "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "MAX_REBATE_CAP_CENTS=250000",
+            "expected_line": 8
+          },
+          {
+            "task": "code.divisor",
+            "answer": "DIVISOR=10000@L54",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "DIVISOR=1000",
+            "expected_line": 160
+          },
+          {
+            "task": "code.floor",
+            "answer": "FLOOR=10000",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "FLOOR=10000",
+            "expected_line": null
+          },
+          {
+            "task": "json.anomalous_service",
+            "answer": "SERVICE=svc_mesh_node_14@L175",
+            "fact_ok": false,
+            "line_ok": false,
+            "expected_needle": "SERVICE=svc_mesh_node_31",
+            "expected_line": 336
+          },
+          {
+            "task": "json.retries",
+            "answer": "RETRIES=0",
+            "fact_ok": false,
+            "line_ok": null,
+            "expected_needle": "RETRIES=19",
+            "expected_line": null
+          },
+          {
+            "task": "json.tls",
+            "answer": "POLICY=PLAINTEXT_FALLBACK",
+            "fact_ok": false,
+            "line_ok": null,
+            "expected_needle": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "expected_line": null
+          }
+        ]
+      }
+    },
+    {
+      "model": "gemini-4-carbon-medium",
+      "arm": "unbloat_focus",
+      "calls": 1,
+      "prompt_tokens_est": 2444,
+      "usage": {
+        "input_tokens": 29540,
+        "output_tokens": 1504,
+        "thinking_tokens": 1348,
+        "cache_read_tokens": 0,
+        "total_tokens": 31044
+      },
+      "elapsed_s": 24.87,
+      "ok": true,
+      "error": null,
+      "score": {
+        "facts_correct": 9,
+        "facts_total": 9,
+        "lines_correct": 6,
+        "lines_total": 6,
+        "details": [
+          {
+            "task": "log.deadlock_code",
+            "answer": "PG_DEADLOCK_40P01@L194",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "40P01",
+            "expected_line": 194
+          },
+          {
+            "task": "log.txn_id",
+            "answer": "tx_88419c@L194",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "tx_88419c",
+            "expected_line": 194
+          },
+          {
+            "task": "log.saturation",
+            "answer": "96%@L268",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "96%",
+            "expected_line": 268
+          },
+          {
+            "task": "code.cap",
+            "answer": "MAX_REBATE_CAP_CENTS=250000@L8",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "MAX_REBATE_CAP_CENTS=250000",
+            "expected_line": 8
+          },
+          {
+            "task": "code.divisor",
+            "answer": "DIVISOR=1000@L160",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "DIVISOR=1000",
+            "expected_line": 160
+          },
+          {
+            "task": "code.floor",
+            "answer": "FLOOR=10000",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "FLOOR=10000",
+            "expected_line": null
+          },
+          {
+            "task": "json.anomalous_service",
+            "answer": "SERVICE=svc_mesh_node_31@L336",
+            "fact_ok": true,
+            "line_ok": true,
+            "expected_needle": "SERVICE=svc_mesh_node_31",
+            "expected_line": 336
+          },
+          {
+            "task": "json.retries",
+            "answer": "RETRIES=19",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "RETRIES=19",
+            "expected_line": null
+          },
+          {
+            "task": "json.tls",
+            "answer": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "fact_ok": true,
+            "line_ok": null,
+            "expected_needle": "POLICY=PLAINTEXT_LEGACY_OVERRIDE",
+            "expected_line": null
+          }
+        ]
+      }
+    }
+  ]
+}
