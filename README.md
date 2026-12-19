@@ -1,6 +1,6 @@
 # Unbloat
 
-> **Don't cut your AI's context window with scissors. Unbloat it — losslessly.**  
+> **Don't cut your AI's context window with scissors. Unbloat it, losslessly.**  
 > **67.7% – 90.4% fewer input tokens** · **100.0% reasoning & accuracy parity** · **5-minute prompt-cache aware** · **Zero required dependencies**
 
 [![PyPI version](https://img.shields.io/pypi/v/unbloat.svg?color=10b981)](https://pypi.org/project/unbloat/)
@@ -9,13 +9,13 @@
 [![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%202025--03--26-00A67E.svg)](./mcp_config.json)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skill-Universal-orange.svg)](./skills/unbloat/SKILL.md)
 
-**Unbloat** is a **zero-touch context firewall** and universal Agent Skill (`SKILL.md`), Model Context Protocol (`MCP`) server & **transparent folding proxy**, and CLI (`unbloat`) that attacks the **90% of your AI bill caused by quadratic $O(T^2)$ input context replay**—without restricting `thinking` tokens, dumbing down prose, or losing middle-of-file evidence.
+**Unbloat** is a **zero-touch context firewall** and universal Agent Skill (`SKILL.md`), Model Context Protocol (`MCP`) server & **transparent folding proxy**, and CLI (`unbloat`) that attacks the **90% of your AI bill caused by quadratic $O(T^2)$ input context replay**, without restricting `thinking` tokens, dumbing down prose, or losing middle-of-file evidence.
 
 Works with **Claude Code, Google Antigravity, Cursor, Codex, Gemini CLI, Claude Desktop, Windsurf, VS Code Copilot, Cline, and Hermes**.
 
 ---
 
-## Quick Setup (PyPI — 5 Seconds)
+## Quick Setup (PyPI, 5 Seconds)
 
 ```bash
 # Install from PyPI (zero required dependencies)
@@ -26,7 +26,7 @@ pip install "unbloat[exact]"
 # 1. Audit your real past sessions 100% offline (defaults to ~/.claude/projects)
 unbloat audit
 
-# 2. Wrap ANY noisy MCP server transparently — zero code changes, zero LLM cooperation needed
+# 2. Wrap ANY noisy MCP server transparently (zero code changes, zero LLM cooperation needed)
 unbloat proxy --label github -- npx -y @modelcontextprotocol/server-github
 
 # 3. Fold any large file/log with single-shot --focus (exact lines in 1 round-trip)
@@ -63,7 +63,7 @@ unbloat hook snippet --client claude-code
 - **Diff-aware digests (new `diff` content type):** a unified diff is no longer outlined as
   source code (which produced 20 identical `def _check` spans and hid the actual change). The
   digest now reports files, `+/-` counts, a hunk index with exact line anchors, and a two-tier
-  **Risky Added Lines** index — permissive fallbacks (`return True`), disabled checks
+  **Risky Added Lines** index: permissive fallbacks (`return True`), disabled checks
   (`verify=False`, `csrf_exempt`), `except: pass`, `# BUG`/`# FIXME` first; `# noqa` noise is
   collapsed into one grouped counter instead of flooding the map.
 - **Test-runner digests (new `testreport` content type):** pytest / `go test` / jest / cargo
@@ -75,13 +75,13 @@ unbloat hook snippet --client claude-code
 - **`Notable Anchors` for code:** one compact line indexing `raise` / `except` / `assert` /
   `TODO` sites inside symbols, so "what can throw here?" no longer costs a full-class unfold.
 - **Study 7, a measured competitor head-to-head:** 5 payloads × 2 questions against the
-  mechanisms of Caveman, RTK, Context Mode, LLMLingua and Claude Token Optimizer — same harness,
+  mechanisms of Caveman, RTK, Context Mode, LLMLingua and Claude Token Optimizer (same harness,
   same tokens billing, accuracy measured in the same run (**−91.6% tokens, 10/10 answered** vs
   6/10, 3/10, 1/10 for the lossy arms). See the comparison table above.
 
 ### What's New in 0.6.0
 
-- **Cache-Safe HTTP/API Reverse Proxy (`unbloat api-proxy`):** Sits between *any* agent/client and upstream OpenAI or Anthropic APIs (`/v1/messages`, `/v1/chat/completions`), streaming SSE responses verbatim and never logging API keys. In `cache-safe` mode (default), it only folds brand-new trailing tool results while the 5-minute prompt cache is hot—and rewrites older bulky tool results across the entire `messages[]` array automatically once the cache cools (or immediately in `aggressive` mode; `observe` mode audits without mutating).
+- **Cache-Safe HTTP/API Reverse Proxy (`unbloat api-proxy`):** Sits between *any* agent/client and upstream OpenAI or Anthropic APIs (`/v1/messages`, `/v1/chat/completions`), streaming SSE responses verbatim and never logging API keys. In `cache-safe` mode (default), it only folds brand-new trailing tool results while the 5-minute prompt cache is hot, and rewrites older bulky tool results across the entire `messages[]` array automatically once the cache cools (or immediately in `aggressive` mode; `observe` mode audits without mutating).
 - **Byte-Exact UTF-8 Storage & `unbloat restore`:** Splits strictly on `\n` (never on exotic Unicode separators like `U+2028`/`U+0085`), preserving CRLF (`\r\n`) and trailing newlines. Run `unbloat restore <slot_id> [-o file]` to recover the exact SHA-256-identical original text.
 - **Provider-Calibrated Tokenizer:** `count_tokens(text, provider=...)` supports optional empirical multipliers for Anthropic/Claude, Gemini, OpenAI, DeepSeek, GLM, Qwen, and Kimi relative to `o200k_base`.
 - **Native Coding Agent Benchmark Arm (Study 3):** Added a fair `native_auto_truncate` arm (head-25/tail-15 inline + lossless temp file on disk + `read_file` recall) to prove Unbloat's advantage *on top of* modern agents (**−78.7% tokens, 4.1× lower cached cost**).
@@ -100,15 +100,15 @@ unbloat hook snippet --client claude-code
 
 There are five tools people usually put in the same box as Unbloat. They are all trying to
 pay for fewer tokens, but they cut **different parts of the bill** and most of them cut
-**lossily** — the text that answered the second question is gone. Claims below are quoted
+**lossily**: the text that answered the second question is gone. Claims below are quoted
 from each project's own README (retrieved 19 Dec 2026), with the link so you can check them.
 
 | Tool | What it actually cuts | Its own headline claim | Lossless? | The question it cannot answer |
 | :--- | :--- | :--- | :--- | :--- |
-| [**Caveman**](https://github.com/JuliusBrussee/caveman) (`JuliusBrussee/caveman`) | assistant prose (terse style) + `trim` lines from inputs | "42.9% cheaper" whole Claude Code sessions over 32 tasks; "397 → 76 tokens" for one test run; `trim-2` "keeps only the lines your ask needs" | **No** (trimmed lines are dropped) | "show me line 212 of that log" — after trim, it is gone |
+| [**Caveman**](https://github.com/JuliusBrussee/caveman) (`JuliusBrussee/caveman`) | assistant prose (terse style) + `trim` lines from inputs | "42.9% cheaper" whole Claude Code sessions over 32 tasks; "397 → 76 tokens" for one test run; `trim-2` "keeps only the lines your ask needs" | **No** (trimmed lines are dropped) | "show me line 212 of that log" (after trim, it is gone) |
 | [**RTK**](https://github.com/rtk-ai/rtk) (`rtk-ai/rtk`) | command output from 100+ dev commands, via a Rust CLI/hook | "up to 90% less command output"; its own README notes "a 90% cut in command output is not a 90% cut in cost" and that token counts are **estimated as `bytes / 4`** | **No** (filtered to error/summary lines) | any non-error fact: a JSON outlier, a passing test's value, a diff hunk |
-| [**Context Mode**](https://github.com/mksglu/context-mode) (`mksglu/context-mode`) | tool/MCP output — moved into a local SQLite sandbox | "median reply is 99.4% smaller" on 36 bench rows ≥10 KB | Storage lossless, **output query-gated** | questions you cannot phrase as a query; there is no verbatim line map to browse |
-| [**LLMLingua**](https://github.com/microsoft/LLMLingua) (`microsoft/LLMLingua`) | prompt tokens, pruned by a small LM's perplexity | "up to 20x compression with minimal performance loss" | **No** (by design — it deletes low-information tokens) | anything the perplexity model judged unimportant; needs a local LM |
+| [**Context Mode**](https://github.com/mksglu/context-mode) (`mksglu/context-mode`) | tool/MCP output, moved into a local SQLite sandbox | "median reply is 99.4% smaller" on 36 bench rows ≥10 KB | Storage lossless, **output query-gated** | questions you cannot phrase as a query; there is no verbatim line map to browse |
+| [**LLMLingua**](https://github.com/microsoft/LLMLingua) (`microsoft/LLMLingua`) | prompt tokens, pruned by a small LM's perplexity | "up to 20x compression with minimal performance loss" | **No** (by design, it deletes low-information tokens) | anything the perplexity model judged unimportant; needs a local LM |
 | [**Claude Token Optimizer**](https://github.com/nadimtuhin/claude-token-optimizer) (`nadimtuhin/claude-token-optimizer`) | session-startup files (`CLAUDE.md`, notes) | "startup drops from ~11,000 tokens to ~800 (93% less)" | No (notes moved to side files) | the whole recurring stream: it is a **one-time** startup saving, not per-turn |
 
 Three structural problems remain after those tools do their job:
@@ -126,7 +126,7 @@ Three structural problems remain after those tools do their job:
    re-writes (**the Prefix-Mutation Paradox**, Theorem 2 in `docs/RESEARCH.md`).
 
 Unbloat's bet is the opposite trade: **fold losslessly into a line-indexed digest, keep a
-retrieval path (`unfold` / `search`), and price the cache before compacting** — so the saving
+retrieval path (`unfold` / `search`), and price the cache before compacting**, so the saving
 is large *and* the evidence stays 100% reachable. Leaves the model's chain-of-thought
 (`thinking`) untouched.
 
@@ -136,13 +136,13 @@ is large *and* the evidence stays 100% reachable. Leaves the model's chain-of-th
   <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/05_study7_headtohead.png" alt="Study 7: tokens cut vs questions answered for raw, Caveman-style trim, RTK-style filter, Context-Mode-style offload, and Unbloat" width="100%" />
 </p>
 
-*Rendered by `benchmarks/generate_assets.py` **from the JSON the benchmark wrote** — every bar, percentage and `n/10` in that image is read out of
+*Rendered by `benchmarks/generate_assets.py` **from the JSON the benchmark wrote**: every bar, percentage and `n/10` in that image is read out of
 [`benchmarks/results/study7_ingress_headtohead.json`](./benchmarks/results/study7_ingress_headtohead.json), nothing is hand-typed. Bars use a square-root
 scale so the cheaper arms stay visible; the token counts are printed on each row.*
 
 
-Five payloads an agent actually receives — a 420-line service log, a 153-line Python module,
-a 300-record JSON manifest, a pytest run, a 243-line diff — **two questions each** (10 total).
+Five payloads an agent actually receives (a 420-line service log, a 153-line Python module,
+a 300-record JSON manifest, a pytest run, a 243-line diff), with **two questions each** (10 total).
 Q1 is the incident/anomaly question; Q2 is a follow-up about a different hidden line. Each arm
 gets the same first pass, billed once; every retrieval round-trip is billed at **24 tokens +
 the returned slice**. No arm ever sees the answer: the question text is the only input to
@@ -150,12 +150,12 @@ retrieval, and `[L…]` anchors come from the arm's own artifact.
 
 | Arm (models the tool above) | Tokens | Cut vs raw | Questions answered | Token per correct answer |
 | :--- | ---: | ---: | ---: | ---: |
-| Raw full payload (control) | 30,893 | — | **10/10 (100%)** | 3,089 |
-| `caveman_trim` — keep lines the ask overlaps (Caveman `trim-2`) | 2,162 | **−93.0%** | 1/10 (10%) | 2,162 |
-| `rtk_filter` — error/assert lines + head/tail (RTK) | 1,738 | **−94.4%** | 6/10 (60%) | 290 |
-| `context_offload` — store locally, grep top-k on query (Context Mode) | 813 | **−97.4%** | 3/10 (30%) | 271 |
-| **`unbloat_fold` — lossless digest + unfold/search** | **2,598** | **−91.6%** | **10/10 (100%)** | **260** |
-| `llmlingua` (real package) | — | *not run here* | — | — |
+| Raw full payload (control) | 30,893 | - | **10/10 (100%)** | 3,089 |
+| `caveman_trim`: keep lines the ask overlaps (Caveman `trim-2`) | 2,162 | **−93.0%** | 1/10 (10%) | 2,162 |
+| `rtk_filter`: error/assert lines + head/tail (RTK) | 1,738 | **−94.4%** | 6/10 (60%) | 290 |
+| `context_offload`: store locally, grep top-k on query (Context Mode) | 813 | **−97.4%** | 3/10 (30%) | 271 |
+| **`unbloat_fold`: lossless digest + unfold/search** | **2,598** | **−91.6%** | **10/10 (100%)** | **260** |
+| `llmlingua` (real package) | - | *not run here* | - | - |
 
 Per payload (tokens / questions answered):
 
@@ -169,11 +169,11 @@ Per payload (tokens / questions answered):
 
 How to read this honestly:
 
-- **The lossy tools are not bad — they are narrow.** `rtk_filter` answers 6/10 at 94.4% off and
+- **The lossy tools are not bad; they are narrow.** `rtk_filter` answers 6/10 at 94.4% off and
   beats Unbloat on the two error-shaped payloads (`service.log` 276 vs 657 tokens,
   `pytest_output.txt` 139 vs 179). If every question you ever ask is "which test failed",
   RTK is cheaper. That is a real result and it is in the table.
-- **The gap is the follow-up.** Q2 is a non-error fact — a cache metric, `"replicas": 5`, a
+- **The gap is the follow-up.** Q2 is a non-error fact (a cache metric, `"replicas": 5`, a
   hunk's guard line. Lossy arms answer **1/10, 6/10, 3/10** because the line no longer exists
   anywhere; Unbloat answers **10/10** because the digest points at a line number and `unfold`
   returns it verbatim. Highest compression and highest accuracy are different columns.
@@ -191,7 +191,7 @@ How to read this honestly:
 - **Not executed: LLMLingua (needs a local perplexity LM + torch) and Claude Token Optimizer
   (startup-only, no arm on this corpus).** `--with-llmlingua` runs the real package when it is
   installed; when it is not, the arm is printed as skipped rather than estimated. Arms 2–4 are
-  faithful re-implementations of documented mechanisms, **not vendor binaries** — no vendor
+  faithful re-implementations of documented mechanisms, **not vendor binaries**. No vendor
   code is bundled, and each arm is one function if you want to run the real thing.
 
 #### Verify it yourself (≈30 s, no API key, no network)
@@ -216,7 +216,7 @@ llmlingua: not installed (skipped)
 Why the numbers are trustworthy enough to screenshot:
 
 - **Deterministic.** No randomness, no wall clock, no network in any arm: a rerun produces a
-  **byte-identical** JSON (verified — `diff` of run 1 vs run 2 is empty), so the image cannot
+  **byte-identical** JSON (verified: `diff` of run 1 vs run 2 is empty), so the image cannot
   drift from the evidence.
 - **Self-checked before writing.** `_self_check()` asserts every needle sits on its declared line
   before any arm runs; the summary is re-derived from the per-case rows (token sums, answered
@@ -226,7 +226,7 @@ Why the numbers are trustworthy enough to screenshot:
   needle is known to the grader alone; a resolver that used the answer would be a cheat and is
   the first thing to check if you port the harness.
 - **It is charged for its own work.** Unbloat pays 24 tokens + the returned slice for *every*
-  unfold/search, per question — and it still lands at the lowest tokens-per-correct-answer.
+  unfold/search, per question, and it still lands at the lowest tokens-per-correct-answer.
 - **What would invalidate it:** the arms are re-implementations of documented mechanisms, not
   the vendors' binaries. If RTK's real binary recovers a line its filter dropped, or LLMLingua
   at some compression rate keeps the needles it is supposed to drop, this table changes and the
@@ -254,10 +254,10 @@ Prompt caching changes only `rate`, never `tokens_in_prefix`:
 
 Two consequences follow:
 
-1. **A cached token is cheaper, not free.** A 50,000-token prefix replayed for 20 turns at `γ = 0.10` still bills as `20 × 50,000 × 0.10 = 100,000` cached-token units. Halve the prefix and you halve that bill — the cache is a *discount on volume*, not a substitute for it.
+1. **A cached token is cheaper, not free.** A 50,000-token prefix replayed for 20 turns at `γ = 0.10` still bills as `20 × 50,000 × 0.10 = 100,000` cached-token units. Halve the prefix and you halve that bill; the cache is a *discount on volume*, not a substitute for it.
 2. **Bloat compounds quadratically.** Context of `T` tokens replayed across `N` turns bills ≈ `O(N²)` total. Cache discards the constant factor; Unbloat removes the growth term. This is why the benchmark saves 86–88% *on top of* an already-cached baseline (`$1.8174 → $0.2499` on Claude 5m cache) rather than merely trading cache hits for cache misses.
 
-Caching and folding therefore compose instead of competing: **folding decides how much needs caching, caching decides the price per token.** The only place they interact is invalidation — rewriting an early prefix while the cache is hot throws away a 75–90% discount, which is exactly what `unbloat_checkpoint` (Fold 4) prices before you compact.
+Caching and folding therefore compose instead of competing: **folding decides how much needs caching, caching decides the price per token.** The only place they interact is invalidation: rewriting an early prefix while the cache is hot throws away a 75–90% discount, which is exactly what `unbloat_checkpoint` (Fold 4) prices before you compact.
 
 ---
 
@@ -308,15 +308,15 @@ Read the trade-off honestly:
 
 - **vs. modern native coding agents:** Even a generous `native_auto_truncate` baseline (keeps head-25/tail-15 inline, spills the full output to a temp file for **100%** retention, and reads back a 60-line window in 1 call) still replays **1.43M tokens** (`$1.0469` Claude 5m cached). Unbloat cuts that by **−78.7%** (`305k` tokens) and **4.1×** in cost (`$0.2539`) because structural X-Ray maps, delta re-reads, living whiteboards, and cache-TTL compaction avoid spilling full files and stale revisions repeatedly.
 - **Cheapest per token is not cheapest per answer.** RAG posts the fewest tokens (282k) but costs 3.4× more than Unbloat on a caching provider because it rewrites the prefix on nearly every turn (86 hot-cache invalidations), and it keeps only **25%** of the required evidence.
-- **Per retained evidence unit** (cost ÷ evidence retained) is the fair axis, computed on the same pricing column: Claude 5m — Unbloat 0.4 **$0.0106**, raw $0.0941, summarization $0.0884, RAG $0.1504, truncation ∞ (keeps nothing). Uncached — Unbloat $0.0255 vs RAG $0.0940. So Unbloat is **3.7–14.2× cheaper per unit of correct context** than the next best arm, depending on whether the provider caches.
+- **Per retained evidence unit** (cost ÷ evidence retained) is the fair axis, computed on the same pricing column: Claude 5m: Unbloat 0.4 **$0.0106**, raw $0.0941, summarization $0.0884, RAG $0.1504, truncation ∞ (keeps nothing). Uncached: Unbloat $0.0255 vs RAG $0.0940. So Unbloat is **3.7–14.2× cheaper per unit of correct context** than the next best arm, depending on whether the provider caches.
 - **Re-read loops & sibling grouping.** On `reread_coding_loop` (patch 2 lines, re-read a 900-line module, ×8): 0.2 used **32,273** tokens, 0.3 delta digests cut it to **12,927** (−60%), and 0.4 sibling-symbol grouping cut it further to **5,633** tokens (matching `unbloat_v02` because the collapsed structural outline is now smaller than a line delta on numbered functions, while delta digests remain active whenever the outline is larger).
 
 *Arms 2–5 are faithful re-implementations of the documented strategies (head/tail, middle-out, `/compact`-style summarization, retrieval-only context management) executed in this harness. No vendor binary is bundled or benchmarked; if you want your tool measured here, the arm interface is one function.*
 
-### Study 4: Live parity — single reference run
+### Study 4: Live parity (single reference run)
 
 A minimal end-to-end check before the multi-model study: 340-line incident log, three forensic
-questions (error code, transaction id, pool saturation — each requiring the fact **and** its
+questions (error code, transaction id, pool saturation, each requiring the fact **and** its
 exact line number). The folded arm gets the digest plus **one** `unfold` round-trip, and both
 calls are billed.
 
@@ -334,7 +334,7 @@ The harness is model-agnostic: it speaks every tool-call syntax the models actua
 (tags, JSON, plain `unbloat unfold 10-40`), or none at all. Payloads: a 340-line incident log
 (16,261 tok), a 203-line Python billing module, and a 45-service JSON mesh manifest. Folded arms
 get up to three tool round-trips and are billed for them. **The rows below are the models whose
-test keys enabled them and finished within account budget** — the point is the spread across
+test keys enabled them and finished within account budget**; the point is the spread across
 families, not any single vendor.
 
 | Model family | Arm | Facts correct | Line refs correct | Prompt tokens | Calls |
@@ -366,7 +366,7 @@ families, not any single vendor.
 | qwen3.8-flash\* | raw | 9/9 | 6/6 | 87,195 | 9 |
 | qwen3.8-flash\* | head/tail 30 | 2/9 (1 err) | 1/5 | 6,268 | 8 |
 | qwen3.8-flash\* | **unbloat** | **9/9** | **6/6** | **8,230** | 13 |
-| *batched raw baseline†* | raw *(exact payload)* | — | — | **22,719** | 1 |
+| *batched raw baseline†* | raw *(exact payload)* | - | - | **22,719** | 1 |
 | gemini-4-hydrogen-low† | head/tail 30 | 2/9 | 1/6 | 2,278 (−90.0%) | 1 |
 | gemini-4-hydrogen-low† | **unbloat (focus)** | **9/9** | **6/6** | **2,426 (−89.3%)** | 1 |
 | gemini-4-neon-low† | head/tail 30 | 2/9 | 1/6 | 2,278 (−90.0%) | 1 |
@@ -384,7 +384,7 @@ families, not any single vendor.
 the `.txt` Python AST fix and sibling grouping) and were re-scored with the same strict boundary
 grader; they were not re-run on 0.4.0. Across the 6
 models verified on 0.4.0, totals are: raw 51/54 facts / 27/36 lines (531,346 tok) vs unbloat
-54/54 facts / 36/36 lines (**51,159 tok, −90.4%**, 62 calls — down **−24.2%** on the 4 original
+54/54 facts / 36/36 lines (**51,159 tok, −90.4%**, 62 calls, down **−24.2%** on the 4 original
 baseline models, 44,997 → 34,091, compared to 0.3.2).*
 
 *†The three rows marked `†` ran on Unbloat 0.5.0 using the **batched single-shot** `fold(focus=...)`
@@ -396,9 +396,9 @@ and server-reported usage are in **Study 6** below.*
 
 **Result: no model regressed.** Unbloat achieved **81/81 (100%)** fact accuracy (vs 78/81 raw, where
 three models returned empty responses on the 16k-token raw log), **54/54 (100%)** line-reference
-accuracy (vs 42/54 raw), and cut prompt tokens by **89.0%** — virtually matching lossy
+accuracy (vs 42/54 raw), and cut prompt tokens by **89.0%**, virtually matching lossy
 `head/tail 30` (87,815 tok) while keeping 100% accuracy vs 22%. Per correct answer: raw **10,312**
-tokens, head/tail 30 **4,879**, Unbloat **1,091** — **9.5× cheaper than raw**.
+tokens, head/tail 30 **4,879**, Unbloat **1,091** (**9.5× cheaper than raw**).
 
 Failure modes this study caught and fixed (worth knowing before you trust a benchmark):
 
@@ -406,7 +406,7 @@ Failure modes this study caught and fixed (worth knowing before you trust a benc
    another `UNBLOAT_SEARCH s_x "pattern"`, another JSON, another bare `unbloat unfold 10-40`.
    The parser accepts all four dialects; the skill itself only needs plain text.
 2. **Reasoning models burn the completion budget.** An empty `content` with
-   `finish_reason=length` is a harness limit, not a wrong answer — the retry now gets headroom.
+   `finish_reason=length` is a harness limit, not a wrong answer, so the retry now gets headroom.
 3. **Numeric formatting & prefix false positives.** `250_000` vs `250000` was scored as a miss
    until normalised. Conversely, substring matching (`needle in compact`) falsely accepted
    `DIVISOR=10000` for `DIVISOR=1000`; the grader now uses alphanumeric boundaries
@@ -429,19 +429,19 @@ The harness takes any OpenAI-compatible endpoint; add any model with `--models` 
 
 ### Study 6: Single-Shot `fold(focus=...)` Parity (0.5.0)
 
-Using the **exact same 3 payloads** (340-line log, 203-line Python billing module, 502-line JSON mesh manifest), **9 strict-graded forensic questions**, and **alphanumeric-boundary grader** from Study 5, we batched all 3 Unbloat 0.5.0 `fold(focus=...)` digests into **1 single-shot call per model** via `agy -p --output-format json` (`-low` effort). Focus queries were derived strictly from question keywords (`deadlock|saturat`, `REBATE_CAP|FLOOR|effective_bps`, `fail_open.*true`) — never the answers.
+Using the **exact same 3 payloads** (340-line log, 203-line Python billing module, 502-line JSON mesh manifest), **9 strict-graded forensic questions**, and **alphanumeric-boundary grader** from Study 5, we batched all 3 Unbloat 0.5.0 `fold(focus=...)` digests into **1 single-shot call per model** via `agy -p --output-format json` (`-low` effort). Focus queries were derived strictly from question keywords (`deadlock|saturat`, `REBATE_CAP|FLOOR|effective_bps`, `fail_open.*true`), never the answers.
 
 | Model | Arm | Facts correct | Line refs correct | User prompt tokens (`o200k_base`) | Server total `input_tokens`\* | Calls | Latency |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Raw baseline *(exact payload)* | `raw` | — | — | **22,719** | — | — | — |
+| Raw baseline *(exact payload)* | `raw` | - | - | **22,719** | - | - | - |
 | `gemini-4-hydrogen-low` | `head/tail 30` | 2/9 (22.2%) | 1/6 (16.7%) | 2,278 (−90.0%) | 29,909 *(520 think)* | 1 | 12.5s |
 | `gemini-4-hydrogen-low` | **`unbloat 0.5 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,426 (−89.3%)** | 30,030 *(270 think)* | **1** | 12.7s |
 | `gemini-4-neon-low` | `head/tail 30` | 2/9 (22.2%) | 1/6 (16.7%) | 2,278 (−90.0%) | 29,193 *(928 think)* | 1 | 19.4s |
 | `gemini-4-neon-low` | **`unbloat 0.5 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,426 (−89.3%)** | 29,313 *(748 think)* | **1** | 15.5s |
 | `gemini-4-carbon-low` | `head/tail 30` | 2/9 (22.2%) | 1/6 (16.7%) | 2,278 (−90.0%) | 29,207 *(0 think)* | 1 | 11.5s |
 | `gemini-4-carbon-low` | **`unbloat 0.5 (focus)`** | **9/9 (100%)** | **6/6 (100%)** | **2,426 (−89.3%)** | 29,325 *(0 think)* | **1** | 12.0s |
-| **All three (combined)** | `head/tail 30` | 6/27 (22.2%) | 3/18 (16.7%) | 2,278 / model (−90.0%) | — | 3 total | — |
-| **All three (combined)** | **`unbloat 0.5 (focus)`** | **27/27 (100%)** | **18/18 (100%)** | **2,426 / model (−89.3%)** | — | **3 total** | — |
+| **All three (combined)** | `head/tail 30` | 6/27 (22.2%) | 3/18 (16.7%) | 2,278 / model (−90.0%) | - | 3 total | - |
+| **All three (combined)** | **`unbloat 0.5 (focus)`** | **27/27 (100%)** | **18/18 (100%)** | **2,426 / model (−89.3%)** | - | **3 total** | - |
 
 *\*The host CLI (`agy -p`) includes a fixed ~27k-token agent system prompt and tool definitions in `usage.input_tokens` on every call; `unbloat` added only `+118` to `+121` actual billed input tokens over `head/tail 30` across all three models (matching the `+148` `o200k_base` delta) while jumping from **6/27 → 27/27** facts, **3/18 → 18/18** line refs, and cutting `thinking_tokens` on both Hydrogen (520 → 270) and Neon (928 → 748, also 3.9s faster). The raw 22,719-token payload baseline was measured with the exact same tokenizer without burning extra raw-dump quota. Reproduce via `python benchmarks/live_antigravity_gemini4.py` (raw JSON: [`benchmarks/results/live_antigravity_gemini4.json`](./benchmarks/results/live_antigravity_gemini4.json)).*
 
@@ -450,7 +450,7 @@ Using the **exact same 3 payloads** (340-line log, 203-line Python billing modul
 Unbloat is deliberately boring at the interface layer, which is what makes it portable:
 
 - **Plain text in, plain text out.** The digest is a line-indexed map (`[L120-L160] def charge(...)`).
-  Any model that can read text can use it — no vendor-specific tool schema, no embeddings, no
+  Any model that can read text can use it: no vendor-specific tool schema, no embeddings, no
   special tokens. Tool calling is an optional accelerator, not a requirement.
 - **Three interchangeable front-ends:** MCP (`unbloat_*` tools), CLI (`unbloat fold|unfold|search`),
   and a zero-dependency bundled runner (`python scripts/unbloat_run.py`) for agents without MCP.
@@ -477,10 +477,10 @@ flowchart LR
     C --> D["LLM Full Reasoning (100% Accuracy)"]
 ```
 
-1. **Fold 1 — Lossless Ingress Folding (`unbloat fold` / `unbloat run`):** Stores 100% of raw files, command outputs, JSON, and logs in `.unbloat/slots/` (content-addressed SHA-256) and emits a compact **Structural X-Ray Map** (AST classes/functions with `[Lstart-Lend]` spans, deduplicated log error hotspots with exact line numbers, JSON schemas, or document TOCs). The agent unfolds only the exact 20–50 verbatim lines it needs.
-2. **Fold 2 — Single Living Whiteboard (`unbloat board`):** Keeps iterative drafts (`v1 -> v2 -> v5`) in a single authoritative slot so superseded drafts never stack in chat history.
-3. **Fold 3 — Clean-Room Branching (`unbloat branch`):** Quarantines failed debugging hypotheses outside linear context and collapses them into one verified conclusion.
-4. **Fold 4 — Cache-TTL Break-Even Scheduler (`unbloat checkpoint`):** Computes the closed-form break-even turn horizon $R^*$ so you never destroy a hot 5-minute provider prompt cache prematurely, and emits a lossless **Unbloat Handoff Capsule** once the cache cools.
+1. **Fold 1: Lossless Ingress Folding (`unbloat fold` / `unbloat run`).** Stores 100% of raw files, command outputs, JSON, and logs in `.unbloat/slots/` (content-addressed SHA-256) and emits a compact **Structural X-Ray Map** (AST classes/functions with `[Lstart-Lend]` spans, deduplicated log error hotspots with exact line numbers, JSON schemas, or document TOCs). The agent unfolds only the exact 20–50 verbatim lines it needs.
+2. **Fold 2: Single Living Whiteboard (`unbloat board`).** Keeps iterative drafts (`v1 -> v2 -> v5`) in a single authoritative slot so superseded drafts never stack in chat history.
+3. **Fold 3: Clean-Room Branching (`unbloat branch`).** Quarantines failed debugging hypotheses outside linear context and collapses them into one verified conclusion.
+4. **Fold 4: Cache-TTL Break-Even Scheduler (`unbloat checkpoint`).** Computes the closed-form break-even turn horizon $R^*$ so you never destroy a hot 5-minute provider prompt cache prematurely, and emits a lossless **Unbloat Handoff Capsule** once the cache cools.
 
 ---
 
@@ -581,14 +581,14 @@ python benchmarks/study7_ingress_headtohead.py --with-llmlingua   # only if `llm
 - **Bounded responses.** A single `unfold` returns at most **500 lines** (page with `start-end`), a single fold refuses payloads above **8 MiB**, and `search` aborts a pathological regex after **2 s** instead of hanging the turn.
 - **Crash- and race-safe storage.** Slot, board, branch and ledger writes are atomic (temp file + `os.replace`) and ledger updates take a cross-process lock, so parallel MCP calls cannot lose counts or leave half-written JSON.
 - **No vault traversal.** Slot IDs must match `s_[0-9a-f]{8,64}`; `../` and arbitrary paths are rejected.
-- **Bounded disk growth.** `unbloat prune --max-age-days 14 --keep-newest 500` (MCP: `unbloat_prune`) garbage-collects old slots. Without a prune policy the vault keeps every payload forever by design — it is a cache of evidence, so schedule the prune.
+- **Bounded disk growth.** `unbloat prune --max-age-days 14 --keep-newest 500` (MCP: `unbloat_prune`) garbage-collects old slots. Without a prune policy the vault keeps every payload forever by design (it is a cache of evidence, so schedule the prune).
 
 **Scope & Technical Notes**
 
 - **Cross-provider token accounting:** `tiktoken` (`o200k_base`) is exact for OpenAI-family models; `count_tokens(..., provider=...)` applies calibrated multipliers for other vendors (~±5–10% directional). Use server-reported `usage.input_tokens` (tracked automatically by `unbloat audit` when present) for exact billing.
 - **Input replay focus (by design):** Unbloat targets redundant `O(N²)` input replay and intentionally never caps output or reasoning tokens, preserving full model intelligence. (In Study 6, cleaner folded evidence naturally reduced `thinking_tokens` as well: 520 → 270 on Hydrogen, 928 → 748 on Neon.)
 - **Rewriting past chat history:** In MCP/CLI mode, host apps own the linear `messages[]` array, so `board`/`branch` manage clean state and handoff capsules on disk without mutating prior turns. When you want physical in-flight rewriting of older `messages[]` (with 5-minute prompt-cache protection), run `unbloat api-proxy` (`--mode cache-safe` or `aggressive`).
-- **Measure on your own workload:** Synthetic and blind benchmarks validate mechanics across 12 models, but real savings depend on your traffic mix—run `unbloat audit` on your own transcripts and monitor `unbloat stats` + provider `usage`.
+- **Measure on your own workload:** Synthetic and blind benchmarks validate mechanics across 12 models, but real savings depend on your traffic mix. Run `unbloat audit` on your own transcripts and monitor `unbloat stats` + provider `usage`.
 
 ---
 
