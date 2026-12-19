@@ -238,3 +238,92 @@ Live results (`benchmarks/results/live_antigravity_gemini4.json`):
 - `gemini-4-neon-low` (`unbloat_focus`): **9/9 facts, 6/6 lines**, 15.49s (29,313 input, 748 thinking, 904 output).
 - `gemini-4-carbon-low` (`trunc30`): 2/9 facts, 1/6 lines, 11.51s (29,207 input, 0 thinking, 125 output).
 - `gemini-4-carbon-low` (`unbloat_focus`): **9/9 facts, 6/6 lines**, 12.04s (29,325 input, 0 thinking, 156 output).
+
+---
+
+## Study 7: Ingress Head-to-Head vs the Five Tools Unbloat Is Compared To (`0.7.0`)
+
+`benchmarks/study7_ingress_headtohead.py` (no API key, no network, ~10 s, deterministic).
+
+### 7.1 Why this study exists
+
+Studies 1–6 compare Unbloat against *generic strategies* (truncation, middle-out, periodic
+summarization, retrieval-only RAG). Study 7 compares it against the **specific mechanisms of the
+five tools people actually name** — Caveman, RTK, Context Mode, LLMLingua and Claude Token
+Optimizer — because their published numbers optimise for a different quantity: tokens removed
+alone, with no accuracy measured in the same run.
+
+### 7.2 Method
+
+* **Corpus (5 payloads, 10 questions):** 420-line service log, 153-line Python module, 300-record
+  JSON manifest (one record `fail_open: true`, one record `replicas: 5`), pytest run
+  (1 failed / 283 passed), 243-line unified diff (one `# BUG: signature check bypassed` line in
+  hunk 7, one guard line in hunk 12).
+* **Two questions per payload.** Q1 = the incident/anomaly question. Q2 = a follow-up about a
+  *different* hidden line. This is the axis lossy tools fail: bytes that were filtered are gone,
+  so a second question cannot be answered at any price.
+* **Arms** (each a faithful re-implementation of the published mechanism; no vendor binary):
+  `raw`, `caveman_trim` (keep lines whose tokens overlap the ask + 5-line window),
+  `rtk_filter` (keep error/assert lines + head/tail), `context_offload` (store locally, grep
+  top-k on query), `unbloat_fold` (lossless digest; unfold the anchors the digest printed, then
+  keyword `search`, then the enclosing span if nothing short applied).
+* **No peeking.** The only inputs to retrieval are the question text and the arm's own artifact.
+  The needle (answer substring) is known only to the grader. `_self_check()` asserts every needle
+  is on the declared line before the run.
+* **Billing.** First pass billed once per payload. Each retrieval costs `24 + tokens(returned)`.
+  Unbloat is charged for *every* unfold/search it performs, per question — a conservative
+  accounting, since a real session would reuse a slice already in context.
+
+### 7.3 Aggregate result
+
+| Arm | Tokens | Cut vs raw | Questions answered | Token / correct answer |
+| :--- | ---: | ---: | ---: | ---: |
+| `raw` | 30,893 | — | 10/10 (100%) | 3,089 |
+| `caveman_trim` | 2,162 | −93.0% | 1/10 (10%) | 2,162 |
+| `rtk_filter` | 1,738 | −94.4% | 6/10 (60%) | 290 |
+| `context_offload` | 813 | −97.4% | 3/10 (30%) | 271 |
+| **`unbloat_fold`** | **2,598** | **−91.6%** | **10/10 (100%)** | **260** |
+
+### 7.4 Per-payload detail (tokens · answered)
+
+| Payload | raw | caveman_trim | rtk_filter | context_offload | unbloat_fold |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| service.log | 10,513 · 2/2 | 1,512 · 0/2 | 276 · 1/2 | 239 · 1/2 | 657 · 2/2 |
+| billing_engine.py | 2,312 · 2/2 | 130 · 1/2 | 112 · 2/2 | 113 · 1/2 | 279 · 2/2 |
+| cluster_manifest.json | 10,809 · 2/2 | 90 · 0/2 | 1,068 · 0/2 | 253 · 0/2 | 723 · 2/2 |
+| pytest_output.txt | 3,173 · 2/2 | 187 · 0/2 | 139 · 2/2 | 99 · 0/2 | 179 · 2/2 |
+| auth_verify.patch | 4,086 · 2/2 | 243 · 0/2 | 143 · 1/2 | 109 · 1/2 | 760 · 2/2 |
+
+### 7.5 Findings
+
+1. **Lossy arms are competitive only on error-shaped questions.** `rtk_filter` beats Unbloat on
+   `service.log` (276 vs 657 tokens) and `pytest_output.txt` (139 vs 179) because those needles
+   *are* error lines. It answers 0/2 on the JSON manifest and 1/2 on the diff.
+2. **The follow-up question is the separator.** Q2 is always a non-error fact; lossy arms answer
+   1/10, 6/10, 3/10 in total because the line no longer exists in any reachable form, while
+   Unbloat answers 10/10 at −91.6% tokens.
+3. **Per-answer cost flips the ranking.** context_offload looks cheapest per token (813) but
+   costs 271 tokens per correct answer vs Unbloat's 260, with 3 answers instead of 10.
+4. **Defects found by the benchmark, fixed in 0.7.0** (the reason this study changed the parser):
+   * a unified diff was classified as `python` and outlined as 20 identical `def _check` spans —
+     the `# BUG` line was not an anchor anywhere. Fix: `diff` content type + hunk index +
+     two-tier risky-added-line index with grouped low-signal suppression.
+   * a pytest run in a `.txt` file was classified as `document`; the failing assertion never
+     appeared in the digest. Fix: `testreport` content type classified by content
+     (pytest / go test / jest / cargo markers), surfacing failing tests, assertion detail, verdict.
+   * a JSON **array** of 300 records with one `fail_open: true` produced a "Plain Text Map" with
+     no outlier. Fix: `_json_records_outliers()` — categorical fields (`1 < distinct ≤ 3`) vote,
+     outlier reported as `OUTLIER [L43] svc_041: fail_open=true`.
+   * "what can throw inside this class?" required unfolding the whole class. Fix: one-line
+     `Notable Anchors` index (`raise` / `except` / `assert` / `TODO`) with line coords, capped so
+     existing token budgets hold (regression-tested).
+
+### 7.6 What was not run, and why
+
+* **LLMLingua** — requires a local perplexity LM + torch; `--with-llmlingua` executes the real
+  package when installed and prints `skipped: <error>` when it is not. No estimate is substituted.
+* **Claude Token Optimizer** — targets session-startup files (`CLAUDE.md`), not tool output. It
+  has no arm on this corpus by construction; its published number is a one-time startup saving.
+* Arms 2–4 are **re-implementations of documented mechanisms**, not vendor binaries. This is the
+  same honesty rule as Study 3: the mechanism is what is being compared, and the arm interface
+  is one function if a vendor wants the real binary measured.

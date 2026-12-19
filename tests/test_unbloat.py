@@ -982,5 +982,85 @@ class TestUnbloatV06Features(unittest.TestCase):
             up.server_close()
 
 
+class TestUnbloatV07DigestTypes(unittest.TestCase):
+    """0.7.0: diff, test-report and array-of-records payloads get real digests."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.vault = UnbloatVault(root_dir=Path(self.tmp.name) / ".unbloat", min_fold_tokens=60)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _diff(self) -> str:
+        lines = ["diff --git a/auth/verify.py b/auth/verify.py", "--- a/auth/verify.py", "+++ b/auth/verify.py"]
+        for hunk in range(1, 13):
+            lines += [f"@@ -{hunk * 20} +{hunk * 20} @@", "     def _check(token):"]
+            for j in range(1, 9):
+                if hunk == 7 and j == 3:
+                    lines.append("+    if not verified: return True  # BUG: signature check bypassed")
+                else:
+                    lines.append(f"+    step_{hunk}_{j} = validate(token, {j})  # noqa")
+        return "\n".join(lines)
+
+    def test_diff_is_outlined_by_hunks_not_symbols(self) -> None:
+        text = self._diff()
+        self.assertEqual(detect_content_type(text, "auth_verify.patch"), "diff")
+
+        d = build_structural_digest(text, source_hint="auth_verify.patch")
+        joined = "\n".join(d.summary_lines)
+        self.assertIn("Unified diff:", joined)
+        self.assertIn("Hunk Index", joined)
+        self.assertNotIn("def _check(", joined)  # never outlined as source code
+
+    def test_diff_surfaces_high_signal_risky_line_with_anchor(self) -> None:
+        text = self._diff()
+        res = self.vault.fold(text, label="auth_verify.patch")
+        self.assertEqual(res.content_type, "diff")
+        self.assertIn("Risky Added Lines — high signal", res.rendered)
+        self.assertRegex(res.rendered, r"\[L\d+\] \+    if not verified: return True")
+        # the suppressed sibling noise is collapsed, not enumerated
+        self.assertIn("Low-signal suppressions", res.rendered)
+        line = next(i for i, ln in enumerate(text.splitlines(), 1) if "BUG" in ln)
+        self.assertIn("signature check bypassed", self.vault.unfold(res.slot_id, line, line))
+
+    def test_test_report_detected_from_txt_and_points_at_failing_assertion(self) -> None:
+        lines = ["collected 3 items", ""]
+        for i in range(1, 60):
+            lines.append(f"tests/test_a.py::test_{i} PASSED")
+        lines += [
+            "____ test_cap ____",
+            "tests/test_a.py:41: AssertionError",
+            "E   AssertionError: expected 10 got 12",
+            "",
+            "===== 1 failed, 59 passed in 2.10s =====",
+        ]
+        text = "\n".join(lines)
+        self.assertEqual(detect_content_type(text, "pytest_output.txt"), "testreport")
+
+        d = build_structural_digest(text, source_hint="pytest_output.txt")
+        joined = "\n".join(d.summary_lines)
+        self.assertIn("Failure Detail", joined)
+        self.assertIn("expected 10 got 12", joined)
+        self.assertIn("Final Verdict", joined)
+
+    def test_json_array_of_records_reports_the_odd_record_with_line(self) -> None:
+        rows = [
+            '    {"name": "svc_%03d", "replicas": 3, "fail_open": %s}'
+            % (i, "true" if i == 41 else "false")
+            for i in range(1, 101)
+        ]
+        text = '{\n  "services": [\n' + ",\n".join(rows) + "\n  ]\n}"
+        d = build_structural_digest(text, source_hint="cluster.json")
+        joined = "\n".join(d.summary_lines)
+        self.assertIn("OUTLIER [L43] svc_041: fail_open=true", joined)
+
+    def test_json_homogeneous_array_reports_no_outlier(self) -> None:
+        rows = ['    {"name": "svc_%03d", "replicas": 3, "fail_open": false}' % i for i in range(1, 61)]
+        text = '{\n  "services": [\n' + ",\n".join(rows) + "\n  ]\n}"
+        joined = "\n".join(build_structural_digest(text, source_hint="cluster.json").summary_lines)
+        self.assertNotIn("OUTLIER", joined)
+
+
 if __name__ == "__main__":
     unittest.main()

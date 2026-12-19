@@ -1,0 +1,331 @@
+{
+  "study": "7-ingress-headtohead",
+  "note": "Lossy arms are faithful re-implementations of published mechanisms, not vendor binaries.",
+  "protocol": "2 questions per payload; first pass billed once; every retrieval billed at 24 tok + returned slice",
+  "llmlingua": "not installed (skipped)",
+  "tokenizer": "unbloat.tokenizer.count_tokens (tiktoken o200k_base if installed)",
+  "rows": [
+    {
+      "case": "service.log",
+      "arm": "raw",
+      "raw_tokens": 10513,
+      "first_pass_tokens": 10513,
+      "retrieval_tokens": 0,
+      "total_tokens": 10513,
+      "reduction_pct": 0.0,
+      "questions": 2,
+      "answered": 2
+    },
+    {
+      "case": "service.log",
+      "arm": "caveman_trim",
+      "raw_tokens": 10513,
+      "first_pass_tokens": 1512,
+      "retrieval_tokens": 0,
+      "total_tokens": 1512,
+      "reduction_pct": 85.6,
+      "questions": 2,
+      "answered": 0
+    },
+    {
+      "case": "service.log",
+      "arm": "rtk_filter",
+      "raw_tokens": 10513,
+      "first_pass_tokens": 276,
+      "retrieval_tokens": 0,
+      "total_tokens": 276,
+      "reduction_pct": 97.4,
+      "questions": 2,
+      "answered": 1
+    },
+    {
+      "case": "service.log",
+      "arm": "context_offload",
+      "raw_tokens": 10513,
+      "first_pass_tokens": 15,
+      "retrieval_tokens": 224,
+      "total_tokens": 239,
+      "reduction_pct": 97.7,
+      "questions": 2,
+      "answered": 1
+    },
+    {
+      "case": "service.log",
+      "arm": "unbloat_fold",
+      "raw_tokens": 10513,
+      "first_pass_tokens": 295,
+      "retrieval_tokens": 362,
+      "total_tokens": 657,
+      "reduction_pct": 93.8,
+      "questions": 2,
+      "answered": 2
+    },
+    {
+      "case": "billing_engine.py",
+      "arm": "raw",
+      "raw_tokens": 2312,
+      "first_pass_tokens": 2312,
+      "retrieval_tokens": 0,
+      "total_tokens": 2312,
+      "reduction_pct": 0.0,
+      "questions": 2,
+      "answered": 2
+    },
+    {
+      "case": "billing_engine.py",
+      "arm": "caveman_trim",
+      "raw_tokens": 2312,
+      "first_pass_tokens": 130,
+      "retrieval_tokens": 0,
+      "total_tokens": 130,
+      "reduction_pct": 94.4,
+      "questions": 2,
+      "answered": 1
+    },
+    {
+      "case": "billing_engine.py",
+      "arm": "rtk_filter",
+      "raw_tokens": 2312,
+      "first_pass_tokens": 112,
+      "retrieval_tokens": 0,
+      "total_tokens": 112,
+      "reduction_pct": 95.2,
+      "questions": 2,
+      "answered": 2
+    },
+    {
+      "case": "billing_engine.py",
+      "arm": "context_offload",
+      "raw_tokens": 2312,
+      "first_pass_tokens": 15,
+      "retrieval_tokens": 98,
+      "total_tokens": 113,
+      "reduction_pct": 95.1,
+      "questions": 2,
+      "answered": 1
+    },
+    {
+      "case": "billing_engine.py",
+      "arm": "unbloat_fold",
+      "raw_tokens": 2312,
+      "first_pass_tokens": 161,
+      "retrieval_tokens": 118,
+      "total_tokens": 279,
+      "reduction_pct": 87.9,
+      "questions": 2,
+      "answered": 2
+    },
+    {
+      "case": "cluster_manifest.json",
+      "arm": "raw",
+      "raw_tokens": 10809,
+      "first_pass_tokens": 10809,
+      "retrieval_tokens": 0,
+      "total_tokens": 10809,
+      "reduction_pct": 0.0,
+      "questions": 2,
+      "answered": 2
+    },
+    {
+      "case": "cluster_manifest.json",
+      "arm": "caveman_trim",
+      "raw_tokens": 10809,
+      "first_pass_tokens": 90,
+      "retrieval_tokens": 0,
+      "total_tokens": 90,
+      "reduction_pct": 99.2,
+      "questions": 2,
+      "answered": 0
+    },
+    {
+      "case": "cluster_manifest.json",
+      "arm": "rtk_filter",
+      "raw_tokens": 10809,
+      "first_pass_tokens": 1068,
+      "retrieval_tokens": 0,
+      "total_tokens": 1068,
+      "reduction_pct": 90.1,
+      "questions": 2,
+      "answered": 0
+    },
+    {
+      "case": "cluster_manifest.json",
+      "arm": "context_offload",
+      "raw_tokens": 10809,
+      "first_pass_tokens": 15,
+      "retrieval_tokens": 238,
+      "total_tokens": 253,
+      "reduction_pct": 97.7,
+      "questions": 2,
+      "answered": 0
+    },
+    {
+      "case": "cluster_manifest.json",
+      "arm": "unbloat_fold",
+      "raw_tokens": 10809,
+      "first_pass_tokens": 184,
+      "retrieval_tokens": 539,
+      "total_tokens": 723,
+      "reduction_pct": 93.3,
+      "questions": 2,
+      "answered": 2
+    },
+    {
+      "case": "pytest_output.txt",
+      "arm": "raw",
+      "raw_tokens": 3173,
+      "first_pass_tokens": 3173,
+      "retrieval_tokens": 0,
+      "total_tokens": 3173,
+      "reduction_pct": 0.0,
+      "questions": 2,
+      "answered": 2
+    },
+    {
+      "case": "pytest_output.txt",
+      "arm": "caveman_trim",
+      "raw_tokens": 3173,
+      "first_pass_tokens": 187,
+      "retrieval_tokens": 0,
+      "total_tokens": 187,
+      "reduction_pct": 94.1,
+      "questions": 2,
+      "answered": 0
+    },
+    {
+      "case": "pytest_output.txt",
+      "arm": "rtk_filter",
+      "raw_tokens": 3173,
+      "first_pass_tokens": 139,
+      "retrieval_tokens": 0,
+      "total_tokens": 139,
+      "reduction_pct": 95.6,
+      "questions": 2,
+      "answered": 2
+    },
+    {
+      "case": "pytest_output.txt",
+      "arm": "context_offload",
+      "raw_tokens": 3173,
+      "first_pass_tokens": 15,
+      "retrieval_tokens": 84,
+      "total_tokens": 99,
+      "reduction_pct": 96.9,
+      "questions": 2,
+      "answered": 0
+    },
+    {
+      "case": "pytest_output.txt",
+      "arm": "unbloat_fold",
+      "raw_tokens": 3173,
+      "first_pass_tokens": 179,
+      "retrieval_tokens": 0,
+      "total_tokens": 179,
+      "reduction_pct": 94.4,
+      "questions": 2,
+      "answered": 2
+    },
+    {
+      "case": "auth_verify.patch",
+      "arm": "raw",
+      "raw_tokens": 4086,
+      "first_pass_tokens": 4086,
+      "retrieval_tokens": 0,
+      "total_tokens": 4086,
+      "reduction_pct": 0.0,
+      "questions": 2,
+      "answered": 2
+    },
+    {
+      "case": "auth_verify.patch",
+      "arm": "caveman_trim",
+      "raw_tokens": 4086,
+      "first_pass_tokens": 243,
+      "retrieval_tokens": 0,
+      "total_tokens": 243,
+      "reduction_pct": 94.1,
+      "questions": 2,
+      "answered": 0
+    },
+    {
+      "case": "auth_verify.patch",
+      "arm": "rtk_filter",
+      "raw_tokens": 4086,
+      "first_pass_tokens": 143,
+      "retrieval_tokens": 0,
+      "total_tokens": 143,
+      "reduction_pct": 96.5,
+      "questions": 2,
+      "answered": 1
+    },
+    {
+      "case": "auth_verify.patch",
+      "arm": "context_offload",
+      "raw_tokens": 4086,
+      "first_pass_tokens": 15,
+      "retrieval_tokens": 94,
+      "total_tokens": 109,
+      "reduction_pct": 97.3,
+      "questions": 2,
+      "answered": 1
+    },
+    {
+      "case": "auth_verify.patch",
+      "arm": "unbloat_fold",
+      "raw_tokens": 4086,
+      "first_pass_tokens": 494,
+      "retrieval_tokens": 266,
+      "total_tokens": 760,
+      "reduction_pct": 81.4,
+      "questions": 2,
+      "answered": 2
+    }
+  ],
+  "summary": {
+    "raw": {
+      "cases": 5,
+      "tokens": 30893,
+      "raw_tokens": 30893,
+      "reduction_pct": 0.0,
+      "questions": 10,
+      "answered": 10,
+      "accuracy_pct": 100.0
+    },
+    "caveman_trim": {
+      "cases": 5,
+      "tokens": 2162,
+      "raw_tokens": 30893,
+      "reduction_pct": 93.0,
+      "questions": 10,
+      "answered": 1,
+      "accuracy_pct": 10.0
+    },
+    "rtk_filter": {
+      "cases": 5,
+      "tokens": 1738,
+      "raw_tokens": 30893,
+      "reduction_pct": 94.4,
+      "questions": 10,
+      "answered": 6,
+      "accuracy_pct": 60.0
+    },
+    "context_offload": {
+      "cases": 5,
+      "tokens": 813,
+      "raw_tokens": 30893,
+      "reduction_pct": 97.4,
+      "questions": 10,
+      "answered": 3,
+      "accuracy_pct": 30.0
+    },
+    "unbloat_fold": {
+      "cases": 5,
+      "tokens": 2598,
+      "raw_tokens": 30893,
+      "reduction_pct": 91.6,
+      "questions": 10,
+      "answered": 10,
+      "accuracy_pct": 100.0
+    }
+  }
+}

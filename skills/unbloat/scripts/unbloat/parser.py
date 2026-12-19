@@ -51,11 +51,61 @@ _CODE_EXTENSIONS = {
 }
 
 
+_NEW_TABLE_RE = re.compile(
+    r"(\bPASSED\b|\bFAILED\b|^\s*E\s+\w*(?:Error|Exception|assert)\b"
+    r"|^\s*---+ FAIL: |^\s*panic: |^\s*(?:ok|FAIL)\s+\S+\s+[\d.]+s"
+    r"|Tests?:\s+\d+ failed|Test Suites?:\s+\d+ failed"
+    r"|^\s*✕ |^\s*✓ |^={3,} .*\b(?:failed|passed)\b.*={3,}$)",
+    re.MULTILINE,
+)
+_DIFF_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
+# Statements inside a code span that a reader almost always wants to jump to.
+_NOTABLE_CODE_RE = re.compile(
+    r"(^\s*raise\s+\w+|^\s*except\s+|^\s*assert\s+|\bsys\.exit\(|\bos\._exit\("
+    r"|^\s*return\s+None\b|\bTODO\b|\bFIXME\b|\bHACK\b|\bBUG\b"
+    r"|^\s*panic\(|^\s*throw\s+new\s+\w*Error)",
+    re.IGNORECASE,
+)
+# Added lines that reviewers must see: permissive fallbacks, disabled checks, TODOs.
+_DIFF_RISK_HIGH_RE = re.compile(
+    r"(return\s+True\s*(?:#|$)"
+    r"|except\s*(?:Exception)?\s*:\s*pass"
+    r"|verify\s*=\s*False|verify_ssl\s*=\s*False|insecure\s*=\s*True"
+    r"|csrf_exempt|skipValidation|--no-verify|allow_all|disable_?auth|trust_all|unsafe"
+    r"|\bBUG\b|\bFIXME\b|\bHACK\b)",
+    re.IGNORECASE,
+)
+_DIFF_RISK_RE = re.compile(
+    r"(return\s+True\s*(?:#|$)"
+    r"|except\s*(?:Exception)?\s*:\s*pass"
+    r"|verify\s*=\s*False|verify_ssl\s*=\s*False|insecure\s*=\s*True"
+    r"|csrf_exempt|skipValidation|--no-verify|noqa|type:\s*ignore"
+    r"|\bBUG\b|\bFIXME\b|\bHACK\b|\bXXX\b|\bTODO\b"
+    r"|allow_all|disable_?auth|trust_all|unsafe)",
+    re.IGNORECASE,
+)
+
+
 @dataclass(frozen=True)
 class StructuralDigest:
     content_type: str
     line_count: int
     summary_lines: list[str]
+
+
+def _looks_like_diff(text: str) -> bool:
+    lines = text.splitlines()[:400]
+    if any(ln.startswith("diff --git ") for ln in lines):
+        return True
+    hunks = sum(1 for ln in lines if _DIFF_HUNK_RE.match(ln))
+    added = sum(1 for ln in lines if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---")))
+    return hunks >= 2 and added >= 4
+
+
+def _looks_like_test_report(text: str) -> bool:
+    sample = "\n".join(text.splitlines()[:600])
+    hits = len(_NEW_TABLE_RE.findall(sample))
+    return hits >= 2 or bool(re.search(r"={3,}.*\b\d+ (?:failed|passed)\b", sample))
 
 
 def detect_content_type(text: str, source_hint: str = "") -> str:
@@ -69,6 +119,12 @@ def detect_content_type(text: str, source_hint: str = "") -> str:
         return "table"
     if ext == ".json" or (stripped.startswith(("{", "[")) and _looks_like_json(stripped)):
         return "json"
+    # Content wins over extension for patch/pytest artefacts: both are commonly saved
+    # as .txt/.out/.log and a diff must never be outlined as source code.
+    if _looks_like_diff(text):
+        return "diff"
+    if _looks_like_test_report(text):
+        return "testreport"
     if ext in {".log", ".out", ".err"}:
         return "log"
     if ext in _CODE_EXTENSIONS:
@@ -180,6 +236,10 @@ def build_structural_digest(
         outline = _digest_json(text, lines, max_outline_items)
     elif ctype == "log":
         outline = _digest_log(lines, max_outline_items)
+    elif ctype == "testreport":
+        outline = _digest_testreport(lines, max_outline_items)
+    elif ctype == "diff":
+        outline = _digest_diff(lines, max_outline_items)
     elif ctype == "table":
         outline = _digest_table(text, lines, max_outline_items)
     elif ctype == "pdf":
@@ -192,6 +252,38 @@ def build_structural_digest(
         line_count=n_lines,
         summary_lines=outline,
     )
+
+
+def _notable_code_anchors(lines: list[str], max_items: int = 8) -> list[str]:
+    """Index raise/except/assert/TODO sites inside code spans with exact line numbers.
+
+    A symbol outline tells you *where* a class is, not *what inside it can blow up*.
+    Without this, the only way to answer "what raises here?" is to unfold the whole
+    class — which defeats the point of folding.
+    """
+    groups: dict[str, list[int]] = {}
+    samples: dict[str, str] = {}
+    for idx, ln in enumerate(lines, start=1):
+        if not _NOTABLE_CODE_RE.search(ln):
+            continue
+        txt = ln.strip()
+        if txt.startswith(("+", "-")):
+            continue
+        sig = re.sub(r"\b\d+\b", "<N>", txt)[:90]
+        groups.setdefault(sig, []).append(idx)
+        samples.setdefault(sig, txt[:95])
+    if not groups:
+        return []
+    # One compact line: the digest must stay cheap. Detail is one `unfold` away.
+    budget = max(2, min(5, max_items))
+    parts = []
+    for sig, locs in list(groups.items())[:budget]:
+        kind = re.match(r"\s*(\w+)", samples[sig])
+        label = kind.group(1).lower() if kind else "stmt"
+        parts.append(f"{label}{_format_line_locs(locs)}")
+    if len(groups) > budget:
+        parts.append(f"+{len(groups) - budget} more")
+    return ["Notable Anchors: " + ", ".join(parts)]
 
 
 def _digest_python(text: str, lines: list[str], max_items: int) -> list[str]:
@@ -277,6 +369,10 @@ def _digest_python(text: str, lines: list[str], max_items: int) -> list[str]:
     else:
         out.extend(_head_tail_anchors(lines))
 
+    notable = _notable_code_anchors(lines, max(4, max_items // 3))
+    if notable:
+        out.extend(notable)
+
     return out
 
 
@@ -307,6 +403,10 @@ def _digest_generic_code(lines: list[str], max_items: int) -> list[str]:
             out.append(f"  ... (+{len(defs) - max_items} more definitions)")
     else:
         out.extend(_head_tail_anchors(lines))
+
+    notable = _notable_code_anchors(lines, max(4, max_items // 3))
+    if notable:
+        out.extend(notable)
 
     return out
 
@@ -368,6 +468,128 @@ def _digest_log(lines: list[str], max_items: int) -> list[str]:
     return out
 
 
+def _digest_diff(lines: list[str], max_items: int) -> list[str]:
+    """Outline a unified diff: files, hunk coordinates, and risky added lines.
+
+    A diff is not source code: a symbol outline of a patch is useless (every hunk repeats
+    the same `def` header). What a reviewer needs is *which file, which hunk, and which
+    added line is dangerous* — with exact 1-based coordinates to unfold.
+    """
+    out: list[str] = []
+    files = [ln[len("diff --git "):].strip() for ln in lines if ln.startswith("diff --git ")]
+    added = sum(1 for ln in lines if ln.startswith("+") and not ln.startswith("+++"))
+    removed = sum(1 for ln in lines if ln.startswith("-") and not ln.startswith("---"))
+    out.append(
+        f"Unified diff: {len(files) or 1} file(s), {len(lines)} lines, "
+        f"+{added} added / -{removed} removed"
+    )
+
+    current_file = files[0] if files else "(inline)"
+    hunks: list[tuple[int, str]] = []
+    for idx, ln in enumerate(lines, start=1):
+        if ln.startswith("diff --git "):
+            current_file = ln[len("diff --git "):].strip()
+        elif _DIFF_HUNK_RE.match(ln):
+            hunks.append((idx, f"{current_file}  {ln.strip()[:60]}"))
+
+    hunk_budget = max(6, max_items // 2)
+    if hunks:
+        out.append("Hunk Index (exact anchors):")
+        for lineno, desc in hunks[:hunk_budget]:
+            out.append(f"  [L{lineno}] {desc}")
+        if len(hunks) > hunk_budget:
+            out.append(f"  ... (+{len(hunks) - hunk_budget} more hunks)")
+
+    # Two tiers: a `# noqa` on every line is noise, not a finding. High-signal patterns are
+    # listed individually; low-signal ones are collapsed into one grouped counter.
+    high: dict[str, list[int]] = {}
+    low: dict[str, list[int]] = {}
+    high_samples: dict[str, str] = {}
+    low_samples: dict[str, str] = {}
+    for idx, ln in enumerate(lines, start=1):
+        if not ln.startswith("+") or ln.startswith("+++"):
+            continue
+        txt = ln.strip()
+        if _DIFF_RISK_HIGH_RE.search(txt):
+            sig = _normalize_diff_signature(txt)
+            high.setdefault(sig, []).append(idx)
+            high_samples.setdefault(sig, txt)
+        elif _DIFF_RISK_RE.search(txt):
+            sig = _normalize_diff_signature(txt)
+            low.setdefault(sig, []).append(idx)
+            low_samples.setdefault(sig, txt)
+
+    risk_budget = max(4, max_items // 2)
+    if high:
+        out.append("Risky Added Lines — high signal (review these first):")
+        for sig, locs in list(high.items())[:risk_budget]:
+            out.append(f"  {_format_line_locs(locs)} {high_samples[sig][:110]}")
+        if len(high) > risk_budget:
+            out.append(f"  ... (+{len(high) - risk_budget} more high-signal patterns)")
+    elif low:
+        out.append("Risky Added Lines: no high-signal pattern (only lint-suppression noise)")
+    else:
+        out.append("Risky Added Lines: none matched permissive-fallback / disabled-check patterns")
+    if low:
+        total_low = sum(len(v) for v in low.values())
+        sample = low_samples[next(iter(low))]
+        out.append(
+            f"Low-signal suppressions: {total_low} added line(s) match noqa/TODO/type-ignore "
+            f"(grouped, e.g. {sample[:70]})"
+        )
+    return out
+
+
+def _normalize_diff_signature(line: str) -> str:
+    """Collapse `trace_step_12_4 = validate(token, 4)` and its 199 siblings into one pattern."""
+    s = re.sub(r"\b\d+(?:_\d+)*\b", "<N>", line)
+    return s[:95]
+
+
+def _digest_testreport(lines: list[str], max_items: int) -> list[str]:
+    """Outline a test-runner report (pytest / go test / jest / cargo): failures first."""
+    out: list[str] = []
+    failed_names: list[tuple[int, str]] = []
+    detail_lines: list[tuple[int, str]] = []
+    passed = 0
+
+    for idx, ln in enumerate(lines, start=1):
+        s = ln.strip()
+        if re.match(r"^(?:FAILED|FAIL|✕)\s+\S+", s) or re.match(r"^--- FAIL: \S+", s):
+            failed_names.append((idx, s[:100]))
+        elif re.match(r"^_+\s+\S+\s+_+$", s):
+            failed_names.append((idx, s.strip("_ ")[:100]))
+        elif re.match(r"^E\s+\S", s) or s.startswith(("panic:", "AssertionError", "Error:")):
+            detail_lines.append((idx, s[:115]))
+        elif re.search(r"\bPASSED\b", s) or re.match(r"^ok\s+\S+", s):
+            passed += 1
+
+    verdict = ""
+    for ln in reversed(lines):
+        if re.search(r"(?:\d+ (?:failed|passed)|^FAIL|^ok )", ln.strip()):
+            verdict = ln.strip()[:110]
+            break
+
+    out.append(
+        f"Test Report ({len(lines)} lines): {len(failed_names)} failing marker(s), "
+        f"{passed} passing marker(s)"
+    )
+    budget = max(4, max_items // 2)
+    if failed_names:
+        out.append("Failing Tests (exact anchors):")
+        for lineno, name in failed_names[:budget]:
+            out.append(f"  [L{lineno}] {name}")
+    if detail_lines:
+        out.append("Failure Detail (assertions / errors):")
+        for lineno, txt in detail_lines[:budget]:
+            out.append(f"  [L{lineno}] {txt}")
+    if verdict:
+        out.append(f"Final Verdict: {verdict}")
+    if not failed_names and not detail_lines:
+        out.append("No failure markers found — this run looks green; tail verdict above.")
+    return out
+
+
 def _normalize_log_signature(line: str) -> str:
     # Strip timestamps, hex addresses, UUIDs, and volatile numbers to group identical errors.
     s = re.sub(r"\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?Z?", "<TS>", line.strip())
@@ -399,6 +621,9 @@ def _digest_json(text: str, lines: list[str], max_items: int) -> list[str]:
             l_tag = f"[L{key_anchors[k]}] " if k in key_anchors else ""
             out.append(f"  {l_tag}{k}: {_describe_json_value(v)}")
         out.extend(_json_collection_shape(data, lines, key_anchors, max_items))
+        for k, v in data.items():
+            if isinstance(v, list) and len(v) >= 4:
+                out.extend(_json_records_outliers(k, v, lines, max_items))
         if len(data) > max_items:
             out.append(f"  ... (+{len(data) - max_items} more keys)")
     elif isinstance(data, list):
@@ -407,9 +632,92 @@ def _digest_json(text: str, lines: list[str], max_items: int) -> list[str]:
             out.append(f"  Item[0] shape: {_describe_json_value(data[0])}")
             if len(data) > 1:
                 out.append(f"  Item[{len(data) - 1}] shape: {_describe_json_value(data[-1])}")
+            out.extend(_json_records_outliers("items", data, lines, max_items))
     else:
         out.append(f"JSON Scalar ({type(data).__name__}): {str(data)[:100]}")
 
+    return out
+
+
+_IDENTIFIER_KEYS = ("name", "id", "service", "key", "host", "file", "path", "test", "node")
+
+
+def _find_json_value_line(lines: list[str], value: Any) -> int | None:
+    """Locate the 1-based line holding a unique scalar value inside pretty-printed JSON."""
+    if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+        return None
+    needle = f'"{value}"' if isinstance(value, str) else str(value)
+    for idx, ln in enumerate(lines, start=1):
+        if needle in ln:
+            return idx
+    return None
+
+
+def _json_records_outliers(
+    parent: str, records: list[Any], lines: list[str], max_items: int
+) -> list[str]:
+    """Find the odd record(s) in a JSON array of homogeneous objects.
+
+    Array-of-records is the dominant shape from APIs and manifests (`{"services": [...]}`,
+    GitHub API payloads, k8s lists) and was previously invisible to the digest: fifty
+    identical entries with one `fail_open: true` must not cost a full unfold to find.
+    Only categorical fields (`1 < distinct values <= 3`) vote, so per-item identifiers
+    like `name` or `port` never make every record look unique.
+    """
+    same_shape = [r for r in records if isinstance(r, dict)]
+    if len(same_shape) < 4:
+        return []
+
+    flat: list[dict[str, Any]] = []
+    for rec in same_shape:
+        row: dict[str, Any] = {}
+        for k, v in rec.items():
+            if isinstance(v, dict):
+                for kk, vv in v.items():
+                    if isinstance(vv, (bool, int, float, str)):
+                        row[f"{k}.{kk}"] = vv
+            elif isinstance(v, (bool, int, float, str)):
+                row[k] = v
+        flat.append(row)
+
+    fields = {k for row in flat for k in row}
+    categorical: dict[str, int] = {}
+    for field in fields:
+        distinct = {json.dumps(row.get(field), sort_keys=True) for row in flat if field in row}
+        if 1 < len(distinct) <= 3:
+            categorical[field] = len(distinct)
+    if not categorical:
+        return []
+
+    sigs: dict[tuple, list[dict[str, Any]]] = {}
+    for row in same_shape:
+        sig = tuple(
+            (f, json.dumps(row.get(f), sort_keys=True)) for f in sorted(categorical)
+        )
+        sigs.setdefault(sig, []).append(row)
+    if len(sigs) < 2:
+        return []
+
+    common_sig, common_records = max(sigs.items(), key=lambda kv: len(kv[1]))
+    rare = [(sig, recs) for sig, recs in sigs.items() if sig is not common_sig]
+    total_rare = sum(len(r) for _, r in rare)
+    out = [
+        f"  {parent}: {len(same_shape)} records; {len(common_records)} share one shape, "
+        f"{total_rare} differ ({len(rare)} odd shape(s)) on {', '.join(sorted(categorical)[:6])}"
+    ]
+    for sig, recs in rare[: min(4, len(rare))]:
+        rec = recs[0]
+        ident = next(
+            (rec[k] for k in _IDENTIFIER_KEYS if k in rec and isinstance(rec[k], (str, int))),
+            None,
+        )
+        anchor = _find_json_value_line(lines, ident) if ident is not None else None
+        loc = f"[L{anchor}] " if anchor else ""
+        diffs = [f"{f}={v}" for f, v in sig if (f, v) not in common_sig]
+        label = str(ident) if ident is not None else "(record)"
+        out.append(f"    OUTLIER {loc}{label}: " + ", ".join(diffs[:6]))
+    if len(rare) > 4:
+        out.append(f"    ... (+{len(rare) - 4} more odd shapes)")
     return out
 
 

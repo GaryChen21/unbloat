@@ -58,6 +58,27 @@ unbloat hook snippet --client claude-code
   <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/04_audit_and_proxy.png" alt="Offline session auditor and 1-line MCP proxy setup" width="100%" />
 </p>
 
+### What's New in 0.7.0
+
+- **Diff-aware digests (new `diff` content type):** a unified diff is no longer outlined as
+  source code (which produced 20 identical `def _check` spans and hid the actual change). The
+  digest now reports files, `+/-` counts, a hunk index with exact line anchors, and a two-tier
+  **Risky Added Lines** index — permissive fallbacks (`return True`), disabled checks
+  (`verify=False`, `csrf_exempt`), `except: pass`, `# BUG`/`# FIXME` first; `# noqa` noise is
+  collapsed into one grouped counter instead of flooding the map.
+- **Test-runner digests (new `testreport` content type):** pytest / `go test` / jest / cargo
+  output is classified by **content**, even when saved as `.txt`: failing test names, assertion
+  detail lines (`E AssertionError: expected … got …`) and the final verdict, each with anchors.
+- **JSON array-of-records outliers:** `{"services": [ …300 records… ]}` and API list payloads now
+  report `OUTLIER [L139] svc_137: replicas=5`. Only categorical fields vote, so per-item
+  identifiers never make every record look unique.
+- **`Notable Anchors` for code:** one compact line indexing `raise` / `except` / `assert` /
+  `TODO` sites inside symbols, so "what can throw here?" no longer costs a full-class unfold.
+- **Study 7, a measured competitor head-to-head:** 5 payloads × 2 questions against the
+  mechanisms of Caveman, RTK, Context Mode, LLMLingua and Claude Token Optimizer — same harness,
+  same tokens billing, accuracy measured in the same run (**−91.6% tokens, 10/10 answered** vs
+  6/10, 3/10, 1/10 for the lossy arms). See the comparison table above.
+
 ### What's New in 0.6.0
 
 - **Cache-Safe HTTP/API Reverse Proxy (`unbloat api-proxy`):** Sits between *any* agent/client and upstream OpenAI or Anthropic APIs (`/v1/messages`, `/v1/chat/completions`), streaming SSE responses verbatim and never logging API keys. In `cache-safe` mode (default), it only folds brand-new trailing tool results while the 5-minute prompt cache is hot—and rewrites older bulky tool results across the entire `messages[]` array automatically once the cache cools (or immediately in `aggressive` mode; `observe` mode audits without mutating).
@@ -75,13 +96,97 @@ unbloat hook snippet --client claude-code
 
 ---
 
-## Why Existing "Token Saver" Skills Fall Short
+## How Unbloat Compares To The Popular Token Savers
 
-1. **Output-shortening prompts ("talk terse") target the wrong 10%:** In real multi-turn sessions, ~90% of billed tokens are **accumulated input history re-sent on every turn**, not the assistant's fresh reply. Worse, forcing broken prose can degrade explanation clarity.
-2. **Hard line caps (`head -30` / `tail -20`) blind the model:** Truncating a 350-line log or module permanently deletes the middle lines where root-cause stacktraces and bugs live (**16.67% accuracy** in our live LLM evaluation).
-3. **Naive periodic `/compact` breaks your 5-minute Prompt Cache:** Rewriting early chat messages while a provider's 75–90% prompt cache is **hot** invalidates the cached prefix and forces expensive full-rate cache re-writes (**The Prefix-Mutation Paradox**).
+There are five tools people usually put in the same box as Unbloat. They are all trying to
+pay for fewer tokens, but they cut **different parts of the bill** and most of them cut
+**lossily** — the text that answered the second question is gone. Claims below are quoted
+from each project's own README (retrieved 19 Dec 2026), with the link so you can check them.
 
-Unbloat solves all three while leaving the model's internal chain-of-thought (`thinking`) **100% untouched**.
+| Tool | What it actually cuts | Its own headline claim | Lossless? | The question it cannot answer |
+| :--- | :--- | :--- | :--- | :--- |
+| [**Caveman**](https://github.com/JuliusBrussee/caveman) (`JuliusBrussee/caveman`) | assistant prose (terse style) + `trim` lines from inputs | "42.9% cheaper" whole Claude Code sessions over 32 tasks; "397 → 76 tokens" for one test run; `trim-2` "keeps only the lines your ask needs" | **No** (trimmed lines are dropped) | "show me line 212 of that log" — after trim, it is gone |
+| [**RTK**](https://github.com/rtk-ai/rtk) (`rtk-ai/rtk`) | command output from 100+ dev commands, via a Rust CLI/hook | "up to 90% less command output"; its own README notes "a 90% cut in command output is not a 90% cut in cost" and that token counts are **estimated as `bytes / 4`** | **No** (filtered to error/summary lines) | any non-error fact: a JSON outlier, a passing test's value, a diff hunk |
+| [**Context Mode**](https://github.com/mksglu/context-mode) (`mksglu/context-mode`) | tool/MCP output — moved into a local SQLite sandbox | "median reply is 99.4% smaller" on 36 bench rows ≥10 KB | Storage lossless, **output query-gated** | questions you cannot phrase as a query; there is no verbatim line map to browse |
+| [**LLMLingua**](https://github.com/microsoft/LLMLingua) (`microsoft/LLMLingua`) | prompt tokens, pruned by a small LM's perplexity | "up to 20x compression with minimal performance loss" | **No** (by design — it deletes low-information tokens) | anything the perplexity model judged unimportant; needs a local LM |
+| [**Claude Token Optimizer**](https://github.com/nadimtuhin/claude-token-optimizer) (`nadimtuhin/claude-token-optimizer`) | session-startup files (`CLAUDE.md`, notes) | "startup drops from ~11,000 tokens to ~800 (93% less)" | No (notes moved to side files) | the whole recurring stream: it is a **one-time** startup saving, not per-turn |
+
+Three structural problems remain after those tools do their job:
+
+1. **Terse-output prompts target the wrong 10%.** In real multi-turn sessions ~90% of billed
+   tokens are **accumulated input history re-sent every turn**, not the assistant's fresh reply
+   (Study 1: raw 2,468,780 cumulative input tokens vs ~5k completion). Caveman's style half
+   attacks the small part; its `trim` half attacks input **lossily**.
+2. **A percentage cut with no accuracy number is not a result.** A filter that keeps only
+   `ERROR` lines can report "94% fewer tokens" and still be wrong for every question that is
+   not an error. Study 7 below measures **tokens and answered questions together**, in the
+   same run, on the same corpus.
+3. **Naive periodic `/compact` breaks your 5-minute prompt cache.** Rewriting early messages
+   while the provider's cache is hot invalidates the cached prefix and forces full-rate
+   re-writes (**the Prefix-Mutation Paradox**, Theorem 2 in `docs/RESEARCH.md`).
+
+Unbloat's bet is the opposite trade: **fold losslessly into a line-indexed digest, keep a
+retrieval path (`unfold` / `search`), and price the cache before compacting** — so the saving
+is large *and* the evidence stays 100% reachable. Leaves the model's chain-of-thought
+(`thinking`) untouched.
+
+### Study 7: head-to-head against those five mechanisms (measured, reproducible)
+
+Five payloads an agent actually receives — a 420-line service log, a 153-line Python module,
+a 300-record JSON manifest, a pytest run, a 243-line diff — **two questions each** (10 total).
+Q1 is the incident/anomaly question; Q2 is a follow-up about a different hidden line. Each arm
+gets the same first pass, billed once; every retrieval round-trip is billed at **24 tokens +
+the returned slice**. No arm ever sees the answer: the question text is the only input to
+retrieval, and `[L…]` anchors come from the arm's own artifact.
+
+| Arm (models the tool above) | Tokens | Cut vs raw | Questions answered | Token per correct answer |
+| :--- | ---: | ---: | ---: | ---: |
+| Raw full payload (control) | 30,893 | — | **10/10 (100%)** | 3,089 |
+| `caveman_trim` — keep lines the ask overlaps (Caveman `trim-2`) | 2,162 | **−93.0%** | 1/10 (10%) | 2,162 |
+| `rtk_filter` — error/assert lines + head/tail (RTK) | 1,738 | **−94.4%** | 6/10 (60%) | 290 |
+| `context_offload` — store locally, grep top-k on query (Context Mode) | 813 | **−97.4%** | 3/10 (30%) | 271 |
+| **`unbloat_fold` — lossless digest + unfold/search** | **2,598** | **−91.6%** | **10/10 (100%)** | **260** |
+| `llmlingua` (real package) | — | *not run here* | — | — |
+
+Per payload (tokens / questions answered):
+
+| Payload | Raw | `caveman_trim` | `rtk_filter` | `context_offload` | **Unbloat** |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `service.log` (420 lines) | 10,513 · 2/2 | 1,512 · **0/2** | 276 · 1/2 | 239 · 1/2 | **657 · 2/2** |
+| `billing_engine.py` (153 lines) | 2,312 · 2/2 | 130 · 1/2 | 112 · **2/2** | 113 · 1/2 | **279 · 2/2** |
+| `cluster_manifest.json` (300 records) | 10,809 · 2/2 | 90 · **0/2** | 1,068 · **0/2** | 253 · **0/2** | **723 · 2/2** |
+| `pytest_output.txt` (246 lines) | 3,173 · 2/2 | 187 · **0/2** | 139 · 2/2 | 99 · **0/2** | **179 · 2/2** |
+| `auth_verify.patch` (243 lines) | 4,086 · 2/2 | 243 · **0/2** | 143 · 1/2 | 109 · 1/2 | **760 · 2/2** |
+
+How to read this honestly:
+
+- **The lossy tools are not bad — they are narrow.** `rtk_filter` answers 6/10 at 94.4% off and
+  beats Unbloat on the two error-shaped payloads (`service.log` 276 vs 657 tokens,
+  `pytest_output.txt` 139 vs 179). If every question you ever ask is "which test failed",
+  RTK is cheaper. That is a real result and it is in the table.
+- **The gap is the follow-up.** Q2 is a non-error fact — a cache metric, `"replicas": 5`, a
+  hunk's guard line. Lossy arms answer **1/10, 6/10, 3/10** because the line no longer exists
+  anywhere; Unbloat answers **10/10** because the digest points at a line number and `unfold`
+  returns it verbatim. Highest compression and highest accuracy are different columns.
+- **Cheapest per token is not cheapest per answer.** At the raw price the per-answer cost is
+  **260 tokens for Unbloat vs 271 (context_offload), 290 (rtk_filter), 2,162 (caveman_trim),
+  3,089 (raw)**. context_offload wins the token column and loses the answer column, because
+  its 813 tokens came from a tool that answers 3 of 10 questions.
+- **What 0.7.0 changed here (this study found three real gaps).** Before this release the same
+  corpus exposed: a diff outlined as *source code* (20 identical `def _check` spans, needle
+  invisible), a pytest run classified as a *document* (failing assertion never surfaced), and
+  a JSON **array** of 300 records with one `fail_open: true` giving no outlier at all. 0.7.0
+  adds `diff` and `testreport` content types, array-of-records outlier detection, and a
+  one-line `Notable Anchors` index for `raise`/`except`/`assert` sites inside code. Those are
+  fixes driven by a benchmark, not by vibes.
+- **Not executed: LLMLingua (needs a local perplexity LM + torch) and Claude Token Optimizer
+  (startup-only, no arm on this corpus).** `--with-llmlingua` runs the real package when it is
+  installed; when it is not, the arm is printed as skipped rather than estimated. Arms 2–4 are
+  faithful re-implementations of documented mechanisms, **not vendor binaries** — no vendor
+  code is bundled, and each arm is one function if you want to run the real thing.
+
+Reproduce: `python benchmarks/study7_ingress_headtohead.py` (raw JSON:
+[`benchmarks/results/study7_ingress_headtohead.json`](./benchmarks/results/study7_ingress_headtohead.json)).
 
 ---
 
@@ -416,6 +521,10 @@ python benchmarks/run_all.py
 
 # Reproduce Study 1 + Study 2 (requires OPENAI_API_KEY or compatible endpoint)
 python benchmarks/run_all.py --live
+
+# Reproduce Study 7 (competitor head-to-head: no API key, no network, ~10 s)
+python benchmarks/study7_ingress_headtohead.py
+python benchmarks/study7_ingress_headtohead.py --with-llmlingua   # only if `llmlingua` is installed
 ```
 
 ---
