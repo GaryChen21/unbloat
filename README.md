@@ -13,10 +13,6 @@
 
 Works with **Claude Code, Google Antigravity, Cursor, Codex, Gemini CLI, Claude Desktop, Windsurf, VS Code Copilot, Cline, and Hermes**.
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/01_hero_benchmark.png" alt="Unbloat 0.5.0 Single-Shot Live Benchmark: -89.3% prompt tokens, 100% accuracy across 3 frontier models" width="100%" />
-</p>
-
 ---
 
 ## Quick Setup (PyPI — 5 Seconds)

@@ -522,7 +522,6 @@ def build_05_study7_headtohead() -> None:
 
 
 def main() -> int:
-    build_01_gemini4_hero()
     build_02_strategy_cost()
     build_03_terminal_fold_focus()
     build_04_audit_and_proxy()
