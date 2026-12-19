@@ -497,19 +497,19 @@ def build_05_study7_headtohead() -> None:
     draw.text((96, 682), "WHERE THE RIVAL WINS (IN THIS SAME RUN)", font=_font(18, bold=True), fill=AMBER)
     draw.text(
         (96, 712),
-        "rtk_filter beats Unbloat on the two error-shaped payloads: service.log 276 vs 657 tokens, pytest 139 vs 179.",
+        "rtk_filter beats Unbloat on the two error-shaped payloads: service.log 276 vs 835 tokens, pytest 139 vs 179.",
         font=_font(19),
         fill=TEXT,
     )
     draw.text(
         (96, 742),
-        "It answers 0/2 on the JSON manifest and misses the follow-up on the log and the diff (6/10 total).",
+        "It answers 0/2 on the JSON manifest and misses a follow-up on the log and the diff (6/10 total).",
         font=_font(19),
         fill=MUTED,
     )
     draw.text(
         (96, 772),
-        "Lossy arms are cheap per token; Unbloat is cheapest per correct answer (260 vs 271 / 290 / 2,162 / 3,089 tok).",
+        "Per answer given the filters are cheaper (281/290 vs 384 tok); per question asked Unbloat answers all 10.",
         font=_font(19),
         fill=MUTED,
     )

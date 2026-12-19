@@ -106,10 +106,31 @@ def _looks_like_diff(text: str) -> bool:
     return hunks >= 2 and added >= 4
 
 
+_TEST_VERDICT_RE = re.compile(
+    r"(^={3,}.*\b\d+ (?:failed|passed|error)\b.*={3,}$"
+    r"|^\s*\d+ (?:passed|failed)(?:, \d+ (?:failed|passed|skipped|error))* in [\d.]+s"
+    r"|^\s*Test Files\s+\d+|^\s*Tests:\s+\d+"
+    r"|^\s*ok\s+\S+\s+[\d.]+s"
+    r"|^\s*--- FAIL: \S+"
+    r"|^\s*test result: (?:ok|FAILED)\.)",
+    re.MULTILINE,
+)
+_TEST_DETAIL_RE = re.compile(r"^\s*E\s+\w*(?:Error|Exception|assert)\b|^\s*\[?ERROR\]?\s", re.MULTILINE)
+
+
 def _looks_like_test_report(text: str) -> bool:
-    sample = "\n".join(text.splitlines()[:600])
-    hits = len(_NEW_TABLE_RE.findall(sample))
-    return hits >= 2 or bool(re.search(r"={3,}.*\b\d+ (?:failed|passed)\b", sample))
+    """Detect a test-runner report by its VERDICT, not by stray keywords.
+
+    Two occurrences of the word "FAILED" (or two "✓") in a production log or a markdown
+    doc used to be enough to classify it as a test report — and the digest then printed
+    "this run looks green" over a log full of real failures. A verdict line (pytest/go
+    test/jest/cargo) or a real assertion-detail block is now required.
+    """
+    sample = "\n".join(text.splitlines()[:800])
+    if _TEST_VERDICT_RE.search(sample):
+        return True
+    details = len(_TEST_DETAIL_RE.findall(sample))
+    return details >= 2 and bool(re.search(r"^\s*(?:PASSED|FAILED)\s+\S+|::test_|^\s*_{3,}", sample, re.MULTILINE))
 
 
 def detect_content_type(text: str, source_hint: str = "") -> str:
@@ -161,8 +182,29 @@ def detect_content_type(text: str, source_hint: str = "") -> str:
     return "document"
 
 
+def _split_lines(text: str) -> list[str]:
+    """Split on "\n" ONLY, exactly like the vault does.
+
+    `str.splitlines()` also breaks on \r, \f, \v, U+2028, U+0085 ... so any payload
+    containing one of those (progress bars with \r, PDF text, JS output) got MORE lines
+    than the vault stored, and every `[L...]` anchor in the digest pointed at the wrong
+    line. Mirrors `UnbloatVault._split_lines_exact`: a single trailing newline does not
+    create an extra line.
+    """
+    core = text[:-1] if text.endswith("\n") else text
+    if core == "" and not text.endswith("\n"):
+        return []
+    return core.split("\n")
+
+
+def _rstrip_cr(line: str) -> str:
+    return line[:-1] if line.endswith("\r") else line
+
+
 def _looks_like_json(stripped: str) -> bool:
-    if len(stripped) > 2_000_000:
+    # Bound by the fold ceiling, not an arbitrary 2 MB: a 5 MB minified API dump saved as
+    # `.txt` was classified as a document and outlined as prose.
+    if len(stripped) > 16 * 1024 * 1024:
         return False
     try:
         json.loads(stripped)
@@ -198,8 +240,34 @@ def _code_density(text: str) -> float:
     return hits / len(sample)
 
 
+def _fenced_mask(lines: list[str]) -> list[bool]:
+    """True for lines inside a ``` / ~~~ code fence (including the fence lines).
+
+    A `# comment` inside a fenced block is not an H1, and a `1. item` inside it is not a
+    numbered section. Without this, a README with code samples produced an outline of
+    shell comments.
+    """
+    mask: list[bool] = []
+    fence: str | None = None
+    for ln in lines:
+        stripped = ln.lstrip()
+        if fence is None:
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                fence = stripped[:3]
+                mask.append(True)
+                continue
+            mask.append(False)
+        else:
+            mask.append(True)
+            if stripped.startswith(fence):
+                fence = None
+    return mask
+
+
 def _has_markdown_headings(text: str) -> bool:
-    return any(_MD_HEADING_RE.match(ln) for ln in text.splitlines()[:60])
+    lines = text.splitlines()[:60]
+    mask = _fenced_mask(lines)
+    return any(_MD_HEADING_RE.match(ln) and not mask[i] for i, ln in enumerate(lines))
 
 
 def _looks_like_pdf_text(text: str) -> bool:
@@ -231,7 +299,7 @@ def build_structural_digest(
     max_outline_items: int = 28,
 ) -> StructuralDigest:
     """Build a compact, line-indexed structural X-Ray digest of `text`."""
-    lines = text.splitlines()
+    lines = [_rstrip_cr(ln) for ln in _split_lines(text)]
     n_lines = len(lines)
     ctype = detect_content_type(text, source_hint=source_hint)
 
@@ -297,7 +365,8 @@ def _digest_python(text: str, lines: list[str], max_items: int) -> list[str]:
     out: list[str] = []
     try:
         tree = ast.parse(text)
-    except SyntaxError:
+    except (SyntaxError, ValueError):
+        # ValueError: "source code string cannot contain null bytes" (Python 3.10/3.11)
         return _digest_generic_code(lines, max_items)
 
     imports: list[str] = []
@@ -506,6 +575,13 @@ def _digest_diff(lines: list[str], max_items: int) -> list[str]:
     """
     out: list[str] = []
     files = [ln[len("diff --git "):].strip() for ln in lines if ln.startswith("diff --git ")]
+    if not files:
+        # `diff -u a/x b/x` (no `diff --git` header) still names each file on a `+++` line.
+        for ln in lines:
+            if ln.startswith("+++ ") and not ln.startswith("+++ /dev/null"):
+                name = ln[4:].strip()
+                if name not in files:
+                    files.append(name)
     added = sum(1 for ln in lines if ln.startswith("+") and not ln.startswith("+++"))
     removed = sum(1 for ln in lines if ln.startswith("-") and not ln.startswith("---"))
     out.append(
@@ -518,6 +594,8 @@ def _digest_diff(lines: list[str], max_items: int) -> list[str]:
     for idx, ln in enumerate(lines, start=1):
         if ln.startswith("diff --git "):
             current_file = ln[len("diff --git "):].strip()
+        elif ln.startswith("+++ ") and not ln.startswith("+++ /dev/null"):
+            current_file = ln[4:].strip()
         elif _DIFF_HUNK_RE.match(ln):
             hunks.append((idx, f"{current_file}  {ln.strip()[:60]}"))
 
@@ -615,7 +693,12 @@ def _digest_testreport(lines: list[str], max_items: int) -> list[str]:
     if verdict:
         out.append(f"Final Verdict: {verdict}")
     if not failed_names and not detail_lines:
-        out.append("No failure markers found — this run looks green; tail verdict above.")
+        if re.search(r"\b[1-9]\d* (?:failed|error)", verdict, re.IGNORECASE):
+            out.append(
+                "Verdict reports failures but no detail lines were parseable — unfold the tail of the report."
+            )
+        else:
+            out.append("No failure markers found and the verdict reports a pass; tail verdict above.")
     return out
 
 
@@ -671,14 +754,27 @@ def _digest_json(text: str, lines: list[str], max_items: int) -> list[str]:
 _IDENTIFIER_KEYS = ("name", "id", "service", "key", "host", "file", "path", "test", "node")
 
 
-def _find_json_value_line(lines: list[str], value: Any) -> int | None:
-    """Locate the 1-based line holding a unique scalar value inside pretty-printed JSON."""
+def _find_json_value_line(
+    lines: list[str], value: Any, key: str | None = None
+) -> int | None:
+    """Locate the 1-based line holding a record's identifier.
+
+    A plain substring search is far too loose: identifier `41` matched `"svc_041"`,
+    `1481` matched a port, and any numeric id matched some unrelated number first. When
+    a key is known, match `"<key>": <value>`; otherwise require a quoted string token.
+    """
     if not isinstance(value, (str, int, float)) or isinstance(value, bool):
         return None
-    needle = f'"{value}"' if isinstance(value, str) else str(value)
-    for idx, ln in enumerate(lines, start=1):
-        if needle in ln:
-            return idx
+    if isinstance(value, str):
+        patterns = [re.compile(rf'"{re.escape(key)}"\s*:\s*"{re.escape(value)}"')] if key else []
+        patterns.append(re.compile(rf'"{re.escape(value)}"'))
+    else:
+        patterns = [re.compile(rf'"{re.escape(key)}"\s*:\s*{re.escape(str(value))}(?!\d)')] if key else []
+        patterns.append(re.compile(rf":\s*{re.escape(str(value))}(?!\d)"))
+    for pat in patterns:
+        for idx, ln in enumerate(lines, start=1):
+            if pat.search(ln):
+                return idx
     return None
 
 
@@ -718,12 +814,15 @@ def _json_records_outliers(
     if not categorical:
         return []
 
-    sigs: dict[tuple, list[dict[str, Any]]] = {}
-    for row in same_shape:
+    # NOTE: build the signature from the FLATTENED row. Reading nested fields off the raw
+    # record (`rec.get("tls.fail_open")`) always yielded None, so an outlier buried in a
+    # nested object could never be reported.
+    sigs: dict[tuple, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
+    for rec, row in zip(same_shape, flat):
         sig = tuple(
             (f, json.dumps(row.get(f), sort_keys=True)) for f in sorted(categorical)
         )
-        sigs.setdefault(sig, []).append(row)
+        sigs.setdefault(sig, []).append((rec, row))
     if len(sigs) < 2:
         return []
 
@@ -734,13 +833,14 @@ def _json_records_outliers(
         f"  {parent}: {len(same_shape)} records; {len(common_records)} share one shape, "
         f"{total_rare} differ ({len(rare)} odd shape(s)) on {', '.join(sorted(categorical)[:6])}"
     ]
-    for sig, recs in rare[: min(4, len(rare))]:
-        rec = recs[0]
-        ident = next(
-            (rec[k] for k in _IDENTIFIER_KEYS if k in rec and isinstance(rec[k], (str, int))),
+    for sig, pairs in rare[: min(4, len(rare))]:
+        rec = pairs[0][0]
+        ident_key = next(
+            (k for k in _IDENTIFIER_KEYS if isinstance(rec.get(k), (str, int)) and not isinstance(rec.get(k), bool)),
             None,
         )
-        anchor = _find_json_value_line(lines, ident) if ident is not None else None
+        ident = rec.get(ident_key) if ident_key else None
+        anchor = _find_json_value_line(lines, ident, ident_key) if ident is not None else None
         loc = f"[L{anchor}] " if anchor else ""
         diffs = [f"{f}={v}" for f, v in sig if (f, v) not in common_sig]
         label = str(ident) if ident is not None else "(record)"
@@ -779,7 +879,10 @@ def _digest_document(lines: list[str], max_items: int) -> list[str]:
     out: list[str] = []
     sections: list[tuple[int, str]] = []
 
+    mask = _fenced_mask(lines)
     for idx, ln in enumerate(lines, start=1):
+        if mask[idx - 1]:
+            continue
         m_hd = _MD_HEADING_RE.match(ln)
         if m_hd:
             lvl = len(m_hd.group(1))
@@ -995,12 +1098,13 @@ def _digest_pdf(text: str, lines: list[str], max_items: int) -> list[str]:
     page_starts: list[tuple[str, int]] = []
 
     if "\f" in text:
-        # str.splitlines() splits on '\f' and strips it, so derive line spans from chunks.
+        # Line numbers must match the vault, which indexes on "\n" only: a form feed stays
+        # INSIDE a line. Page N therefore starts on the line where its form feed sits, and
+        # the cursor advances by the number of newlines in the chunk, not by "visible" lines.
         cursor = 1
         for page_num, chunk in enumerate(text.split("\f"), start=1):
-            chunk_lines = chunk.splitlines()
             page_starts.append((f"P{page_num}", cursor))
-            cursor += max(1, len(chunk_lines))
+            cursor = max(cursor, cursor + chunk.count("\n"))
     else:
         for idx, ln in enumerate(lines, start=1):
             m = _PAGE_MARKER_RE.match(ln)
@@ -1011,14 +1115,21 @@ def _digest_pdf(text: str, lines: list[str], max_items: int) -> list[str]:
         return _digest_document(lines, max_items)
 
     for i, (label, start) in enumerate(page_starts):
-        end = page_starts[i + 1][1] - 1 if i + 1 < len(page_starts) else len(lines)
+        nxt = page_starts[i + 1][1] if i + 1 < len(page_starts) else len(lines) + 1
+        end = max(start, min(len(lines), nxt - 1)) if nxt > start else start
+        # Two pages can share one physical line (text/form-feed/text), so scan the whole
+        # window and fall back to the page's own start line.
+        window = lines[start - 1 : min(len(lines), end + 1)] or lines[start - 1 : start]
+        page_text = "\n".join(window)
+        segment = page_text.split("\f")
+        own = segment[1] if label != "P1" and len(segment) > 1 else segment[0]
         snip = ""
-        for ln in lines[start - 1 : end]:
-            cleaned = ln.replace("\f", "").strip()
+        for ln in (own or page_text).split("\n"):
+            cleaned = ln.strip()
             if cleaned and not _PAGE_MARKER_RE.match(cleaned):
                 snip = cleaned[:85]
                 break
-        pages.append((label, start, max(start, end), snip))
+        pages.append((label, start, end, snip))
 
     out = [f"Paginated Document ({len(pages)} pages, {len(lines)} lines):"]
     for label, start, end, snip in pages[:max_items]:

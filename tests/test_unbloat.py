@@ -754,7 +754,10 @@ class TestUnbloatV05Features(unittest.TestCase):
 
         rep = audit_transcripts([tr], provider="anthropic-sonnet", threshold_tokens=100)
         self.assertEqual(rep["sessions_audited"], 1)
-        self.assertEqual(rep["total_turns"], 3)
+        # A "turn" is an API request boundary (a user/tool_result line). Assistant lines are
+        # the RESPONSE to the previous request: they become prefix material, not turns.
+        # Counting them as turns doubled remaining_turns and inflated replay ~2x.
+        self.assertEqual(rep["total_turns"], 1)
         self.assertGreater(rep["estimated_saved_replay_tokens"], 0)
         self.assertEqual(rep["hot_cache_thrash_events"], 1)
         self.assertEqual(rep["top_bloat_bombs"][0]["label"], "tool_result:mcp__sentry__get_issue")
@@ -1207,6 +1210,269 @@ class TestUnbloatV08Features(unittest.TestCase):
             self.assertIn("[UNBLOAT:s_", d1)
             self.assertIn("PG_DEADLOCK_40P01", d1)
             self.assertNotIn("(cached-ref)", d1)
+
+
+class TestUnbloatV09AuditFixes(unittest.TestCase):
+    """Regression tests for the 19 findings of the 0.8.1 audit. One test per real bug."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.vault = UnbloatVault(root_dir=Path(self.tmp.name) / ".unbloat", min_fold_tokens=60)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    # --- 1. `unbloat run` argv handling -------------------------------------------
+    def test_run_command_never_rejoins_argv(self) -> None:
+        from unbloat.cli import _prepare_run_command
+
+        argv, shell_cmd = _prepare_run_command(["pytest", "-k", "a b", "--flag=$(x)"])
+        self.assertIsNone(shell_cmd)
+        self.assertEqual(argv, ["pytest", "-k", "a b", "--flag=$(x)"])
+
+        # An explicit shell line is the user's choice: hand it to the shell untouched.
+        argv2, shell2 = _prepare_run_command(["pytest -q | tail -20"])
+        self.assertEqual(shell2, "pytest -q | tail -20")
+        self.assertEqual(argv2, [])
+
+    def test_run_command_resolves_windows_cmd_shim(self) -> None:
+        import shutil as _shutil
+        import sys as _sys
+        from unbloat.cli import _prepare_run_command
+
+        if _sys.platform != "win32" or not _shutil.which("npm"):
+            self.skipTest("Windows .cmd shim check only on win32 with npm present")
+        argv, shell_cmd = _prepare_run_command(["npm", "test"])
+        self.assertIsNone(shell_cmd)
+        self.assertEqual(argv[:2], ["cmd", "/c"])
+
+    # --- 2. hooks must not wrap redirects/pipes -----------------------------------
+    def test_hook_does_not_wrap_shell_redirects_or_pipes(self) -> None:
+        from unbloat.hooks import handle_pre_tool_bash
+
+        for cmd in ("git diff > fix.patch", "git log | wc -l", "pytest -q && echo done", "pytest; echo x"):
+            self.assertIsNone(handle_pre_tool_bash({"tool_name": "Bash", "tool_input": {"command": cmd}}), cmd)
+
+        wrapped = handle_pre_tool_bash({"tool_name": "Bash", "tool_input": {"command": "pytest -q"}})
+        assert wrapped is not None
+        self.assertTrue(wrapped["hookSpecificOutput"]["updatedInput"]["command"].endswith("pytest -q"))
+
+    def test_hook_skips_already_folded_output(self) -> None:
+        from unbloat.hooks import handle_post_tool
+
+        payload = {"tool_name": "Bash", "tool_response": "[exit=0]\n[UNBLOAT:s_abc | label=x | 420 lines]"}
+        self.assertIsNone(handle_post_tool(payload, self.vault))
+
+    # --- 3. MCP Content-Length framing --------------------------------------------
+    def test_mcp_content_length_framing_in_bytes(self) -> None:
+        import io
+        from unbloat.mcp_server import UnbloatMCPServer
+
+        srv = UnbloatMCPServer(vault=self.vault)
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode("utf-8")
+        stdin = io.BytesIO(b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+        stdout = io.BytesIO()
+
+        class _Std:
+            def __init__(self, buf): self.buffer = buf
+
+        orig = (sys.stdin, sys.stdout)
+        sys.stdin, sys.stdout = _Std(stdin), _Std(stdout)  # type: ignore[assignment]
+        try:
+            srv.serve_stdio()
+        finally:
+            sys.stdin, sys.stdout = orig  # type: ignore[assignment]
+
+        out = stdout.getvalue()
+        self.assertIn(b"Content-Length: ", out)
+        self.assertIn(b"\r\n\r\n", out)
+        self.assertNotIn(b"\r\r\n", out)
+        head, _, payload = out.partition(b"\r\n\r\n")
+        declared = int(head.split(b":")[1].strip())
+        self.assertEqual(declared, len(payload))
+        self.assertEqual(json.loads(payload.decode())["id"], 1)
+
+    # --- 4. api-proxy session keys and paths --------------------------------------
+    def test_session_key_ignores_cache_control_and_uses_first_user_turn(self) -> None:
+        from unbloat.api_proxy import derive_session_key
+
+        a = {
+            "system": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}],
+            "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "hello A"}],
+        }
+        b = {
+            "system": [{"type": "text", "text": "sys"}],
+            "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "hello A"}],
+        }
+        key_a = derive_session_key(a)
+        self.assertEqual(key_a, derive_session_key(a))  # stable across cache_control churn
+        self.assertEqual(key_a, derive_session_key(b))
+
+        c = {
+            "system": [{"type": "text", "text": "sys"}],
+            "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "hello B"}],
+        }
+        self.assertNotEqual(key_a, derive_session_key(c))
+
+    # --- 5. testreport must not swallow plain logs --------------------------------
+    def test_production_log_is_not_misread_as_green_test_run(self) -> None:
+        from unbloat.parser import build_structural_digest, detect_content_type
+
+        log_lines = [
+            "2026-12-19T00:00:01Z INFO worker started",
+            "2026-12-19T00:00:02Z ERROR checkout FAILED for order 91",
+            "2026-12-19T00:00:03Z ERROR settlement FAILED for order 92",
+            "2026-12-19T00:00:04Z INFO retrying",
+        ]
+        text = "\n".join(log_lines)
+        self.assertEqual(detect_content_type(text, "prod.log"), "log")
+        digest = "\n".join(build_structural_digest(text, "prod.log").summary_lines)
+        self.assertNotIn("looks green", digest.lower())
+        self.assertIn("FAILED", digest)
+
+    # --- 6. line numbering must match the vault ---------------------------------
+    def test_digest_line_numbers_survive_cr_and_formfeed(self) -> None:
+        body = ["progress 10%\r", "progress 55%\r"] + [f"line {i} OK" for i in range(1, 40)]
+        body.append("ERROR boom_deadlock at the end\x0cnext page")
+        text = "\n".join(body)
+        res = self.vault.fold(text, label="weird.log")
+        target = next(i for i, ln in enumerate(text.split("\n"), start=1) if "boom_deadlock" in ln)
+        got = self.vault.unfold(res.slot_id, target, target)
+        self.assertIn("boom_deadlock", got)
+
+    # --- 7. unfold_ranges obeys the per-line cap ---------------------------------
+    def test_unfold_ranges_caps_long_single_lines(self) -> None:
+        blob = "x" * 20000
+        text = "\n".join([blob] + [f"line {i}" for i in range(1, 60)])
+        res = self.vault.fold(text, label="oneline.txt")
+        out = self.vault.unfold_ranges(res.slot_id, [(1, 1), (5, 6)])
+        self.assertLess(len(out), 12000)
+
+    # --- 8. board writes are locked, redacted, and gitignored ---------------------
+    def test_board_redacts_secrets_and_vault_ships_gitignore(self) -> None:
+        gv = UnbloatVault(root_dir=Path(self.tmp.name) / "redact-vault", redact_secrets=True)
+        gv.board_set("spec", "api_key = 'sk-ant-api03-abcdefghijklmnopqrstuvwx'")
+        raw = (Path(self.tmp.name) / "redact-vault" / "boards" / "spec.json").read_text(encoding="utf-8")
+        self.assertNotIn("sk-ant-api03-abcdefghijklmnopqrstuvwx", raw)
+        self.assertTrue((Path(self.tmp.name) / "redact-vault" / ".gitignore").exists())
+
+    # --- 9. delta outline counts and pure deletions ------------------------------
+    def test_delta_outline_counts_added_and_removed_correctly(self) -> None:
+        from unbloat.vault import UnbloatVault as V
+
+        prev = [f"line {i}" for i in range(1, 21)]
+        new = prev[:10] + ["line 11 changed"] + prev[11:]
+        block, changed, _ = V._delta_outline(prev, new, "s_old")
+        self.assertIn("+1/-1", block)
+        self.assertGreaterEqual(changed, 2)
+
+        deleted = prev[:10] + prev[12:]  # two lines removed, nothing added
+        block2, _, _ = V._delta_outline(prev, deleted, "s_old")
+        self.assertIn("+0/-2", block2)
+        self.assertIn("- line 11", block2)
+
+    # --- 10. scheduler must use API activity, not vault activity ----------------
+    def test_scheduler_treats_recent_api_call_as_hot_even_without_folds(self) -> None:
+        from unbloat.scheduler import CacheAwareScheduler
+
+        sched = CacheAwareScheduler("anthropic-sonnet")
+        now = 1_000_000.0
+        with self.vault._ledger_update() as ledger:
+            ledger["last_turn_at"] = now - 600  # vault untouched for 10 min
+        self.vault.mark_api_activity(now - 30)    # ... but the API was hit 30s ago
+        res = sched.evaluate_from_vault(
+            self.vault, active_context_tokens=50_000, reclaimable_tokens=5_000, now=now
+        )
+        self.assertEqual(res["cache_warmth_signal"], "api-call")
+        self.assertTrue(res["action"].startswith("HOLD"))
+
+    # --- 11. audit must not collapse tool ids ----------------------------------
+    def test_audit_keeps_distinct_tool_use_ids(self) -> None:
+        from unbloat.audit import audit_transcripts
+
+        def rec(kind: str, tid: str, out: str) -> dict:
+            block = (
+                {"type": "tool_use", "id": tid, "name": f"tool_{tid[-4:]}", "input": {"q": 1}}
+                if kind == "use"
+                else {"type": "tool_result", "tool_use_id": tid, "content": out}
+            )
+            return {"type": "assistant" if kind == "use" else "user", "message": {"role": "assistant" if kind == "use" else "user", "content": [block]}}
+
+        big = "\n".join(f"payload line {i}" for i in range(120))
+        tr = Path(self.tmp.name) / "ids.jsonl"
+        tr.write_text(
+            "\n".join(
+                json.dumps(r)
+                for r in [
+                    rec("use", "toolu_01AAAAAAAAAAAAAAAAAAAA", ""),
+                    rec("use", "toolu_01BBBBBBBBBBBBBBBBBBBB", ""),
+                    {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_01AAAAAAAAAAAAAAAAAAAA", "content": big}]}},
+                    {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_01BBBBBBBBBBBBBBBBBBBB", "content": big}]}},
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        rep = audit_transcripts([tr], provider="anthropic-sonnet", threshold_tokens=50)
+        labels = {b["label"] for b in rep["top_bloat_bombs"]}
+        self.assertTrue(any("tool_AAAA" in l for l in labels), labels)
+        self.assertTrue(any("tool_BBBB" in l for l in labels), labels)
+
+    # --- 12. study7 must bill search output ------------------------------------
+    def test_study7_keywords_keep_numbers(self) -> None:
+        sys.path.insert(0, str(ROOT / "benchmarks"))
+        import study7_ingress_headtohead as s7
+
+        self.assertIn("5", s7._kw("Which service runs 5 replicas at L139?"))
+
+    # --- 13. nested JSON outliers ---------------------------------------------
+    def test_nested_json_outlier_is_reported(self) -> None:
+        from unbloat.parser import build_structural_digest
+
+        rows = []
+        for i in range(1, 41):
+            fail = "true" if i == 17 else "false"
+            rows.append('    {"name": "svc_%03d", "tls": {"enabled": true, "fail_open": %s}}' % (i, fail))
+        text = '{\n  "services": [\n' + ",\n".join(rows) + "\n  ]\n}"
+        joined = "\n".join(build_structural_digest(text, "cluster.json").summary_lines)
+        self.assertIn("tls.fail_open=true", joined)
+        self.assertIn("svc_017", joined)
+
+    # --- 14. markdown fences are not headings ----------------------------------
+    def test_markdown_code_fence_is_not_outlined_as_headings(self) -> None:
+        from unbloat.parser import build_structural_digest
+
+        doc = "\n".join(
+            ["# Real Title", "", "```bash", "# not a heading", "# also not", "```", "", "## Real Section", "body"]
+        )
+        joined = "\n".join(build_structural_digest(doc, "guide.md").summary_lines)
+        self.assertIn("Real Title", joined)
+        self.assertIn("Real Section", joined)
+        self.assertNotIn("not a heading", joined)
+
+    # --- 15. unified diff from `diff -u` (no git header) -----------------------
+    def test_diff_u_multi_file_is_parsed(self) -> None:
+        from unbloat.parser import build_structural_digest, detect_content_type
+
+        text = "\n".join(
+            [
+                "--- old/a.py",
+                "+++ new/a.py",
+                "@@ -1,3 +1,3 @@",
+                "-x = 1",
+                "+x = 2",
+                "+y = 3",
+                "--- old/b.py",
+                "+++ new/b.py",
+                "@@ -10,2 +10,2 @@",
+                "-def f(): pass",
+                "+def f(): return True  # BUG: always true",
+            ]
+        )
+        self.assertEqual(detect_content_type(text, "changes.diff"), "diff")
+        joined = "\n".join(build_structural_digest(text, "changes.diff").summary_lines)
+        self.assertIn("new/b.py", joined)
+        self.assertIn("BUG: always true", joined)
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 from typing import Any
 
 from . import __version__
@@ -92,14 +93,49 @@ def _last_assistant_index(messages: list[dict[str, Any]]) -> int:
     return -1
 
 
+_VOLATILE_KEYS = ("cache_control",)
+
+
+def _strip_volatile(obj: Any) -> Any:
+    """Drop fields that change between otherwise identical requests.
+
+    `cache_control` markers are attached/removed by the client per turn; hashing them made
+    the session key rotate every turn, so a "sticky" rewrite never matched and the hot
+    prefix cache broke.
+    """
+    if isinstance(obj, dict):
+        return {k: _strip_volatile(v) for k, v in obj.items() if k not in _VOLATILE_KEYS}
+    if isinstance(obj, list):
+        return [_strip_volatile(v) for v in obj]
+    return obj
+
+
+def _first_user_text(msgs: list[Any]) -> Any:
+    for m in msgs:
+        if isinstance(m, dict) and m.get("role") == "user":
+            return m.get("content")
+    return None
+
+
 def derive_session_key(payload: dict[str, Any], header_session: str | None = None) -> str:
-    """Derive a stable per-conversation session key without requiring custom client headers."""
+    """Derive a stable per-conversation session key without requiring custom client headers.
+
+    Anchored on the system prompt **and the first user turn** (not messages[0], which for
+    OpenAI requests is the shared system message — that made every conversation collide).
+    Volatile keys (`cache_control`) are stripped before hashing.
+    """
     if header_session and header_session.strip():
         return header_session.strip()
-    sys_part = payload.get("system")
+    sys_part = _strip_volatile(payload.get("system"))
     msgs = payload.get("messages")
-    first_msg = msgs[0] if isinstance(msgs, list) and msgs else None
-    raw = json.dumps({"system": sys_part, "first": first_msg}, sort_keys=True, ensure_ascii=False)
+    first_user = _first_user_text(msgs) if isinstance(msgs, list) else None
+    if first_user is None and isinstance(msgs, list) and msgs:
+        first_user = _strip_volatile(msgs[0])
+    raw = json.dumps(
+        {"system": sys_part, "first_user": _strip_volatile(first_user)},
+        sort_keys=True,
+        ensure_ascii=False,
+    )
     return "sess_" + hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
@@ -254,9 +290,25 @@ class APIProxyState:
         self.messages_folded = 0
         self.tokens_saved = 0
 
+    MAX_STICKY_SESSIONS = 16
+
     def sticky_map_for(self, session_key: str) -> dict[str, str]:
+        """Per-session rewrite memory. Handlers run on threads, so evict under the lock.
+
+        The dict used to grow without bound in a long-lived proxy (every session key ever
+        seen kept its map forever).
+        """
         with self._lock:
-            return self._sticky_digests.setdefault(session_key, {})
+            entry = self._sticky_digests.get(session_key)
+            if entry is None:
+                entry = {}
+                if len(self._sticky_digests) >= self.MAX_STICKY_SESSIONS:
+                    oldest = min(self._last_seen, key=self._last_seen.get) if self._last_seen else None
+                    if oldest is not None and oldest != session_key:
+                        self._sticky_digests.pop(oldest, None)
+                    self._last_seen.pop(oldest, None) if oldest else None
+                self._sticky_digests[session_key] = entry
+            return entry
 
     def is_cache_hot_and_touch(self, session_key: str, now: float | None = None) -> bool:
         ts = now if now is not None else time.time()
@@ -314,6 +366,39 @@ def create_api_proxy_server(
             # Stay quiet and never risk logging sensitive headers or paths.
             return
 
+        def _read_request_body(self) -> bytes:
+            """Read a request body, honouring `Transfer-Encoding: chunked`.
+
+            Reading only Content-Length meant a chunked request looked like an empty body:
+            the proxy forwarded `{}` and every fold was skipped without a word.
+            """
+            te = (self.headers.get("Transfer-Encoding") or "").lower()
+            if "chunked" in te:
+                chunks: list[bytes] = []
+                while True:
+                    size_line = self.rfile.readline(65537)
+                    if not size_line:
+                        break
+                    size_txt = size_line.strip().split(b";", 1)[0]
+                    try:
+                        size = int(size_txt, 16)
+                    except ValueError:
+                        break
+                    if size == 0:
+                        while True:
+                            trailer = self.rfile.readline(65537)
+                            if not trailer or trailer in (b"\r\n", b"\n"):
+                                break
+                        break
+                    chunks.append(self.rfile.read(size))
+                    self.rfile.read(2)  # trailing CRLF
+                return b"".join(chunks)
+            try:
+                content_len = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                content_len = 0
+            return self.rfile.read(content_len) if content_len > 0 else b""
+
         def _send_json(self, code: int, obj: dict[str, Any]) -> None:
             raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
@@ -335,15 +420,18 @@ def create_api_proxy_server(
                 self._send_json(200, state.stats())
                 return
 
-            content_len = int(self.headers.get("Content-Length") or "0")
-            body = self.rfile.read(content_len) if content_len > 0 else b""
+            body = self._read_request_body()
             folded_count = 0
             saved_tokens = 0
 
+            # Match on the PATH, never on the raw request target: Claude Code sends
+            # `POST /v1/messages?beta=true`, so `.endswith("/messages")` was always false
+            # and the proxy silently folded nothing.
+            req_path = urlsplit(self.path).path
             ctype = (self.headers.get("Content-Type") or "").lower()
             is_chat_post = method == "POST" and "application/json" in ctype and (
-                self.path.rstrip("/").endswith("/messages")
-                or self.path.rstrip("/").endswith("/chat/completions")
+                req_path.rstrip("/").endswith("/messages")
+                or req_path.rstrip("/").endswith("/chat/completions")
             )
             if is_chat_post and body:
                 try:
@@ -373,7 +461,12 @@ def create_api_proxy_server(
             if body:
                 fwd_headers["Content-Length"] = str(len(body))
 
-            target_url = state.upstream + self.path
+            # `ANTHROPIC_BASE_URL` already ends in /v1 for some clients; joining blindly
+            # produced /v1/v1/messages.
+            target_path = self.path
+            if state.upstream.endswith("/v1") and target_path.startswith("/v1/"):
+                target_path = target_path[3:]
+            target_url = state.upstream + target_path
             req = urllib.request.Request(
                 target_url,
                 data=body if method in ("POST", "PUT", "PATCH") else None,
@@ -382,6 +475,7 @@ def create_api_proxy_server(
             )
 
             try:
+                state.vault.mark_api_activity()
                 with urllib.request.urlopen(req, timeout=300) as upstream_resp:
                     state.record(folded_count, saved_tokens)
                     self._relay_response(upstream_resp, upstream_resp.status, folded_count, saved_tokens)
@@ -389,6 +483,12 @@ def create_api_proxy_server(
                 state.record(folded_count, saved_tokens)
                 self._relay_response(err, err.code, folded_count, saved_tokens)
             except Exception as exc:
+                # A client disconnect mid-stream is not a proxy failure. Once the response
+                # headers are on the wire we cannot send 502 anyway: writing one corrupts
+                # the in-flight response body.
+                if getattr(self, "_headers_sent", False):
+                    self.close_connection = True
+                    return
                 self._send_json(502, {"error": f"Unbloat upstream proxy error: {exc}"})
 
         def _relay_response(self, resp: Any, status: int, folded: int, saved: int) -> None:
@@ -406,8 +506,12 @@ def create_api_proxy_server(
                 self.send_header("Connection", "close")
                 self.send_header("Cache-Control", "no-cache")
                 self.end_headers()
+                self._headers_sent = True
+                # `read()` on a streaming response blocks until it has 4096 BYTES, which
+                # stalls real-time token streaming. `read1()` returns whatever arrived.
+                reader = getattr(resp, "read1", None)
                 while True:
-                    chunk = resp.read(4096)
+                    chunk = reader(8192) if reader else resp.read(8192)
                     if not chunk:
                         break
                     self.wfile.write(chunk)
@@ -417,6 +521,7 @@ def create_api_proxy_server(
                 data = resp.read()
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
+                self._headers_sent = True
                 if data:
                     self.wfile.write(data)
 

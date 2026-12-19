@@ -12,7 +12,7 @@ Multi-turn Large Language Model (LLM) conversations and autonomous coding agents
 
 We present **Unbloat**, a zero-dependency, model-agnostic context-engineering layer packaged simultaneously as a universal Agent Skill (`SKILL.md`), CLI (`unbloat`), and Model Context Protocol (MCP) server. Unbloat leaves internal model reasoning (`thinking` tokens) and output prose 100% unconstrained while attacking input bloat through four lossless primitives: (1) **Ingress Structural Folding** (line-indexed AST/hotspot X-Ray digests backed by a content-addressed local vault with verbatim line-range unfolding), (2) **Single-Version Living Whiteboards** for iterative drafts, (3) **Clean-Room Branch Quarantine** for failed debugging hypotheses, and (4) a closed-form **Prompt-Cache-TTL Break-Even Scheduler**.
 
-Across a 100-turn exact BPE benchmark (`tiktoken:o200k_base`) spanning four realistic engineering and synthesis workloads, Unbloat reduces cumulative input tokens by **87.86%** (`2,468,780` to `299,801` tokens), peak context window size by **91.40%** (`56,042` to `4,819` tokens), and net dollar cost under 5-minute Anthropic Prompt Caching by **86.25%** (`$1.8174` to `$0.2499`) with **100.0% evidence retention**. In a live blind evaluation on a frontier reasoning model (`glm-5.3`, `temperature=0.0`, `max_tokens=4096`) across 6 multi-turn forensic sessions (12 objective ground-truth tasks per arm), Unbloat achieves **12/12 (100.00%) accuracy**—matching full raw context (**12/12, 100.00%**) and outperforming 30-line truncation (**2/12, 16.67%**) by **+83.33 percentage points**—while cutting server-reported `prompt_tokens` by **67.72%** (`123,650` to `39,909`, inclusive of all tool schemas and 14 autonomous `unbloat_unfold`/`unbloat_board` round-trips) and reducing `completion_tokens` by **11.79%** (`5,430` to `4,790`) via distractor elimination.
+Across a 100-turn exact BPE benchmark (`tiktoken:o200k_base`) spanning four realistic engineering and synthesis workloads, Unbloat reduces cumulative input tokens by **87.83%** (`2,468,780` to `300,434` tokens), peak context window size by **91.39%** (`56,042` to `4,825` tokens), and net dollar cost under 5-minute Anthropic Prompt Caching by **86.32%** (`$1.8174` to `$0.2486`) with **100.0% evidence retention**. In a live blind evaluation on a frontier reasoning model (`glm-5.3`, `temperature=0.0`, `max_tokens=4096`) across 6 multi-turn forensic sessions (12 objective ground-truth tasks per arm), Unbloat achieves **12/12 (100.00%) accuracy**—matching full raw context (**12/12, 100.00%**) and outperforming 30-line truncation (**2/12, 16.67%**) by **+83.33 percentage points**—while cutting server-reported `prompt_tokens` by **67.72%** (`123,650` to `39,909`, inclusive of all tool schemas and 14 autonomous `unbloat_unfold`/`unbloat_board` round-trips) and reducing `completion_tokens` by **11.79%** (`5,430` to `4,790`) via distractor elimination.
 
 ---
 
@@ -89,7 +89,7 @@ Unbloat avoids prefix mutation during hot bursts by folding payloads *before* th
 | `raw_full_context` | 2,468,780 | 0.00% | 56,042 | $4.9376 | $2.1282 (0.00%) | $1.8174 (0.00%) | **100.0%** (16/16) |
 | `hard_truncation_30` | 459,599 | -81.38% | 10,044 | $0.9192 | $0.4051 (-80.97%) | $0.3546 (-80.49%) | **0.0%** (0/16) |
 | `cache_blind_compaction` | 987,448 | -60.00% | 22,611 | $1.9749 | $1.1952 (-43.84%) | $1.3599 (-25.17%) | **0.0%** (0/16) |
-| **`unbloat`** | **300,272** | **-87.84%** | **4,825** | **$0.6005** | **$0.2737 (-87.14%)** | **$0.2483 (-86.34%)** | **100.0%** (16/16) |
+| **`unbloat`** | **300,434** | **-87.83%** | **4,825** | **$0.6009** | **$0.2739 (-87.13%)** | **$0.2486 (-86.32%)** | **100.0%** (16/16) |
 
 ### 4.3 Empirical Proof of the Prefix-Mutation Paradox (`bursty_hot_cache` Workload)
 
@@ -276,34 +276,37 @@ alone, with no accuracy measured in the same run.
 
 ### 7.3 Aggregate result
 
-| Arm | Tokens | Cut vs raw | Questions answered | Token / correct answer |
-| :--- | ---: | ---: | ---: | ---: |
-| `raw` | 30,893 | — | 10/10 (100%) | 3,089 |
-| `caveman_trim` | 2,162 | −93.0% | 1/10 (10%) | 2,162 |
-| `rtk_filter` | 1,738 | −94.4% | 6/10 (60%) | 290 |
-| `context_offload` | 813 | −97.4% | 3/10 (30%) | 271 |
-| **`unbloat_fold`** | **2,598** | **−91.6%** | **10/10 (100%)** | **260** |
+| Arm | Tokens | Cut vs raw | Questions answered | Tokens / answer | Tokens / question |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `raw` | 30,893 | — | 10/10 (100%) | 3,089 | 3,089 |
+| `caveman_trim` | 2,162 | −93.0% | 1/10 (10%) | 2,162 | 216 |
+| `rtk_filter` | 1,738 | −94.4% | 6/10 (60%) | **290** | 174 |
+| `context_offload` | 844 | −97.3% | 3/10 (30%) | **281** | 84 |
+| **`unbloat_fold`** | **3,837** | **−87.6%** | **10/10 (100%)** | 384 | 384 |
 
 ### 7.4 Per-payload detail (tokens · answered)
 
 | Payload | raw | caveman_trim | rtk_filter | context_offload | unbloat_fold |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| service.log | 10,513 · 2/2 | 1,512 · 0/2 | 276 · 1/2 | 239 · 1/2 | 657 · 2/2 |
-| billing_engine.py | 2,312 · 2/2 | 130 · 1/2 | 112 · 2/2 | 113 · 1/2 | 279 · 2/2 |
-| cluster_manifest.json | 10,809 · 2/2 | 90 · 0/2 | 1,068 · 0/2 | 253 · 0/2 | 723 · 2/2 |
+| service.log | 10,513 · 2/2 | 1,512 · 0/2 | 276 · 1/2 | 239 · 1/2 | 835 · 2/2 |
+| billing_engine.py | 2,312 · 2/2 | 130 · 1/2 | 112 · 2/2 | 113 · 1/2 | 393 · 2/2 |
+| cluster_manifest.json | 10,809 · 2/2 | 90 · 0/2 | 1,068 · 0/2 | 284 · 0/2 | 1,589 · 2/2 |
 | pytest_output.txt | 3,173 · 2/2 | 187 · 0/2 | 139 · 2/2 | 99 · 0/2 | 179 · 2/2 |
-| auth_verify.patch | 4,086 · 2/2 | 243 · 0/2 | 143 · 1/2 | 109 · 1/2 | 760 · 2/2 |
+| auth_verify.patch | 4,086 · 2/2 | 243 · 0/2 | 143 · 1/2 | 109 · 1/2 | 841 · 2/2 |
 
 ### 7.5 Findings
 
 1. **Lossy arms are competitive only on error-shaped questions.** `rtk_filter` beats Unbloat on
-   `service.log` (276 vs 657 tokens) and `pytest_output.txt` (139 vs 179) because those needles
-   *are* error lines. It answers 0/2 on the JSON manifest and 1/2 on the diff.
+   `service.log` (276 vs 835 tokens) and `pytest_output.txt` (139 vs 179) because those needles
+   *are* error lines. It answers 0/2 on the JSON manifest and 1/2 on the diff, and is cheaper
+   per answer it actually gives (290 vs 384 tokens).
 2. **The follow-up question is the separator.** Q2 is always a non-error fact; lossy arms answer
    1/10, 6/10, 3/10 in total because the line no longer exists in any reachable form, while
    Unbloat answers 10/10 at −91.6% tokens.
-3. **Per-answer cost flips the ranking.** context_offload looks cheapest per token (813) but
-   costs 271 tokens per correct answer vs Unbloat's 260, with 3 answers instead of 10.
+3. **Both cost columns must be read.** Per answer given, Unbloat (384) is more expensive than
+   context_offload (281) and rtk_filter (290); per question asked it is cheaper than raw
+   (3,089) and buys 4-7 answers those arms drop. Reporting only one column would be marketing
+   either way.
 4. **Defects found by the benchmark, fixed in 0.7.0** (the reason this study changed the parser):
    * a unified diff was classified as `python` and outlined as 20 identical `def _check` spans —
      the `# BUG` line was not an anchor anywhere. Fix: `diff` content type + hunk index +
@@ -327,3 +330,14 @@ alone, with no accuracy measured in the same run.
 * Arms 2–4 are **re-implementations of documented mechanisms**, not vendor binaries. This is the
   same honesty rule as Study 3: the mechanism is what is being compared, and the arm interface
   is one function if a vendor wants the real binary measured.
+
+### 7.7 Correction (0.9.0): the Unbloat arm was under-billed
+
+The first published version of this study charged the Unbloat arm for the `unfold` slice but
+not for the `search` output the resolver consumed to find the line. An audit caught it; 0.9.0
+bills every tool result, including a zero-match search. Effect on the aggregate: Unbloat
+**2,598 -> 3,837 tokens** (−91.6% -> −87.6%), still **10/10** answered. The competitor arms were
+re-run unchanged in the same pass (`context_offload` 813 -> 844 tokens, because question
+keywords now keep short/numeric tokens). Conclusion quality is unchanged; the cost gap in
+Unbloat's favour narrowed, and the per-answer comparison now favours the cheap filters, which
+is stated in the table rather than hidden.

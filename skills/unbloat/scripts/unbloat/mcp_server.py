@@ -375,48 +375,74 @@ class UnbloatMCPServer:
         return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
     def serve_stdio(self) -> None:
-        if hasattr(sys.stdout, "reconfigure"):
-            sys.stdout.reconfigure(encoding="utf-8")
-        if hasattr(sys.stdin, "reconfigure"):
-            sys.stdin.reconfigure(encoding="utf-8")
+        """Serve JSON-RPC over stdio.
+
+        Framing is done in BYTES only. The previous version mixed `sys.stdin.readline()`
+        (text layer) with `sys.stdin.buffer.read(n)` (byte layer): the text layer buffers
+        ahead, so the byte read could sit waiting for data the text layer had already
+        consumed — a permanent hang on `Content-Length` framing. Writing the header through
+        the text layer also let Windows convert LF to CRLF, so the blank-line terminator was emitted doubled.
+        """
+        in_stream = getattr(sys.stdin, "buffer", sys.stdin)
+        out_stream = getattr(sys.stdout, "buffer", sys.stdout)
+
+        def read_line() -> bytes | None:
+            raw = in_stream.readline()
+            if raw in (b"", ""):
+                return None
+            return raw.encode("utf-8") if isinstance(raw, str) else raw
+
+        def read_exact(n: int) -> bytes:
+            raw = in_stream.read(n)
+            if isinstance(raw, str):
+                return raw.encode("utf-8")
+            return raw or b""
+
+        def write(payload: bytes) -> None:
+            if isinstance(out_stream, (bytes,)):  # pragma: no cover - defensive
+                return
+            try:
+                out_stream.write(payload)
+            except TypeError:  # text stream fallback
+                out_stream.write(payload.decode("utf-8", errors="replace"))
+            out_stream.flush()
 
         while True:
-            line = sys.stdin.readline()
-            if not line:
+            line = read_line()
+            if line is None:
                 break
             stripped = line.strip()
             if not stripped:
                 continue
 
             use_content_length = False
-            if stripped.lower().startswith("content-length:"):
+            if stripped.lower().startswith(b"content-length:"):
+                try:
+                    length = int(stripped.split(b":", 1)[1].strip())
+                except (IndexError, ValueError):
+                    continue
                 use_content_length = True
-                length = int(stripped.split(":", 1)[1].strip())
-                # Consume remaining header lines up to the blank separator, then read
-                # exactly `length` BYTES (text-mode read(n) counts characters and would
-                # desync on multi-byte payloads).
                 while True:
-                    hdr = sys.stdin.readline()
-                    if not hdr or not hdr.strip():
+                    hdr = read_line()
+                    if hdr is None or not hdr.strip():
                         break
-                payload_str = self._read_exact(length)
+                payload_bytes = read_exact(length) if length > 0 else b""
             else:
-                payload_str = stripped
+                payload_bytes = stripped
 
             try:
-                req = json.loads(payload_str)
+                req = json.loads(payload_bytes.decode("utf-8", errors="replace"))
             except json.JSONDecodeError:
                 continue
 
             resp = self.handle_request(req)
-            if resp is not None:
-                encoded = json.dumps(resp, ensure_ascii=False)
-                if use_content_length:
-                    b_len = len(encoded.encode("utf-8"))
-                    sys.stdout.write(f"Content-Length: {b_len}\r\n\r\n{encoded}")
-                else:
-                    sys.stdout.write(encoded + "\n")
-                sys.stdout.flush()
+            if resp is None:
+                continue
+            encoded = json.dumps(resp, ensure_ascii=False).encode("utf-8")
+            if use_content_length:
+                write(b"Content-Length: " + str(len(encoded)).encode("ascii") + b"\r\n\r\n" + encoded)
+            else:
+                write(encoded + b"\n")
 
 
 def run_mcp_server(root_dir: str | None = None) -> None:

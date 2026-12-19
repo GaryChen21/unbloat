@@ -8,6 +8,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -101,12 +102,23 @@ class UnbloatVault:
                 self.max_vault_bytes = DEFAULT_MAX_VAULT_BYTES
         else:
             self.max_vault_bytes = max(0, int(max_vault_bytes))
+        self._lock_state = threading.local()
         self._ensure_dirs()
 
     def _ensure_dirs(self) -> None:
         self.slots_dir.mkdir(parents=True, exist_ok=True)
         self.boards_dir.mkdir(parents=True, exist_ok=True)
         self.branches_dir.mkdir(parents=True, exist_ok=True)
+        gitignore = self.root / ".gitignore"
+        if not gitignore.exists():
+            try:
+                gitignore.write_text(
+                    "# Unbloat vault: payloads may contain secrets or customer data.\n"
+                    "*\n",
+                    encoding="utf-8",
+                )
+            except OSError:
+                pass
         if not self.ledger_path.exists():
             self._save_ledger(self._default_ledger())
 
@@ -134,7 +146,21 @@ class UnbloatVault:
 
     @contextmanager
     def _write_lock(self, timeout: float = 10.0) -> Iterator[None]:
-        """Cross-process lock so parallel MCP/tool calls cannot lose ledger updates."""
+        """Cross-process lock so parallel MCP/tool calls cannot lose ledger updates.
+
+        Re-entrant per thread. Without this, any public method that held the lock and then
+        called another one (`board_set` -> `_ledger_update`, `board_patch` -> `board_set`)
+        waited on its own lock file and died with a 10s TimeoutError.
+        """
+        depth = getattr(self._lock_state, "depth", 0)
+        if depth:
+            self._lock_state.depth = depth + 1
+            try:
+                yield
+            finally:
+                self._lock_state.depth = depth
+            return
+
         lock_path = self.root / ".lock"
         deadline = time.monotonic() + timeout
         fh = None
@@ -154,9 +180,11 @@ class UnbloatVault:
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"Unbloat vault lock timeout at {lock_path}")
                 time.sleep(0.02)
+        self._lock_state.depth = 1
         try:
             yield
         finally:
+            self._lock_state.depth = 0
             if fh is not None:
                 os.close(fh)
             try:
@@ -178,6 +206,7 @@ class UnbloatVault:
         return {
             "created_at": now,
             "last_turn_at": now,
+            "last_api_call_at": 0.0,
             "tokenizer": tokenizer_backend(),
             "folds_count": 0,
             "unfolds_count": 0,
@@ -262,10 +291,20 @@ class UnbloatVault:
             if tag == "equal":
                 unchanged += i2 - i1
                 continue
-            changed += (i2 - i1) + (j2 - j1)
-            if len(spans) < max_items and j2 > j1:
-                sample = new_lines[j1].strip()[:88] if j1 < len(new_lines) else ""
-                spans.append(f"  [L{j1 + 1}-L{j2}] {tag} +{i2 - i1}/-{j2 - j1} lines | {sample}")
+            added = j2 - j1      # lines present in the NEW text
+            removed = i2 - i1    # lines that existed only in the PREVIOUS text
+            changed += added + removed
+            if len(spans) < max_items and (added or removed):
+                if added and j1 < len(new_lines):
+                    sample = new_lines[j1].strip()[:88]
+                    span_start, span_end = j1 + 1, max(j1 + 1, j2)
+                else:  # pure deletion: nothing on the new side, point at the gap
+                    sample = f"- {prev_lines[i1].strip()[:86]}" if i1 < len(prev_lines) else ""
+                    span_start = min(max(1, j1), max(1, len(new_lines)))
+                    span_end = span_start
+                spans.append(
+                    f"  [L{span_start}-L{span_end}] {tag} +{added}/-{removed} lines | {sample}"
+                )
         if not spans:
             return "", 0, unchanged
         head = (
@@ -287,6 +326,18 @@ class UnbloatVault:
     def _display_line(line: str) -> str:
         """Strip a single trailing '\\r' when displaying CRLF lines in unfold/search."""
         return line[:-1] if line.endswith("\r") else line
+
+    @staticmethod
+    def _capped_line(line: str) -> str:
+        """Display a stored line, capped like `unfold` does.
+
+        `unfold_ranges` used to display raw lines, so a batch request could dump a
+        10 MB single-line JSON blob while `unfold` capped it at MAX_UNFOLD_LINE_CHARS.
+        """
+        shown = UnbloatVault._display_line(line)
+        if len(shown) > MAX_UNFOLD_LINE_CHARS:
+            return f"{shown[:MAX_UNFOLD_LINE_CHARS]}... [{len(shown)} chars; use unfold with char range]"
+        return shown
 
     @staticmethod
     def _read_bounded_file(file_path: str | Path, max_bytes: int = MAX_FOLD_BYTES) -> tuple[str, Path]:
@@ -593,6 +644,16 @@ class UnbloatVault:
 
         emitted_tokens = count_tokens(final_rendered)
         saved = max(0, raw_tokens - emitted_tokens)
+        # The header was rendered before the optional focus slice was appended, so it
+        # reported a token count the user never received. Re-stamp it with the real one.
+        if focus and focus.strip():
+            pct_final = (saved / raw_tokens) * 100.0 if raw_tokens else 0.0
+            final_rendered = re.sub(
+                r"\| \d+ lines \| \d+ -> \d+ tok \(-[\d.]+%\)\]",
+                f"| {n_lines} lines | {raw_tokens} -> {emitted_tokens} tok (-{pct_final:.1f}%)]",
+                final_rendered,
+                count=1,
+            )
 
         if not dedup:
             record: dict[str, Any] = {
@@ -755,7 +816,9 @@ class UnbloatVault:
             eff_e = min(e, s + rem - 1)
             if eff_e < e:
                 truncated = True
-            blocks.append("\n".join(f"L{idx}: {self._display_line(lines[idx - 1])}" for idx in range(s, eff_e + 1)))
+            blocks.append(
+                "\n".join(f"L{idx}: {self._capped_line(lines[idx - 1])}" for idx in range(s, eff_e + 1))
+            )
             shown_spans.append(f"L{s}-L{eff_e}")
             total_emitted += eff_e - s + 1
 
@@ -882,6 +945,26 @@ class UnbloatVault:
         replace_all: bool = False,
         timestamp: float | None = None,
     ) -> dict[str, Any]:
+        """Apply a targeted replacement atomically (the read and the write share one lock)."""
+        with self._write_lock():
+            return self._board_patch_unlocked(
+                name=name,
+                old_text=old_text,
+                new_text=new_text,
+                note=note,
+                replace_all=replace_all,
+                timestamp=timestamp,
+            )
+
+    def _board_patch_unlocked(
+        self,
+        name: str,
+        old_text: str,
+        new_text: str,
+        note: str = "",
+        replace_all: bool = False,
+        timestamp: float | None = None,
+    ) -> dict[str, Any]:
         """Apply a targeted text replacement to an existing whiteboard without re-sending the full draft."""
         if not old_text:
             raise ValueError("old_text must be non-empty for board patch.")
@@ -899,7 +982,7 @@ class UnbloatVault:
                 f"old_text matched {count} times in whiteboard '{slug}'; include more context or pass replace_all=true."
             )
         updated = current.replace(old_text, new_text) if replace_all else current.replace(old_text, new_text, 1)
-        return self.board_set(name=slug, content=updated, note=note or "patched", timestamp=timestamp)
+        return self._board_set_unlocked(name=slug, content=updated, note=note or "patched", timestamp=timestamp)
 
     def board_set(
         self,
@@ -908,7 +991,20 @@ class UnbloatVault:
         note: str = "",
         timestamp: float | None = None,
     ) -> dict[str, Any]:
+        """Store or update a whiteboard atomically (lock held across read-modify-write)."""
+        with self._write_lock():
+            return self._board_set_unlocked(name=name, content=content, note=note, timestamp=timestamp)
+
+    def _board_set_unlocked(
+        self,
+        name: str,
+        content: str,
+        note: str = "",
+        timestamp: float | None = None,
+    ) -> dict[str, Any]:
         """Store or update a single-version living artifact so old drafts don't stack in chat."""
+        if self.redact_secrets:
+            content, _ = redact_secrets_text(content)
         now = timestamp if timestamp is not None else time.time()
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip()).strip("-").lower() or "default"
         path = self.boards_dir / f"{slug}.json"
@@ -1078,6 +1174,11 @@ class UnbloatVault:
     # -------------------------------------------------------------------------
 
     def branch_start(self, name: str, goal: str, timestamp: float | None = None) -> str:
+        """Start (or reset) a clean-room branch, atomically."""
+        with self._write_lock():
+            return self._branch_start_unlocked(name=name, goal=goal, timestamp=timestamp)
+
+    def _branch_start_unlocked(self, name: str, goal: str, timestamp: float | None = None) -> str:
         now = timestamp if timestamp is not None else time.time()
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip()).strip("-").lower() or "exp"
         path = self.branches_dir / f"{slug}.json"
@@ -1094,11 +1195,18 @@ class UnbloatVault:
         return f"[UNBLOAT:BRANCH {slug} STARTED | goal={goal}]"
 
     def branch_note(self, name: str, attempt: str, timestamp: float | None = None) -> str:
+        """Quarantine a failed attempt, atomically and with the vault's redaction policy."""
+        with self._write_lock():
+            return self._branch_note_unlocked(name=name, attempt=attempt, timestamp=timestamp)
+
+    def _branch_note_unlocked(self, name: str, attempt: str, timestamp: float | None = None) -> str:
         now = timestamp if timestamp is not None else time.time()
+        if self.redact_secrets:
+            attempt, _ = redact_secrets_text(attempt)
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip()).strip("-").lower() or "exp"
         path = self.branches_dir / f"{slug}.json"
         if not path.exists():
-            self.branch_start(slug, goal="ad-hoc exploration", timestamp=now)
+            self._branch_start_unlocked(slug, goal="ad-hoc exploration", timestamp=now)
         rec = json.loads(path.read_text(encoding="utf-8"))
         tok = count_tokens(attempt)
         rec["attempts"].append({"step": len(rec["attempts"]) + 1, "text": attempt, "tokens": tok, "at": now})
@@ -1111,12 +1219,24 @@ class UnbloatVault:
         conclusion: str,
         timestamp: float | None = None,
     ) -> dict[str, Any]:
+        """Collapse exploratory attempts into one verified conclusion, atomically."""
+        with self._write_lock():
+            return self._branch_resolve_unlocked(name=name, conclusion=conclusion, timestamp=timestamp)
+
+    def _branch_resolve_unlocked(
+        self,
+        name: str,
+        conclusion: str,
+        timestamp: float | None = None,
+    ) -> dict[str, Any]:
         """Collapse all failed exploratory attempts into a single verified conclusion."""
         now = timestamp if timestamp is not None else time.time()
+        if self.redact_secrets:
+            conclusion, _ = redact_secrets_text(conclusion)
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip()).strip("-").lower() or "exp"
         path = self.branches_dir / f"{slug}.json"
         if not path.exists():
-            self.branch_start(slug, goal="direct resolution", timestamp=now)
+            self._branch_start_unlocked(slug, goal="direct resolution", timestamp=now)
         rec = json.loads(path.read_text(encoding="utf-8"))
 
         attempts_blob = "\n\n".join(
@@ -1266,6 +1386,16 @@ class UnbloatVault:
             "dry_run": dry_run,
         }
 
+    def mark_api_activity(self, timestamp: float | None = None) -> None:
+        """Record that the PROVIDER was called (not just that the vault was used).
+
+        The cache scheduler needs "when was the API last hit". Tracking only vault usage
+        made a 6-minute chat with no fold look like a cold cache, so `unbloat_checkpoint`
+        advised compacting into a cache that was still hot.
+        """
+        with self._ledger_update() as ledger:
+            ledger["last_api_call_at"] = timestamp if timestamp is not None else time.time()
+
     def stats(self) -> dict[str, Any]:
         ledger = self._load_ledger()
         raw_in = int(ledger["raw_tokens_ingested"])
@@ -1309,6 +1439,7 @@ class UnbloatVault:
             "auto_pruned_slots": int(ledger.get("auto_pruned_slots", 0)),
             "seconds_since_last_turn": round(max(0.0, time.time() - float(ledger["last_turn_at"])), 1),
             "last_turn_at": float(ledger["last_turn_at"]),
+            "last_api_call_at": float(ledger.get("last_api_call_at") or 0.0),
             "slots_stored": len(list(self.slots_dir.glob("s_*.json"))),
             "active_boards": len(list(self.boards_dir.glob("*.json"))),
             "branches_tracked": len(list(self.branches_dir.glob("*.json"))),

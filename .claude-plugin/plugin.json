@@ -1,6 +1,6 @@
 {
   "name": "unbloat",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Lossless context-window folding, single-version whiteboards, clean-room branching, and cache-TTL-aware token optimization.",
   "author": {
     "name": "GaryChen21",

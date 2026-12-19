@@ -13,6 +13,7 @@ Codex, Zed, and VS Code Copilot. Zero external dependencies.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import threading
@@ -97,6 +98,7 @@ class MCPFoldingProxy:
 
         self._lock = threading.Lock()
         self._pending: dict[Any, tuple[str, str]] = {}
+        self._output_schemas: dict[str, Any] = {}
 
         # Map exposed local tool name -> canonical Unbloat tool name.
         self._local_map: dict[str, str] = {}
@@ -141,12 +143,14 @@ class MCPFoldingProxy:
     def handle_server_message(self, msg: dict[str, Any]) -> dict[str, Any]:
         """Process a message from the downstream MCP server before sending to the host client."""
         req_id = msg.get("id")
-        if req_id is None or "result" not in msg:
+        if req_id is None:
             return msg
 
+        # Pop BEFORE the error check: a downstream `{"error": ...}` never carried a
+        # `result`, so its pending entry leaked forever (one dict entry per failed call).
         with self._lock:
             pending = self._pending.pop(req_id, None)
-        if pending is None:
+        if "result" not in msg or pending is None:
             return msg
 
         method, tool_name = pending
@@ -156,6 +160,10 @@ class MCPFoldingProxy:
 
         if method == "tools/list":
             tools = list(result.get("tools") or [])
+            with self._lock:
+                for tool in tools:
+                    if isinstance(tool, dict) and isinstance(tool.get("name"), str):
+                        self._output_schemas[tool["name"]] = tool.get("outputSchema")
             existing_names = {t.get("name") for t in tools if isinstance(t, dict)}
             for schema in self._local_schemas:
                 if schema["name"] not in existing_names:
@@ -212,8 +220,14 @@ class MCPFoldingProxy:
         # Drop huge duplicate structuredContent so hosts do not double-bill the raw JSON payload.
         structured = new_result.get("structuredContent")
         if structured is not None:
+            with self._lock:
+                has_schema = bool(self._output_schemas.get(tool_name or ""))
             try:
-                if len(json.dumps(structured, ensure_ascii=False)) >= self.threshold_tokens * 4:
+                if has_schema:
+                    # The tool promised this shape via outputSchema; dropping it makes
+                    # strict MCP clients reject the CALL, not just the payload.
+                    pass
+                elif len(json.dumps(structured, ensure_ascii=False)) >= self.threshold_tokens * 4:
                     new_result.pop("structuredContent", None)
             except Exception:
                 pass
@@ -235,8 +249,9 @@ class MCPFoldingProxy:
         client_framing = {"content_length": False}
         framing_set = {"done": False}
 
+        spawn = _resolve_command(command)
         proc = subprocess.Popen(
-            command,
+            spawn,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=sys.stderr.buffer,
@@ -297,6 +312,16 @@ class MCPFoldingProxy:
                 except subprocess.TimeoutExpired:
                     proc.kill()
         return int(proc.returncode or 0)
+
+
+def _resolve_command(command: list[str]) -> list[str]:
+    """Windows cannot exec `npx.cmd`/`npm.cmd` shims directly (WinError 2) - route via cmd /c."""
+    if not command or sys.platform != "win32":
+        return list(command)
+    resolved = shutil.which(command[0])
+    if resolved and resolved.lower().endswith((".cmd", ".bat")):
+        return ["cmd", "/c", *command]
+    return list(command)
 
 
 def run_mcp_proxy(

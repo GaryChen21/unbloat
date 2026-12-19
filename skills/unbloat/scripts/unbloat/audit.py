@@ -85,7 +85,7 @@ def _extract_turn_items(entry: dict[str, Any]) -> tuple[str | None, list[tuple[s
                 else:
                     txt = json.dumps(inner, ensure_ascii=False) if inner is not None else ""
                 if txt:
-                    tid = str(block.get("tool_use_id", ""))[:8]
+                    tid = str(block.get("tool_use_id", ""))
                     items.append((f"tool_result:{tid or 'anon'}", txt))
             elif btype == "tool_use":
                 inp = block.get("input")
@@ -125,6 +125,8 @@ def audit_transcripts(
     read_mult = pricing.cache_read_multiplier
     ttl_s = float(pricing.ttl_seconds)
 
+    paths = [Path(p) for p in paths]  # accept str paths from CLI/tests without an AttributeError
+
     sessions_audited = 0
     total_turns = 0
     total_cumulative_replay = 0
@@ -138,10 +140,11 @@ def audit_transcripts(
     for path in paths:
         if not path.exists() or not path.is_file():
             continue
-        turns: list[tuple[float | None, list[tuple[str, int]]]] = []
+        turns: list[tuple[float | None, list[tuple[str, int]], int]] = []
         tool_id_names: dict[str, str] = {}
         prev_ts: float | None = None
         prev_input_est = 0
+        pending_assistant: list[tuple[str, int]] = []
 
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             for raw_line in fh:
@@ -160,7 +163,7 @@ def audit_transcripts(
                 if isinstance(msg, dict) and isinstance(msg.get("content"), list):
                     for blk in msg["content"]:
                         if isinstance(blk, dict) and blk.get("type") == "tool_use":
-                            bid = str(blk.get("id", ""))[:8]
+                            bid = str(blk.get("id", ""))
                             bname = str(blk.get("name", ""))
                             if bid and bname:
                                 tool_id_names[bid] = bname
@@ -170,17 +173,20 @@ def audit_transcripts(
                     continue
 
                 ts = _parse_timestamp(entry.get("timestamp"))
+                reported_prefix = 0
                 if usage:
                     cw = int(usage.get("cache_creation_input_tokens") or 0)
                     cr = int(usage.get("cache_read_input_tokens") or 0)
                     reported_cache_writes += cw
                     reported_cache_reads += cr
-                    inp_total = int(usage.get("input_tokens") or 0) + cw + cr
+                    # Server-reported prompt size for THIS request: the only non-guessed
+                    # number for "how big was the prefix". Used as the billing baseline.
+                    reported_prefix = int(usage.get("input_tokens") or 0) + cw + cr
                     if prev_ts is not None and ts is not None and (ts - prev_ts) < ttl_s:
                         if prev_input_est > 2000 and cw > 1500 and cr < prev_input_est * 0.5:
                             hot_cache_thrash_events += 1
-                    if inp_total > 0:
-                        prev_input_est = inp_total
+                    if reported_prefix > 0:
+                        prev_input_est = reported_prefix
 
                 if ts is not None:
                     prev_ts = ts
@@ -192,7 +198,16 @@ def audit_transcripts(
                         if tid in tool_id_names:
                             label = f"tool_result:{tool_id_names[tid]}"
                     counted.append((label, count_tokens(txt)))
-                turns.append((ts, counted))
+
+                # A transcript line is not an API request. Assistant lines are the RESPONSE
+                # to the previous request: they become prefix material for the next one.
+                # Counting them as turns doubled `remaining_turns` and inflated replay ~2x.
+                if role == "assistant":
+                    pending_assistant.extend(counted)
+                    continue
+                merged = pending_assistant + counted
+                pending_assistant = []
+                turns.append((ts, merged, reported_prefix))
 
         if not turns:
             continue
@@ -201,8 +216,12 @@ def audit_transcripts(
         n_turns = len(turns)
         total_turns += n_turns
         running_prefix = 0
-        for idx, (_ts, counted) in enumerate(turns):
+        for idx, (_ts, counted, reported_prefix) in enumerate(turns):
             remaining = n_turns - idx
+            # The provider told us how big the prefix really was; trust it over our own
+            # token sum when it is larger (delta digests, system prompt, tool schemas).
+            if reported_prefix:
+                running_prefix = max(running_prefix, reported_prefix)
             for label, tok in counted:
                 running_prefix += tok
                 if tok >= threshold_tokens:

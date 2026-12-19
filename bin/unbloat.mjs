@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..");
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version;
 const SKILL_SRC = path.join(REPO_ROOT, "skills", "unbloat");
 const RUNNER_PY = path.join(SKILL_SRC, "scripts", "unbloat_run.py");
 
@@ -100,7 +101,7 @@ function installMultiAgent(scope = "global") {
     installed.push(dest);
   }
 
-  console.log(`Unbloat v0.1.0 installed to ${installed.length} agent target(s):`);
+  console.log(`Unbloat v${PKG_VERSION} installed to ${installed.length} agent target(s):`);
   for (const p of installed) {
     console.log(`  - ${p}`);
   }

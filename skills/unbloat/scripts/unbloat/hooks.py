@@ -49,7 +49,12 @@ BULKY_COMMAND_PREFIXES = (
     "gradle test",
 )
 
-_UNSAFE_WRAP_RE = re.compile(r"[\r\n]|<<|>>|^\s*cd\b")
+# Anything the shell would interpret must stop the wrap: `unbloat run -- <cmd>` puts the
+# runner in front of the pipeline, so `git diff > fix.patch` would redirect the DIGEST
+# into fix.patch, and `git log | wc -l` would count digest lines instead of commits.
+# Wrapping is an optimisation; when in doubt, leave the user's command untouched.
+_SHELL_SYNTAX_RE = re.compile(r"[\r\n]|<<|>>|[|><&;`]|\$\(")
+_UNSAFE_WRAP_RE = re.compile(r"[\r\n]|<<|>>|[|><&;`]|\$\(")
 
 
 def _extract_response_text(resp: Any) -> str:
@@ -143,12 +148,18 @@ def handle_post_tool(
         return None
 
     text = _extract_response_text(payload.get("tool_response"))
-    if not text or text.lstrip().startswith("[UNBLOAT:"):
+    if not text:
+        return None
+    # Already folded — either a bare digest, or the `[exit=N]` header `unbloat run` prints
+    # in front of it. Re-folding produced `[exit=0]\n[UNBLOAT:...]` digests-of-digests.
+    head = text.lstrip()[:200]
+    if head.startswith("[UNBLOAT:") or re.match(r"^\[exit=-?\d+\]\s*\[UNBLOAT:", head) or "\n[UNBLOAT:" in head:
         return None
 
     if count_tokens(text) < max(60, int(threshold_tokens)):
         return None
 
+    vault.mark_api_activity()
     res = vault.fold(content=text, label=f"hook:{tool_name}")
     if not res.folded:
         return None
@@ -161,13 +172,16 @@ def handle_post_tool(
             }
         }
 
+    # Built-in tools (Bash/Read/...) cannot have their output replaced by a hook, so the
+    # original text is still in the transcript: claiming a token saving here would be a lie.
     return {
         "hookSpecificOutput": {
             "hookEventName": "PostToolUse",
             "additionalContext": (
-                f"[Unbloat] Archived full `{tool_name}` output in slot `{res.slot_id}` "
-                f"({res.raw_tokens} -> {res.emitted_tokens} tok digest). "
-                f"Next time, fold at ingress via `unbloat run -- <cmd>` or `unbloat_fold(path=...)`."
+                f"[Unbloat] Archived `{tool_name}` output in slot `{res.slot_id}` "
+                f"({res.raw_tokens} tok; digest would be {res.emitted_tokens} tok). "
+                f"Nothing was replaced for this tool - to actually save tokens next time, "
+                f"fold at ingress with `unbloat run -- <cmd>` or `unbloat_fold(path=...)`."
             ),
         }
     }

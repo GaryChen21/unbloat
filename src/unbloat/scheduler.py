@@ -248,7 +248,12 @@ class CacheAwareScheduler:
     ) -> dict[str, Any]:
         st = vault.stats()
         ts = now if now is not None else time.time()
-        elapsed = max(0.0, ts - float(st["last_turn_at"]))
+        # Cache warmth is set by the last PROVIDER call. `last_turn_at` only says when the
+        # vault was last touched, so a long chat with no fold looked "cold" while the
+        # provider cache was still hot.
+        last_api = float(st.get("last_api_call_at") or 0.0)
+        last_activity = max(float(st["last_turn_at"]), last_api)
+        elapsed = max(0.0, ts - last_activity)
         decision = self.evaluate(
             active_context_tokens=active_context_tokens,
             reclaimable_tokens=reclaimable_tokens,
@@ -257,6 +262,9 @@ class CacheAwareScheduler:
         )
         result = asdict(decision)
         result["provider_preset"] = self.pricing.name
+        result["cache_warmth_signal"] = (
+            "api-call" if last_api > 0 else "vault-only (no API activity recorded yet — may read warmer than reality)"
+        )
         if decision.action.startswith("COMPACT_NOW"):
             result["handoff_capsule"] = vault.export_handoff_capsule()
         return result

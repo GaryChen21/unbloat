@@ -58,6 +58,42 @@ unbloat hook snippet --client claude-code
   <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/04_audit_and_proxy.png" alt="Offline session auditor and 1-line MCP proxy setup" width="100%" />
 </p>
 
+### What's New in 0.9.0
+
+*(19 findings from a second independent audit; every one has a regression test in
+`tests/test_unbloat.py::TestUnbloatV09AuditFixes`)*
+
+- **`unbloat run` no longer re-joins argv** (command injection + broken quoting) and resolves
+  Windows `.cmd`/`.bat` shims (`npm`, `npx`, `jest`, `tsc`) through `cmd /c`. A build that
+  succeeds can no longer exit 1 because its output was too large to fold.
+- **Hooks stop wrapping shell syntax.** `git diff > fix.patch` and `git log | wc -l` are left
+  alone instead of being wrapped into `unbloat run -- git diff > fix.patch` (which redirected
+  the digest into your patch file). Already-folded output (`[exit=0]` + digest) is skipped, and
+  the built-in-tool tip no longer claims a token saving it did not make.
+- **MCP stdio framing is byte-only** (no text/byte layer mixing -> no permanent hang on
+  `Content-Length`, and no `\r\r\n` terminator on Windows).
+- **`api-proxy`: paths are matched with `urlsplit`** so `POST /v1/messages?beta=true` (Claude
+  Code) actually gets folded instead of silently passing through; session keys ignore volatile
+  `cache_control` markers and anchor on the first user turn (OpenAI no longer collides every
+  chat on the shared system prompt); sticky maps are locked and bounded; chunked request bodies
+  are read; SSE uses `read1` so tokens stream as they arrive; duplicate `/v1/v1` is fixed.
+- **`testreport` detection requires a real verdict** (pytest/go/jest/cargo), so a production
+  `.log` containing two `FAILED` words is no longer announced as "this run looks green".
+- **Digest line numbers match the vault**: parsing splits on `\n` only, like the vault does,
+  so CR progress lines, form feeds (PDF) and U+2028 can no longer shift every `[L...]` anchor.
+- **`unbloat_checkpoint` uses API activity**, not vault activity: `last_api_call_at` is recorded
+  by the proxy/hooks, so a 6-minute chat with no folds no longer looks like a cold cache.
+- **`unbloat audit` counts requests, not transcript lines** (assistant lines become prefix
+  material) and keeps full `tool_use_id`s, so two Anthropic tool calls no longer collide on
+  their shared `toolu_01` prefix and replay estimates stop doubling.
+- **Vault safety:** `board_set`/`board_patch`/`branch_note`/`branch_resolve` hold the write lock
+  (re-entrant per thread) and honour `--redact`; `.unbloat/.gitignore` is created automatically;
+  `unfold_ranges` obeys the 4,000-char per-line cap; delta outlines report `+added/-removed`
+  correctly and show pure deletions.
+- **Study 7 re-billed honestly:** the Unbloat arm is now charged for `search` output as well as
+  `unfold` slices. Its numbers changed from 2,598 tokens / −91.6% to **3,837 tokens / −87.6%**
+  (still 10/10 answered). The README table shows both columns and where RTK is cheaper.
+
 ### What's New in 0.8.0
 
 *(Addressing findings from an independent third-party audit on 11 real-world stdlib/git/dmesg/pytest/CSV/minified-JSON files)*
@@ -172,26 +208,28 @@ Per payload (tokens / questions answered):
 
 | Payload | Raw | `caveman_trim` | `rtk_filter` | `context_offload` | **Unbloat** |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `service.log` (420 lines) | 10,513 · 2/2 | 1,512 · **0/2** | 276 · 1/2 | 239 · 1/2 | **657 · 2/2** |
-| `billing_engine.py` (153 lines) | 2,312 · 2/2 | 130 · 1/2 | 112 · **2/2** | 113 · 1/2 | **279 · 2/2** |
-| `cluster_manifest.json` (300 records) | 10,809 · 2/2 | 90 · **0/2** | 1,068 · **0/2** | 253 · **0/2** | **723 · 2/2** |
+| `service.log` (420 lines) | 10,513 · 2/2 | 1,512 · **0/2** | 276 · 1/2 | 239 · 1/2 | **835 · 2/2** |
+| `billing_engine.py` (153 lines) | 2,312 · 2/2 | 130 · 1/2 | 112 · **2/2** | 113 · 1/2 | **393 · 2/2** |
+| `cluster_manifest.json` (300 records) | 10,809 · 2/2 | 90 · **0/2** | 1,068 · **0/2** | 284 · **0/2** | **1,589 · 2/2** |
 | `pytest_output.txt` (246 lines) | 3,173 · 2/2 | 187 · **0/2** | 139 · 2/2 | 99 · **0/2** | **179 · 2/2** |
-| `auth_verify.patch` (243 lines) | 4,086 · 2/2 | 243 · **0/2** | 143 · 1/2 | 109 · 1/2 | **760 · 2/2** |
+| `auth_verify.patch` (243 lines) | 4,086 · 2/2 | 243 · **0/2** | 143 · 1/2 | 109 · 1/2 | **841 · 2/2** |
 
 How to read this honestly:
 
 - **The lossy tools are not bad; they are narrow.** `rtk_filter` answers 6/10 at 94.4% off and
-  beats Unbloat on the two error-shaped payloads (`service.log` 276 vs 657 tokens,
-  `pytest_output.txt` 139 vs 179). If every question you ever ask is "which test failed",
-  RTK is cheaper. That is a real result and it is in the table.
+  beats Unbloat on the two error-shaped payloads (`service.log` 276 vs 835 tokens,
+  `pytest_output.txt` 139 vs 179). It is also cheaper *per answer it actually gives* (290 vs
+  384 tokens). If every question you ever ask is "which test failed", RTK wins outright. That
+  is a real result and it stays in the table.
 - **The gap is the follow-up.** Q2 is a non-error fact (a cache metric, `"replicas": 5`, a
-  hunk's guard line. Lossy arms answer **1/10, 6/10, 3/10** because the line no longer exists
+  hunk's guard line). Lossy arms answer **1/10, 6/10, 3/10** because the line no longer exists
   anywhere; Unbloat answers **10/10** because the digest points at a line number and `unfold`
   returns it verbatim. Highest compression and highest accuracy are different columns.
-- **Cheapest per token is not cheapest per answer.** At the raw price the per-answer cost is
-  **260 tokens for Unbloat vs 271 (context_offload), 290 (rtk_filter), 2,162 (caveman_trim),
-  3,089 (raw)**. context_offload wins the token column and loses the answer column, because
-  its 813 tokens came from a tool that answers 3 of 10 questions.
+- **Read both columns or you will pick wrong.** Per *question asked*, Unbloat spends 384
+  tokens for 10 answers; `context_offload` spends 84 and `rtk_filter` 174, but they answer 3
+  and 6 of the same 10. Per *answer given*, Unbloat is 384, context_offload 281, rtk_filter
+  290, caveman_trim 2,162, raw 3,089. There is no single winner: Unbloat trades ~2x the tokens
+  of the cheapest filter for the 4 questions the filters drop.
 - **What 0.7.0 changed here (this study found three real gaps).** Before this release the same
   corpus exposed: a diff outlined as *source code* (20 identical `def _check` spans, needle
   invisible), a pytest run classified as a *document* (failing assertion never surfaced), and
@@ -218,8 +256,8 @@ arm                   tokens     cut    answered
 raw                    30893    0.0%    10/10
 caveman_trim            2162   93.0%     1/10
 rtk_filter              1738   94.4%     6/10
-context_offload          813   97.4%     3/10
-unbloat_fold            2598   91.6%    10/10
+context_offload          844   97.3%     3/10
+unbloat_fold            3837   87.6%    10/10
 
 llmlingua: not installed (skipped)
 ```
@@ -284,7 +322,7 @@ Full methodology, mathematical proofs, datasets, and raw JSON outputs are publis
 | Raw Full Context | 2,468,780 | 56,042 | $4.9376 | $2.1282 | $1.8174 | **100.0%** |
 | Hard 30-Line Cap (`head/tail`) | 459,599 (-81.4%) | 10,044 | $0.9192 | $0.4051 (-81.0%) | $0.3546 (-80.5%) | 0.0% *(lossy)* |
 | Cache-Blind Compaction (every 3 turns) | 987,448 (-60.0%) | 22,611 | $1.9749 | $1.1952 (-43.8%) | $1.3599 (-25.2%)* | 18.8% *(lossy)* |
-| **Unbloat (4 Folds)** | **300,272 (-87.8%)** | **4,825 (-91.4%)** | **$0.6005** | **$0.2737 (-87.1%)** | **$0.2483 (-86.3%)** | **100.0%** |
+| **Unbloat (4 Folds)** | **300,434 (-87.8%)** | **4,825 (-91.4%)** | **$0.6009** | **$0.2739 (-87.1%)** | **$0.2486 (-86.3%)** | **100.0%** |
 
 *\*On the rapid `bursty_hot_cache` workload, cache-blind compaction cut raw tokens by 53.3% yet saved only **7.2%** on Anthropic 5m cached billing due to repeated hot-cache invalidations, whereas **Unbloat saved 84.0%**.*
 
@@ -592,7 +630,7 @@ python benchmarks/study7_ingress_headtohead.py --with-llmlingua   # only if `llm
 - **Bounded responses.** A single `unfold` returns at most **500 lines** (page with `start-end`), a single fold refuses payloads above **8 MiB**, and `search` aborts a pathological regex after **2 s** instead of hanging the turn.
 - **Crash- and race-safe storage.** Slot, board, branch and ledger writes are atomic (temp file + `os.replace`) and ledger updates take a cross-process lock, so parallel MCP calls cannot lose counts or leave half-written JSON.
 - **No vault traversal.** Slot IDs must match `s_[0-9a-f]{8,64}`; `../` and arbitrary paths are rejected.
-- **Bounded disk growth.** `unbloat prune --max-age-days 14 --keep-newest 500` (MCP: `unbloat_prune`) garbage-collects old slots. Without a prune policy the vault keeps every payload forever by design (it is a cache of evidence, so schedule the prune).
+- **Bounded disk growth.** The vault auto-prunes once it exceeds `DEFAULT_MAX_VAULT_BYTES` (**50 MiB**, override with `UNBLOAT_MAX_VAULT_BYTES`; `0` disables), and `unbloat prune --max-age-days 14 --keep-newest 500` (MCP: `unbloat_prune`) garbage-collects by age/count. With auto-prune disabled it keeps every payload by design (it is a cache of evidence, so schedule the prune).
 
 **Scope & Technical Notes**
 

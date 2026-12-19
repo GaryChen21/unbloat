@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +28,32 @@ from .mcp_server import run_mcp_server
 from .proxy import DEFAULT_PROXY_THRESHOLD_TOKENS, run_mcp_proxy
 from .scheduler import CacheAwareScheduler, PRICING_PRESETS
 from .vault import UnbloatVault
+
+
+
+
+def _prepare_run_command(tokens: list[str]) -> tuple[list[str], str | None]:
+    """Decide how to exec a user command without ever re-joining argv.
+
+    Rules (each one exists because the naive version broke):
+    * ONE token containing shell syntax (`"pytest -q | tail -20"`) -> hand that exact
+      string to the shell. The user wrote a shell line, so shell semantics are theirs.
+    * Several tokens -> NEVER `" ".join(argv)`: that destroys quoting and re-parses
+      arguments (`--grep "a b"` becomes two args, `$(...)` becomes a command). Pass the
+      argv list through untouched.
+    * Windows: `npm`, `npx`, `jest`, `tsc` are `npm.cmd` shims; `shell=False` raises
+      WinError 2 on them. Resolve with `shutil.which` and run `.cmd`/`.bat` via `cmd /c`.
+    """
+    import re as _re
+    import sys as _sys
+
+    if len(tokens) == 1 and _re.search(r"[|&;<>$`()\n]", tokens[0]):
+        return [], tokens[0]
+    if _sys.platform == "win32" and tokens:
+        resolved = shutil.which(tokens[0])
+        if resolved and resolved.lower().endswith((".cmd", ".bat")):
+            return ["cmd", "/c", *tokens], None
+    return tokens, None
 
 
 def _parse_range(spec: str) -> tuple[int, int | None]:
@@ -293,23 +320,30 @@ def main(argv: list[str] | None = None) -> int:
             cmd_tokens = cmd_tokens[1:]
         if not cmd_tokens:
             parser.error("Provide a command after `unbloat run -- <cmd>`")
-        # Use the shell only when the command actually needs it; otherwise pass the
-        # argv list through untouched so quoting and spaces survive verbatim.
-        needs_shell = any(ch in " ".join(cmd_tokens) for ch in "|&;<>$`*?()")
-        proc = subprocess.run(
-            " ".join(cmd_tokens) if needs_shell else cmd_tokens,
-            shell=needs_shell,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        argv_list, shell_cmd = _prepare_run_command(cmd_tokens)
+        if shell_cmd is not None:
+            proc = subprocess.run(
+                shell_cmd, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace"
+            )
+        else:
+            proc = subprocess.run(
+                argv_list, shell=False, capture_output=True, text=True, encoding="utf-8", errors="replace"
+            )
         combined = proc.stdout
         if proc.stderr:
             combined = (combined + "\n" if combined else "") + proc.stderr
         label = args.label or f"cmd:{cmd_tokens[0]}"
-        res = vault.fold(content=combined, label=label, focus=args.focus, redact_secrets=True if args.redact else None)
         print(f"[exit={proc.returncode}]")
+        try:
+            res = vault.fold(content=combined, label=label, focus=args.focus, redact_secrets=True if args.redact else None)
+        except ValueError as exc:
+            # Folding is best-effort: a build that succeeded must not exit 1 because its
+            # output was too large to fold. Fall back to a bounded tail.
+            tail = "\n".join(combined.split("\n")[-200:])
+            print(f"[unbloat: not folded ({exc}); showing last 200 lines verbatim]")
+            if tail:
+                print(tail)
+            return proc.returncode
         if res.rendered:
             print(res.rendered)
         return proc.returncode

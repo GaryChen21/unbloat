@@ -242,7 +242,12 @@ _STOP = {
 
 
 def _kw(text: str) -> set[str]:
-    return {w for w in re.findall(r"[a-z_][a-z0-9_]{2,}", text.lower()) if w not in _STOP}
+    """Question keywords. Numbers and 2-letter words are kept: "L139", "5", "ok" and "id"
+    are often the most selective token in a question, and dropping them forced needless
+    retrieval round-trips."""
+    return {
+        w for w in re.findall(r"[a-z_][a-z0-9_]{1,}|[0-9]+", text.lower()) if w not in _STOP
+    }
 
 
 def _line_overlap(line: str, terms: set[str]) -> int:
@@ -345,8 +350,12 @@ def arm_unbloat_fold(text: str, label: str, vault: UnbloatVault):
         combined = "\n".join(slices)
 
         # Keyword search over the question is the second move every agent makes.
+        # Every byte the tool RETURNS is billed — including the search output itself,
+        # even when it matches nothing. (0.8.1 billed only the unfold slice, which made the
+        # Unbloat arm look 1.7k tokens cheaper than it is.)
         for t in sorted(terms, key=len, reverse=True):
             hits = vault.search(res.slot_id, t)
+            combined += "\n" + hits
             if hits and "0 matches" not in hits:
                 m = re.search(r">L(\d+)|\bL(\d+):", hits)
                 if m:
