@@ -1151,6 +1151,63 @@ class TestUnbloatV08Features(unittest.TestCase):
         self.assertIn("[REDACTED:GITHUB_TOKEN]", slot_raw)
         self.assertIn("[REDACTED:AWS_ACCESS_KEY]", slot_raw)
 
+    def test_api_proxy_multi_request_prefix_stays_byte_identical(self) -> None:
+        from unbloat.api_proxy import derive_session_key, rewrite_request_payload
+
+        raw_log = "\n".join(
+            [f"2026-12-19T10:00:{i % 60:02d}Z INFO worker=w1 ok={i}" for i in range(1, 140)]
+            + ["2026-12-19T10:05:00Z ERROR PG_DEADLOCK_40P01 txn=tx_1"]
+        )
+        req1 = {
+            "system": "You are a coding agent.",
+            "messages": [
+                {"role": "user", "content": "check logs"},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "tu_1", "name": "logs"}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_1", "content": raw_log}]},
+            ],
+        }
+        # Stateless client resends RAW tool_result on req2..req5 after assistant replies!
+        req2 = {
+            "system": "You are a coding agent.",
+            "messages": req1["messages"] + [
+                {"role": "assistant", "content": "I see PG_DEADLOCK_40P01."},
+                {"role": "user", "content": "what txn id?"},
+            ],
+        }
+        req3 = {
+            "system": "You are a coding agent.",
+            "messages": req2["messages"] + [
+                {"role": "assistant", "content": "tx_1."},
+                {"role": "user", "content": "summarize."},
+            ],
+        }
+
+        # Distinct conversations derive distinct session keys without X-Unbloat-Session header.
+        other_conv = {"system": "You are a coding agent.", "messages": [{"role": "user", "content": "other task"}]}
+        self.assertNotEqual(derive_session_key(req1), derive_session_key(other_conv))
+        self.assertEqual(derive_session_key(req1), derive_session_key(req2))
+
+        for mode in ("cache-safe", "aggressive"):
+            sticky: dict[str, str] = {}
+            out1, f1, _ = rewrite_request_payload(req1, self.vault, threshold_tokens=100, mode=mode, cache_is_hot=False, sticky_digests=sticky)
+            out2, f2, _ = rewrite_request_payload(req2, self.vault, threshold_tokens=100, mode=mode, cache_is_hot=True, sticky_digests=sticky)
+            out3, f3, _ = rewrite_request_payload(req3, self.vault, threshold_tokens=100, mode=mode, cache_is_hot=False, sticky_digests=sticky)
+            out4, f4, _ = rewrite_request_payload(req3, self.vault, threshold_tokens=100, mode=mode, cache_is_hot=True, sticky_digests=sticky)
+
+            self.assertEqual((f1, f2, f3, f4), (1, 1, 1, 1))
+            d1 = out1["messages"][2]["content"][0]["content"]
+            d2 = out2["messages"][2]["content"][0]["content"]
+            d3 = out3["messages"][2]["content"][0]["content"]
+            d4 = out4["messages"][2]["content"][0]["content"]
+
+            # Prefix must stay 100% byte-identical across cold/hot transitions, never RAW, never cached-ref!
+            self.assertEqual(d1, d2)
+            self.assertEqual(d2, d3)
+            self.assertEqual(d3, d4)
+            self.assertIn("[UNBLOAT:s_", d1)
+            self.assertIn("PG_DEADLOCK_40P01", d1)
+            self.assertNotIn("(cached-ref)", d1)
+
 
 if __name__ == "__main__":
     unittest.main()

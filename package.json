@@ -1,6 +1,6 @@
 {
   "name": "unbloat",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Strip the bloat from your AI context window: 60-85% lower input token replay, zero lost lines, 100% full reasoning.",
   "license": "MIT",
   "type": "module",

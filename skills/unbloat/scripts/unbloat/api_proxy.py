@@ -25,6 +25,7 @@ Security & streaming:
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import threading
 import time
@@ -91,14 +92,36 @@ def _last_assistant_index(messages: list[dict[str, Any]]) -> int:
     return -1
 
 
+def derive_session_key(payload: dict[str, Any], header_session: str | None = None) -> str:
+    """Derive a stable per-conversation session key without requiring custom client headers."""
+    if header_session and header_session.strip():
+        return header_session.strip()
+    sys_part = payload.get("system")
+    msgs = payload.get("messages")
+    first_msg = msgs[0] if isinstance(msgs, list) and msgs else None
+    raw = json.dumps({"system": sys_part, "first": first_msg}, sort_keys=True, ensure_ascii=False)
+    return "sess_" + hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:16]
+
+
+def _content_key(tool_id: str, text: str) -> str:
+    h = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
+    return f"{tool_id}:{h}"
+
+
 def rewrite_request_payload(
     payload: dict[str, Any],
     vault: UnbloatVault,
     threshold_tokens: int = DEFAULT_API_PROXY_THRESHOLD,
     mode: str = "cache-safe",
     cache_is_hot: bool = False,
+    sticky_digests: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], int, int]:
     """Rewrite eligible bulky tool results in an OpenAI or Anthropic request payload.
+
+    Preserves byte-identical prompt prefixes across stateless multi-request clients:
+    any `(tool_id, content_hash)` previously rewritten in `sticky_digests` is ALWAYS
+    re-applied with the exact same full structural digest on every subsequent request
+    (never reverting to raw and never degrading to `(cached-ref)`).
 
     Returns `(updated_payload, folded_count, saved_tokens)`.
     """
@@ -110,9 +133,8 @@ def rewrite_request_payload(
 
     threshold = max(60, int(threshold_tokens))
     last_asst = _last_assistant_index(messages)
-    start_idx = (last_asst + 1) if (mode == "cache-safe" and cache_is_hot) else 0
-    if start_idx >= len(messages):
-        return payload, 0, 0
+    new_fold_start = (last_asst + 1) if (mode == "cache-safe" and cache_is_hot) else 0
+    sticky = sticky_digests if sticky_digests is not None else {}
 
     tool_names = _extract_tool_names(messages)
     updated: dict[str, Any] | None = None
@@ -125,8 +147,33 @@ def rewrite_request_payload(
             updated = copy.deepcopy(payload)
         return updated["messages"]
 
-    for idx in range(start_idx, len(messages)):
-        msg = messages[idx]
+    def resolve_rewrite(idx: int, tid: str, label: str, text: str) -> tuple[str | None, int]:
+        """Return `(replacement_text, saved_tokens)` or `(None, 0)` if untouched."""
+        if text.lstrip().startswith("[UNBLOAT:"):
+            return None, 0
+        ckey = _content_key(tid, text)
+        # 1. Sticky consistency: replay exact prior digest so prompt prefix NEVER mutates.
+        if mode != "observe" and ckey in sticky:
+            prior = sticky[ckey]
+            return prior, max(0, count_tokens(text) - count_tokens(prior))
+        # 2. Only fold newly-eligible turns (respecting hot-cache boundary in cache-safe mode).
+        if idx < new_fold_start:
+            return None, 0
+        raw_tok = count_tokens(text)
+        if raw_tok < threshold:
+            return None, 0
+        if mode == "observe":
+            return "", max(0, int(raw_tok * 0.80))
+        try:
+            res = vault.fold(content=text, label=label, allow_cached_ref=False)
+        except Exception:
+            return None, 0
+        if not res.folded:
+            return None, 0
+        sticky[ckey] = res.rendered
+        return res.rendered, res.saved_tokens
+
+    for idx, msg in enumerate(messages):
         if not isinstance(msg, dict):
             continue
         role = str(msg.get("role", ""))
@@ -134,25 +181,14 @@ def rewrite_request_payload(
         # OpenAI format: {"role": "tool", "tool_call_id": "...", "content": "..."}
         if role == "tool" and isinstance(msg.get("content"), str):
             text = msg["content"]
-            if text.lstrip().startswith("[UNBLOAT:"):
-                continue
-            raw_tok = count_tokens(text)
-            if raw_tok < threshold:
-                continue
             tid = str(msg.get("tool_call_id") or "")
             label = f"api:{tool_names.get(tid) or msg.get('name') or 'tool'}"
-            if mode == "observe":
+            repl, saved = resolve_rewrite(idx, tid, label, text)
+            if repl is not None:
+                if mode != "observe":
+                    ensure_copy()[idx]["content"] = repl
                 folded_count += 1
-                saved_tokens += max(0, int(raw_tok * 0.80))
-                continue
-            try:
-                res = vault.fold(content=text, label=label)
-            except Exception:
-                continue
-            if res.folded:
-                ensure_copy()[idx]["content"] = res.rendered
-                folded_count += 1
-                saved_tokens += res.saved_tokens
+                saved_tokens += saved
             continue
 
         # Anthropic format: {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "...", "content": ...}]}
@@ -178,26 +214,15 @@ def rewrite_request_payload(
                 else:
                     continue
 
-                if text.lstrip().startswith("[UNBLOAT:"):
-                    continue
-                raw_tok = count_tokens(text)
-                if raw_tok < threshold:
-                    continue
                 tid = str(blk.get("tool_use_id") or "")
                 label = f"api:{tool_names.get(tid) or 'tool_result'}"
-                if mode == "observe":
+                repl, saved = resolve_rewrite(idx, tid, label, text)
+                if repl is not None:
+                    if mode != "observe":
+                        target_blk = ensure_copy()[idx]["content"][b_idx]
+                        target_blk["content"] = [{"type": "text", "text": repl}] if is_list else repl
                     folded_count += 1
-                    saved_tokens += max(0, int(raw_tok * 0.80))
-                    continue
-                try:
-                    res = vault.fold(content=text, label=label)
-                except Exception:
-                    continue
-                if res.folded:
-                    target_blk = ensure_copy()[idx]["content"][b_idx]
-                    target_blk["content"] = [{"type": "text", "text": res.rendered}] if is_list else res.rendered
-                    folded_count += 1
-                    saved_tokens += res.saved_tokens
+                    saved_tokens += saved
 
     return (updated if updated is not None else payload), folded_count, saved_tokens
 
@@ -224,9 +249,14 @@ class APIProxyState:
         self.ttl_seconds = max(0, int(ttl_seconds))
         self._lock = threading.Lock()
         self._last_seen: dict[str, float] = {}
+        self._sticky_digests: dict[str, dict[str, str]] = {}
         self.requests_proxied = 0
         self.messages_folded = 0
         self.tokens_saved = 0
+
+    def sticky_map_for(self, session_key: str) -> dict[str, str]:
+        with self._lock:
+            return self._sticky_digests.setdefault(session_key, {})
 
     def is_cache_hot_and_touch(self, session_key: str, now: float | None = None) -> bool:
         ts = now if now is not None else time.time()
@@ -319,14 +349,16 @@ def create_api_proxy_server(
                 try:
                     parsed = json.loads(body.decode("utf-8"))
                     if isinstance(parsed, dict):
-                        sess = self.headers.get("X-Unbloat-Session") or "default"
+                        sess = derive_session_key(parsed, self.headers.get("X-Unbloat-Session"))
                         hot = state.is_cache_hot_and_touch(sess)
+                        sticky = state.sticky_map_for(sess)
                         rewritten, folded_count, saved_tokens = rewrite_request_payload(
                             parsed,
                             vault=state.vault,
                             threshold_tokens=state.threshold_tokens,
                             mode=state.mode,
                             cache_is_hot=hot,
+                            sticky_digests=sticky,
                         )
                         if rewritten is not parsed:
                             body = json.dumps(rewritten, ensure_ascii=False).encode("utf-8")

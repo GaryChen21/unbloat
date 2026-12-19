@@ -413,6 +413,7 @@ class UnbloatVault:
         focus_context: int = 3,
         focus_max_lines: int = DEFAULT_FOCUS_MAX_LINES,
         redact_secrets: bool | None = None,
+        allow_cached_ref: bool = True,
     ) -> FoldResult:
         """Fold `content` into a lossless vault slot and return a line-indexed structural map."""
         now = timestamp if timestamp is not None else time.time()
@@ -477,7 +478,7 @@ class UnbloatVault:
 
         digest = build_structural_digest(digest_text, source_hint=label, max_outline_items=max_outline_items)
 
-        if dedup:
+        if dedup and allow_cached_ref:
             header = (
                 f"[UNBLOAT:{slot_id} (cached-ref) | label={label} | type={digest.content_type} "
                 f"| {n_lines} lines | {raw_tokens} raw tok]"
