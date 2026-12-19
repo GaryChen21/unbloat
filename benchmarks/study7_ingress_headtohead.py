@@ -470,6 +470,7 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001
             llmlingua_note = f"skipped: {type(exc).__name__}"
 
+    raw_by_case = {r.case: r.raw_tokens for r in rows if r.arm == "raw"}
     arm_names = arms + (["llmlingua_real"] if any(r.arm == "llmlingua_real" for r in rows) else [])
     summary: dict[str, dict] = {}
     for arm in arm_names:
@@ -487,12 +488,28 @@ def main() -> int:
             "accuracy_pct": round(100.0 * sum(r.answered for r in sub) / total_q, 1) if total_q else 0.0,
         }
 
+    # Self-consistency: the summary must be derivable from the rows, and the control arm
+    # must cost exactly the raw payload. If either breaks, the table is wrong.
+    for arm, s in summary.items():
+        sub = [r for r in rows if r.arm == arm]
+        assert s["tokens"] == sum(r.total_tokens for r in sub), f"{arm}: token sum mismatch"
+        assert s["answered"] == sum(r.answered for r in sub), f"{arm}: answered sum mismatch"
+        assert s["questions"] == sum(r.questions for r in sub), f"{arm}: question count mismatch"
+        base = sum(r.raw_tokens for r in sub)
+        assert abs(s["reduction_pct"] - round(100.0 * (1 - s["tokens"] / base), 1)) < 0.05, arm
+        for r in sub:
+            assert r.raw_tokens == raw_by_case[r.case], f"{arm}/{r.case}: raw baseline differs"
+        assert all(r.answered <= r.questions for r in sub), arm
+    assert summary["raw"]["tokens"] == summary["raw"]["raw_tokens"], "control arm must cost the raw payload"
+
     out = {
         "study": "7-ingress-headtohead",
         "note": "Lossy arms are faithful re-implementations of published mechanisms, not vendor binaries.",
         "protocol": "2 questions per payload; first pass billed once; every retrieval billed at 24 tok + returned slice",
         "llmlingua": llmlingua_note,
         "tokenizer": "unbloat.tokenizer.count_tokens (tiktoken o200k_base if installed)",
+        "determinism": "no randomness, no wall-clock input, no network: reruns produce a byte-identical JSON",
+        "self_checks": "needles pinned to declared lines (`_self_check`) + summary re-derived from rows before writing",
         "rows": [asdict(r) for r in rows],
         "summary": summary,
     }

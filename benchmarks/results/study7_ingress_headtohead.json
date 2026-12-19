@@ -4,6 +4,8 @@
   "protocol": "2 questions per payload; first pass billed once; every retrieval billed at 24 tok + returned slice",
   "llmlingua": "not installed (skipped)",
   "tokenizer": "unbloat.tokenizer.count_tokens (tiktoken o200k_base if installed)",
+  "determinism": "no randomness, no wall-clock input, no network: reruns produce a byte-identical JSON",
+  "self_checks": "needles pinned to declared lines (`_self_check`) + summary re-derived from rows before writing",
   "rows": [
     {
       "case": "service.log",

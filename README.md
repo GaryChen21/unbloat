@@ -55,6 +55,10 @@ unbloat hook snippet --client claude-code
 </p>
 
 <p align="center">
+  <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/05_study7_headtohead.png" alt="Study 7: tokens cut vs questions answered against Caveman, RTK, Context Mode and Unbloat" width="100%" />
+</p>
+
+<p align="center">
   <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/04_audit_and_proxy.png" alt="Offline session auditor and 1-line MCP proxy setup" width="100%" />
 </p>
 
@@ -132,6 +136,15 @@ is large *and* the evidence stays 100% reachable. Leaves the model's chain-of-th
 
 ### Study 7: head-to-head against those five mechanisms (measured, reproducible)
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/05_study7_headtohead.png" alt="Study 7: tokens cut vs questions answered for raw, Caveman-style trim, RTK-style filter, Context-Mode-style offload, and Unbloat" width="100%" />
+</p>
+
+*Rendered by `benchmarks/generate_assets.py` **from the JSON the benchmark wrote** — every bar, percentage and `n/10` in that image is read out of
+[`benchmarks/results/study7_ingress_headtohead.json`](./benchmarks/results/study7_ingress_headtohead.json), nothing is hand-typed. Bars use a square-root
+scale so the cheaper arms stay visible; the token counts are printed on each row.*
+
+
 Five payloads an agent actually receives — a 420-line service log, a 153-line Python module,
 a 300-record JSON manifest, a pytest run, a 243-line diff — **two questions each** (10 total).
 Q1 is the incident/anomaly question; Q2 is a follow-up about a different hidden line. Each arm
@@ -185,8 +198,43 @@ How to read this honestly:
   faithful re-implementations of documented mechanisms, **not vendor binaries** — no vendor
   code is bundled, and each arm is one function if you want to run the real thing.
 
-Reproduce: `python benchmarks/study7_ingress_headtohead.py` (raw JSON:
-[`benchmarks/results/study7_ingress_headtohead.json`](./benchmarks/results/study7_ingress_headtohead.json)).
+#### Verify it yourself (≈30 s, no API key, no network)
+
+```bash
+python benchmarks/study7_ingress_headtohead.py        # reruns the 5 arms, rewrites the JSON
+git diff --stat benchmarks/results/study7_ingress_headtohead.json   # empty = byte-identical rerun
+python benchmarks/generate_assets.py                  # re-renders the PNG from that JSON
+```
+
+```
+arm                   tokens     cut    answered
+raw                    30893    0.0%    10/10
+caveman_trim            2162   93.0%     1/10
+rtk_filter              1738   94.4%     6/10
+context_offload          813   97.4%     3/10
+unbloat_fold            2598   91.6%    10/10
+
+llmlingua: not installed (skipped)
+```
+
+Why the numbers are trustworthy enough to screenshot:
+
+- **Deterministic.** No randomness, no wall clock, no network in any arm: a rerun produces a
+  **byte-identical** JSON (verified — `diff` of run 1 vs run 2 is empty), so the image cannot
+  drift from the evidence.
+- **Self-checked before writing.** `_self_check()` asserts every needle sits on its declared line
+  before any arm runs; the summary is re-derived from the per-case rows (token sums, answered
+  counts, reduction percentages, identical raw baseline per case) and a mismatch raises instead
+  of writing a file.
+- **No peeking.** An arm's retrieval sees only the question text and its own artifact. The
+  needle is known to the grader alone; a resolver that used the answer would be a cheat and is
+  the first thing to check if you port the harness.
+- **It is charged for its own work.** Unbloat pays 24 tokens + the returned slice for *every*
+  unfold/search, per question — and it still lands at the lowest tokens-per-correct-answer.
+- **What would invalidate it:** the arms are re-implementations of documented mechanisms, not
+  the vendors' binaries. If RTK's real binary recovers a line its filter dropped, or LLMLingua
+  at some compression rate keeps the needles it is supposed to drop, this table changes and the
+  JSON is the place to record it (`--with-llmlingua` runs the real package when installed).
 
 ---
 

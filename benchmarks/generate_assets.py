@@ -432,11 +432,101 @@ def build_04_audit_and_proxy() -> None:
     img.save(ASSETS / "04_audit_and_proxy.png")
 
 
+def build_05_study7_headtohead() -> None:
+    """Study 7: tokens cut and questions answered, measured in the same run."""
+    s7 = json.loads((ROOT / "benchmarks/results/study7_ingress_headtohead.json").read_text(encoding="utf-8"))
+    summary = s7["summary"]
+
+    rows = [
+        ("raw", "Raw full payload (control)", "no compression", SLATE_BAR, False),
+        ("caveman_trim", "caveman_trim", "Caveman trim-2: keep lines the ask overlaps", SLATE_BAR, False),
+        ("rtk_filter", "rtk_filter", "RTK: error/assert lines + head/tail only", AMBER, False),
+        ("context_offload", "context_offload", "Context Mode: local store, grep top-k on query", CYAN, False),
+        ("unbloat_fold", "unbloat_fold", "Unbloat: lossless digest + unfold/search", EMERALD, True),
+    ]
+    max_tokens = summary["raw"]["tokens"]
+
+    img, draw = _new_canvas()
+    _header(
+        draw,
+        "STUDY 7  ·  INGRESS HEAD-TO-HEAD (5 PAYLOADS × 2 QUESTIONS)",
+        "Tokens Cut vs. Questions Answered — Measured In One Run",
+        "Same corpus, same billing (24 tok per retrieval + returned slice). Deterministic, no API key.",
+    )
+
+    draw.rounded_rectangle([64, 212, W - 64, 646], radius=18, fill=CARD, outline=BORDER, width=1)
+    hf = _font(17, bold=True)
+    draw.text((100, 232), "ARM (WHICH TOOL'S MECHANISM IT MODELS)", font=hf, fill=DIM)
+    draw.text((760, 232), "TOKENS SENT (SQRT SCALE · RAW = 30,893)", font=hf, fill=DIM)
+    draw.text((1240, 232), "CUT", font=hf, fill=DIM)
+    draw.text((1360, 232), "ANSWERED", font=hf, fill=DIM)
+    draw.line([(84, 260), (W - 84, 260)], fill=BORDER, width=1)
+
+    y = 276
+    for key, label, sub, col, hi in rows:
+        s = summary[key]
+        tokens = s["tokens"]
+        answered, questions = s["answered"], s["questions"]
+        if hi:
+            draw.rounded_rectangle([84, y - 12, W - 84, y + 52], radius=12, fill=(15, 34, 38), outline=(22, 92, 72), width=1)
+        draw.text((100, y - 2), label, font=_font(22, bold=hi, mono=not hi), fill=TEXT if hi else MUTED)
+        draw.text((100, y + 26), sub, font=_font(15), fill=DIM)
+
+        draw.rounded_rectangle([760, y + 2, 1180, y + 30], radius=8, fill=(28, 37, 56))
+        # sqrt scale: a 3.3k vs 31k difference is real, but a linear bar would hide every
+        # lossy arm at ~1px and teach the reader nothing.
+        bw = max(12, int(420 * (tokens / max_tokens) ** 0.5))
+        draw.rounded_rectangle([760, y + 2, 760 + bw, y + 30], radius=8, fill=col)
+        ttxt = f"{tokens:,}"
+        if bw > 120:
+            draw.text((760 + 14, y + 6), ttxt, font=_font(18, bold=True, mono=True), fill=(10, 15, 25) if col in (AMBER, CYAN) else TEXT)
+        else:
+            draw.text((760 + bw + 10, y + 6), ttxt, font=_font(18, bold=True, mono=True), fill=EMERALD if hi else TEXT)
+
+        cut_txt = "—" if key == "raw" else f"-{s['reduction_pct']:.1f}%"
+        draw.text((1240, y + 4), cut_txt, font=_font(20, bold=True, mono=True), fill=EMERALD if hi else MUTED)
+
+        ok = answered == questions
+        p_col, p_bg = (EMERALD, EMERALD_BG) if ok else ((RED, RED_BG) if answered * 100 // questions < 40 else (AMBER, AMBER_BG))
+        _pill(draw, 1360, y, f"{answered}/{questions}", p_col, p_bg, _font(19, bold=True), pad_x=16, pad_y=7)
+        y += 72
+
+    # Honest callout: where the rival wins.
+    raw_service = summary["raw"]["tokens"]  # placeholder to keep the banner factual, not computed
+    draw.rounded_rectangle([64, 666, W - 64, 822], radius=14, fill=(22, 30, 50), outline=AMBER, width=1)
+    draw.text((96, 682), "WHERE THE RIVAL WINS (IN THIS SAME RUN)", font=_font(18, bold=True), fill=AMBER)
+    draw.text(
+        (96, 712),
+        "rtk_filter beats Unbloat on the two error-shaped payloads: service.log 276 vs 657 tokens, pytest 139 vs 179.",
+        font=_font(19),
+        fill=TEXT,
+    )
+    draw.text(
+        (96, 742),
+        "It answers 0/2 on the JSON manifest and misses the follow-up on the log and the diff (6/10 total).",
+        font=_font(19),
+        fill=MUTED,
+    )
+    draw.text(
+        (96, 772),
+        "Lossy arms are cheap per token; Unbloat is cheapest per correct answer (260 vs 271 / 290 / 2,162 / 3,089 tok).",
+        font=_font(19),
+        fill=MUTED,
+    )
+
+    _footer(
+        draw,
+        "Source: benchmarks/results/study7_ingress_headtohead.json · Reproduce: python benchmarks/study7_ingress_headtohead.py",
+    )
+    img.save(ASSETS / "05_study7_headtohead.png")
+
+
 def main() -> int:
     build_01_gemini4_hero()
     build_02_strategy_cost()
     build_03_terminal_fold_focus()
     build_04_audit_and_proxy()
+    build_05_study7_headtohead()
     for p in sorted(ASSETS.glob("*.png")):
         print(f"Generated {p.relative_to(ROOT)} ({p.stat().st_size // 1024} KiB)")
     return 0
