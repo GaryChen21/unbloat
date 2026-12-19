@@ -55,17 +55,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_fold.add_argument("--budget", type=int, default=None, help="Optional digest token ceiling.")
     p_fold.add_argument("--focus", default=None, help="Regex/keyword to inline matching verbatim snippets in one shot.")
     p_fold.add_argument("--focus-context", type=int, default=3, help="Context lines around each --focus match.")
+    p_fold.add_argument("--redact", action="store_true", help="Mask common API keys/private keys before writing to vault.")
 
     # run
     p_run = sub.add_parser("run", help="Run a command and automatically fold bulky stdout/stderr.")
     p_run.add_argument("--label", default=None, help="Optional label for command output.")
     p_run.add_argument("--focus", default=None, help="Regex/keyword to inline matching lines from command output.")
+    p_run.add_argument("--redact", action="store_true", help="Mask common API keys/private keys before writing to vault.")
     p_run.add_argument("command", nargs=argparse.REMAINDER, help="Command to execute (prefix with --).")
 
     # unfold
     p_unfold = sub.add_parser("unfold", help="Unfold exact 1-based verbatim lines from a slot.")
     p_unfold.add_argument("slot_id", help="Slot ID (e.g. s_1a2b3c4d).")
     p_unfold.add_argument("lines", nargs="?", default="1-80", help="Line span(s) START-END, comma-separated (default 1-80).")
+    p_unfold.add_argument("--chars", default=None, help="Optional 0-based char slice START-END for ultra-long lines.")
 
     # search
     p_search = sub.add_parser("search", help="Search verbatim lines inside a folded slot.")
@@ -270,6 +273,7 @@ def main(argv: list[str] | None = None) -> int:
                 budget_tokens=args.budget,
                 focus=args.focus,
                 focus_context=args.focus_context,
+                redact_secrets=True if args.redact else None,
             )
         else:
             res = vault.fold_file(
@@ -278,6 +282,7 @@ def main(argv: list[str] | None = None) -> int:
                 budget_tokens=args.budget,
                 focus=args.focus,
                 focus_context=args.focus_context,
+                redact_secrets=True if args.redact else None,
             )
         print(res.rendered)
         return 0
@@ -303,20 +308,28 @@ def main(argv: list[str] | None = None) -> int:
         if proc.stderr:
             combined = (combined + "\n" if combined else "") + proc.stderr
         label = args.label or f"cmd:{cmd_tokens[0]}"
-        res = vault.fold(content=combined, label=label, focus=args.focus)
+        res = vault.fold(content=combined, label=label, focus=args.focus, redact_secrets=True if args.redact else None)
         print(f"[exit={proc.returncode}]")
         if res.rendered:
             print(res.rendered)
         return proc.returncode
 
     if args.cmd == "unfold":
+        cs = ce = None
+        if args.chars:
+            if "-" in args.chars:
+                l_c, r_c = args.chars.split("-", 1)
+                cs = int(l_c.strip() or "0")
+                ce = int(r_c.strip()) if r_c.strip() else None
+            else:
+                cs = int(args.chars.strip())
         parts = [p.strip() for p in args.lines.split(",") if p.strip()]
         if len(parts) > 1:
             parsed = [_parse_range(p) for p in parts]
             print(vault.unfold_ranges(args.slot_id, parsed))
         else:
             s, e = _parse_range(args.lines)
-            print(vault.unfold(args.slot_id, start_line=s, end_line=e))
+            print(vault.unfold(args.slot_id, start_line=s, end_line=e, char_start=cs, char_end=ce))
         return 0
 
     if args.cmd == "search":

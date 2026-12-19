@@ -1062,5 +1062,95 @@ class TestUnbloatV07DigestTypes(unittest.TestCase):
         self.assertNotIn("OUTLIER", joined)
 
 
+class TestUnbloatV08Features(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.vault = UnbloatVault(root_dir=self.root / ".unbloat", min_fold_tokens=60)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_minified_single_line_json_folds_and_restores_byte_exact(self) -> None:
+        obj = {
+            "services": [
+                {"name": f"svc_{i:03d}", "replicas": 3, "fail_open": (i == 41)}
+                for i in range(1, 160)
+            ]
+        }
+        minified = json.dumps(obj, separators=(",", ":"))
+        self.assertEqual(minified.count("\n"), 0)
+
+        res = self.vault.fold(minified, label="min.json")
+        self.assertTrue(res.folded)
+        self.assertEqual(res.content_type, "json")
+        self.assertLess(res.emitted_tokens, res.raw_tokens // 4)
+        self.assertIn("svc_041", res.rendered)
+        self.assertIn("fail_open=true", res.rendered)
+
+        # restore() must return the exact original 1-line minified JSON byte-for-byte.
+        self.assertEqual(self.vault.restore(res.slot_id), minified)
+
+        # search() returns readable pretty-printed lines, not the entire minified blob.
+        hit = self.vault.search(res.slot_id, "svc_041")
+        self.assertIn("svc_041", hit)
+        self.assertLess(len(hit), 1000)
+
+    def test_ultra_long_single_line_blob_folds_and_slices_safely(self) -> None:
+        blob = ("alpha beta gamma delta " * 1000) + "NEEDLE_TOKEN_9988" + (" omega theta " * 1000)
+        self.assertEqual(blob.count("\n"), 0)
+        res = self.vault.fold(blob, label="bundle.min.js")
+        self.assertTrue(res.folded)
+        self.assertEqual(self.vault.restore(res.slot_id), blob)
+
+        # Default unfold caps at 4,000 chars and emits paging hint.
+        u1 = self.vault.unfold(res.slot_id, 1, 1)
+        self.assertLess(len(u1), 4600)
+        self.assertIn("char_start=4000", u1)
+
+        # Explicit char_start/char_end slice works via vault and MCP.
+        idx = blob.index("NEEDLE_TOKEN_9988")
+        u2 = self.vault.unfold(res.slot_id, 1, 1, char_start=idx - 10, char_end=idx + 30)
+        self.assertIn("NEEDLE_TOKEN_9988", u2)
+        self.assertLess(len(u2), 200)
+
+        # Search windows around the hit instead of dumping 30k+ chars.
+        s_out = self.vault.search(res.slot_id, "NEEDLE_TOKEN_9988")
+        self.assertIn("NEEDLE_TOKEN_9988", s_out)
+        self.assertLess(len(s_out), 700)
+
+    def test_dmesg_and_syslog_detected_with_subsystems(self) -> None:
+        dmesg = "\n".join(
+            [f"[{i * 0.012:8.6f}] ACPI: table init step {i}" for i in range(1, 25)]
+            + [f"[{0.5 + i * 0.01:8.6f}] Memory: page pool check {i} available=8388216K" for i in range(1, 20)]
+            + [f"[{0.9 + i * 0.01:8.6f}] EXT4-fs: mounted volume {i}" for i in range(1, 10)]
+        )
+        self.assertEqual(detect_content_type(dmesg, "dmesg.log"), "log")
+        d = build_structural_digest(dmesg, source_hint="dmesg.log")
+        joined = "\n".join(d.summary_lines)
+        self.assertIn("Subsystems / Facilities", joined)
+        self.assertIn("ACPI", joined)
+        self.assertIn("Memory", joined)
+
+    def test_secret_redaction_keeps_keys_off_disk(self) -> None:
+        fake_ant = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        fake_gh = "ghp_1234567890abcdef1234567890abcdef1234"
+        fake_aws = "AKIAIOSFODNN7EXAMPLE"
+        payload = "\n".join(
+            [f"2026-12-19 INFO req={i} ok" for i in range(40)]
+            + [f"ANTHROPIC_API_KEY={fake_ant}", f"GITHUB_TOKEN={fake_gh}", f"AWS={fake_aws}"]
+            + [f"2026-12-19 INFO done={i}" for i in range(40)]
+        )
+        res = self.vault.fold(payload, label="env.log", redact_secrets=True)
+        self.assertTrue(res.folded)
+        slot_raw = (self.vault.slots_dir / f"{res.slot_id}.json").read_text(encoding="utf-8")
+        self.assertNotIn(fake_ant, slot_raw)
+        self.assertNotIn(fake_gh, slot_raw)
+        self.assertNotIn(fake_aws, slot_raw)
+        self.assertIn("[REDACTED:ANTHROPIC_KEY]", slot_raw)
+        self.assertIn("[REDACTED:GITHUB_TOKEN]", slot_raw)
+        self.assertIn("[REDACTED:AWS_ACCESS_KEY]", slot_raw)
+
+
 if __name__ == "__main__":
     unittest.main()

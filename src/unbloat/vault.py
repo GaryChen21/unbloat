@@ -21,9 +21,38 @@ from .tokenizer import count_tokens, tokenizer_backend
 # silently grows without bound is worse than no tool at all.
 MAX_FOLD_BYTES = 8 * 1024 * 1024      # single payload ceiling (8 MiB)
 MAX_UNFOLD_LINES = 500                # one unfold reply ceiling (page with start/end)
+MAX_UNFOLD_LINE_CHARS = 4000          # cap single ultra-long line unless char_start/char_end is passed
+MAX_SEARCH_LINE_CHARS = 360           # window around match on ultra-long single lines
 MAX_SEARCH_SECONDS = 2.0              # ReDoS / pathological-regex wall clock
 DEFAULT_MAX_VAULT_BYTES = 50 * 1024 * 1024  # auto-prune threshold (50 MiB; 0 disables)
 DEFAULT_FOCUS_MAX_LINES = 40          # bounded inline snippet for single-shot focus folding
+
+_SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("PEM_KEY", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("ANTHROPIC_KEY", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}\b")),
+    ("OPENAI_KEY", re.compile(r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}\b")),
+    ("GITHUB_TOKEN", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("PYPI_TOKEN", re.compile(r"\bpypi-[A-Za-z0-9_\-]{20,}\b")),
+    ("AWS_ACCESS_KEY", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("SLACK_TOKEN", re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{16,}\b")),
+    ("BEARER_TOKEN", re.compile(r"(?i)(Authorization\s*[:=]\s*Bearer\s+)[A-Za-z0-9._\-]{20,}")),
+]
+
+
+def redact_secrets_text(text: str) -> tuple[str, int]:
+    """Mask common high-confidence API keys / private keys before persisting to disk.
+
+    Returns `(redacted_text, replacement_count)`.
+    """
+    total = 0
+    out = text
+    for kind, pat in _SECRET_PATTERNS:
+        if kind == "BEARER_TOKEN":
+            out, n = pat.subn(r"\1[REDACTED:BEARER_TOKEN]", out)
+        else:
+            out, n = pat.subn(f"[REDACTED:{kind}]", out)
+        total += n
+    return out, total
 BOARD_SNAPSHOT_KEEP = 3               # retain last N prior board generations for delta views
 SLOT_ID_RE = re.compile(r"^s_[0-9a-f]{8,64}$")
 
@@ -50,6 +79,7 @@ class UnbloatVault:
         root_dir: str | Path | None = None,
         min_fold_tokens: int = 140,
         max_vault_bytes: int | None = None,
+        redact_secrets: bool | None = None,
     ) -> None:
         env_dir = os.environ.get("UNBLOAT_DIR")
         base = Path(root_dir) if root_dir else (Path(env_dir) if env_dir else Path.cwd() / ".unbloat")
@@ -59,6 +89,10 @@ class UnbloatVault:
         self.branches_dir = self.root / "branches"
         self.ledger_path = self.root / "ledger.json"
         self.min_fold_tokens = min_fold_tokens
+        if redact_secrets is None:
+            self.redact_secrets = os.environ.get("UNBLOAT_REDACT_SECRETS", "").strip().lower() in ("1", "true", "yes")
+        else:
+            self.redact_secrets = bool(redact_secrets)
         if max_vault_bytes is None:
             env_cap = os.environ.get("UNBLOAT_MAX_VAULT_BYTES")
             try:
@@ -322,7 +356,20 @@ class UnbloatVault:
                 if max_lines is not None and emitted >= max_lines:
                     lines_capped = True
                     break
-                chunk.append(f"{'>' if pattern.search(lines[k]) else ' '}L{k + 1}: {lines[k]}")
+                ln_raw = UnbloatVault._display_line(lines[k])
+                m = pattern.search(ln_raw)
+                if len(ln_raw) > MAX_SEARCH_LINE_CHARS:
+                    if m:
+                        c0 = max(0, m.start() - MAX_SEARCH_LINE_CHARS // 2)
+                        c1 = min(len(ln_raw), c0 + MAX_SEARCH_LINE_CHARS)
+                        prefix = "..." if c0 > 0 else ""
+                        suffix = "..." if c1 < len(ln_raw) else ""
+                        ln_show = f"{prefix}{ln_raw[c0:c1]}{suffix} [chars {c0}-{c1} of {len(ln_raw)}]"
+                    else:
+                        ln_show = f"{ln_raw[:MAX_SEARCH_LINE_CHARS]}... [{len(ln_raw)} chars]"
+                else:
+                    ln_show = ln_raw
+                chunk.append(f"{'>' if m else ' '}L{k + 1}: {ln_show}")
                 emitted += 1
             if chunk:
                 blocks.append("\n".join(chunk))
@@ -339,6 +386,7 @@ class UnbloatVault:
         focus: str | None = None,
         focus_context: int = 3,
         focus_max_lines: int = DEFAULT_FOCUS_MAX_LINES,
+        redact_secrets: bool | None = None,
     ) -> FoldResult:
         """Read a file directly from disk and fold it so raw bytes never enter tool-call arguments."""
         content, fp = self._read_bounded_file(path)
@@ -351,6 +399,7 @@ class UnbloatVault:
             focus=focus,
             focus_context=focus_context,
             focus_max_lines=focus_max_lines,
+            redact_secrets=redact_secrets,
         )
 
     def fold(
@@ -363,6 +412,7 @@ class UnbloatVault:
         focus: str | None = None,
         focus_context: int = 3,
         focus_max_lines: int = DEFAULT_FOCUS_MAX_LINES,
+        redact_secrets: bool | None = None,
     ) -> FoldResult:
         """Fold `content` into a lossless vault slot and return a line-indexed structural map."""
         now = timestamp if timestamp is not None else time.time()
@@ -374,19 +424,26 @@ class UnbloatVault:
                 f"Payload is {n_bytes / 1048576:.1f} MiB, above the {MAX_FOLD_BYTES // 1048576} MiB fold "
                 "ceiling. Split it (e.g. `unbloat run -- head -n 50000 file.log`) or raise MAX_FOLD_BYTES."
             )
-        raw_tokens = count_tokens(content)
-        lines, has_trailing_newline = self._split_lines_exact(content)
-        n_lines = len(lines)
+        do_redact = self.redact_secrets if redact_secrets is None else bool(redact_secrets)
+        redacted_count = 0
+        if do_redact:
+            content, redacted_count = redact_secrets_text(content)
 
-        # Small payloads pass through untouched so we never add overhead where none is needed.
-        if raw_tokens <= self.min_fold_tokens or n_lines <= 12:
+        raw_tokens = count_tokens(content)
+        raw_lines, has_trailing_newline = self._split_lines_exact(content)
+        raw_n_lines = len(raw_lines)
+
+        # Small payloads pass through untouched; NEVER skip bulky <=12-line payloads
+        # (such as minified JSON or single-line API/MCP responses).
+        short_line_token_cap = max(self.min_fold_tokens * 2, 240)
+        if raw_tokens <= self.min_fold_tokens or (raw_n_lines <= 12 and raw_tokens <= short_line_token_cap):
             with self._ledger_update() as ledger:
                 ledger["last_turn_at"] = now
             return FoldResult(
                 slot_id="inline",
                 folded=False,
                 content_type="inline",
-                line_count=n_lines,
+                line_count=raw_n_lines,
                 raw_tokens=raw_tokens,
                 emitted_tokens=raw_tokens,
                 saved_tokens=0,
@@ -394,12 +451,31 @@ class UnbloatVault:
                 rendered=content,
             )
 
+        # Minified JSON (<=3 lines): pretty-print for structural digest/unfold/search while
+        # keeping exact `raw_content` on disk so `restore()` stays 100% byte-identical.
+        minified_pretty = False
+        digest_text = content
+        lines = raw_lines
+        n_lines = raw_n_lines
+        if raw_n_lines <= 3 and content.lstrip().startswith(("{", "[")):
+            try:
+                parsed_json = json.loads(content)
+                pretty = json.dumps(parsed_json, indent=2, ensure_ascii=False)
+                pretty_lines = pretty.split("\n")
+                if len(pretty_lines) > raw_n_lines:
+                    minified_pretty = True
+                    digest_text = pretty
+                    lines = pretty_lines
+                    n_lines = len(lines)
+            except Exception:
+                pass
+
         sha = hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()
         slot_id = f"s_{sha[:12]}"
         slot_path = self.slots_dir / f"{slot_id}.json"
         dedup = slot_path.exists()
 
-        digest = build_structural_digest(content, source_hint=label, max_outline_items=max_outline_items)
+        digest = build_structural_digest(digest_text, source_hint=label, max_outline_items=max_outline_items)
 
         if dedup:
             header = (
@@ -415,7 +491,7 @@ class UnbloatVault:
             # Candidate 1: full structural outline (optionally shrunk to a token budget).
             def _full_body(items: int) -> str:
                 d = digest if items >= max_outline_items else build_structural_digest(
-                    content, source_hint=label, max_outline_items=items
+                    digest_text, source_hint=label, max_outline_items=items
                 )
                 return (
                     f"[UNBLOAT:{slot_id} | label={label} | type={digest.content_type} | {n_lines} lines]\n"
@@ -518,7 +594,7 @@ class UnbloatVault:
         saved = max(0, raw_tokens - emitted_tokens)
 
         if not dedup:
-            record = {
+            record: dict[str, Any] = {
                 "slot_id": slot_id,
                 "label": label,
                 "sha256": sha,
@@ -529,6 +605,11 @@ class UnbloatVault:
                 "has_trailing_newline": has_trailing_newline,
                 "lines": lines,
             }
+            if minified_pretty:
+                record["minified_pretty"] = True
+                record["raw_content"] = content
+            if redacted_count:
+                record["redacted_secrets"] = redacted_count
             self._atomic_write(slot_path, json.dumps(record, ensure_ascii=False))
 
         auto_pruned = 0
@@ -571,8 +652,10 @@ class UnbloatVault:
         end_line: int | None = None,
         timestamp: float | None = None,
         max_lines: int = MAX_UNFOLD_LINES,
+        char_start: int | None = None,
+        char_end: int | None = None,
     ) -> str:
-        """Retrieve exact 1-based verbatim lines from a vaulted slot."""
+        """Retrieve exact 1-based verbatim lines (or character slice on long lines) from a slot."""
         slot = self._read_slot(slot_id)
         lines: list[str] = slot["lines"]
         n_lines = len(lines)
@@ -587,12 +670,31 @@ class UnbloatVault:
             e = s + max_lines - 1
             truncated = True
 
-        sliced = [f"L{idx}: {self._display_line(lines[idx - 1])}" for idx in range(s, e + 1)]
+        char_notes: list[str] = []
+        sliced: list[str] = []
+        for idx in range(s, e + 1):
+            ln = self._display_line(lines[idx - 1])
+            if char_start is not None or char_end is not None:
+                cs = max(0, int(char_start or 0))
+                ce = min(len(ln), int(char_end)) if char_end is not None else min(len(ln), cs + MAX_UNFOLD_LINE_CHARS)
+                if ce < cs:
+                    ce = cs
+                sliced.append(f"L{idx}[{cs}:{ce}/{len(ln)}]: {ln[cs:ce]}")
+            elif len(ln) > MAX_UNFOLD_LINE_CHARS:
+                sliced.append(f"L{idx}[0:{MAX_UNFOLD_LINE_CHARS}/{len(ln)}]: {ln[:MAX_UNFOLD_LINE_CHARS]}")
+                char_notes.append(
+                    f"[L{idx} has {len(ln)} chars; page with char_start={MAX_UNFOLD_LINE_CHARS} char_end={min(len(ln), MAX_UNFOLD_LINE_CHARS * 2)}]"
+                )
+            else:
+                sliced.append(f"L{idx}: {ln}")
+
         footer = (
             f"\n[truncated at {max_lines} lines: continue with `unbloat unfold {slot_id} {e + 1}-{min(n_lines, e + max_lines)}`]"
             if truncated
             else ""
         )
+        if char_notes:
+            footer += "\n" + "\n".join(char_notes[:4])
         out = (
             f"[UNBLOAT:UNFOLD {slot_id} ({slot['label']}) | L{s}-L{e} of {n_lines}]\n"
             + "\n".join(sliced)
@@ -671,8 +773,10 @@ class UnbloatVault:
 
     def restore(self, slot_id: str) -> str:
         """Reconstruct the exact original UTF-8 text of a vaulted slot (byte-for-byte
-        preserving CRLF, trailing newline, and Unicode separators such as U+2028/U+0085)."""
+        preserving minified JSON, CRLF, trailing newline, and Unicode separators)."""
         slot = self._read_slot(slot_id)
+        if "raw_content" in slot:
+            return str(slot["raw_content"])
         lines: list[str] = slot["lines"]
         trailing = "\n" if slot.get("has_trailing_newline", False) else ""
         return "\n".join(lines) + trailing

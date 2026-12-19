@@ -30,6 +30,10 @@ _SEVERE_LOG_RE = re.compile(
     r"|\bHTTP/\d\.\d\"\s+[45]\d{2}\b)"
 )
 _WARN_LOG_RE = re.compile(r"\b(?:WARN|WARNING|RETRY|TIMEOUT|DEPRECATED)\b", re.IGNORECASE)
+_DMESG_LINE_RE = re.compile(r"^\[\s*\d+\.\d+\]\s+(?:([A-Za-z0-9_./-]+):\s+)?")
+_SYSLOG_LINE_RE = re.compile(
+    r"^(?:[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})\s+\S+\s+([A-Za-z0-9_./-]+)(?:\[\d+\])?:"
+)
 
 _CODE_DEF_RE = re.compile(
     r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
@@ -179,7 +183,10 @@ def _log_density(text: str) -> float:
     sample = text.splitlines()[:200]
     if not sample:
         return 0.0
-    hits = sum(1 for ln in sample if _LOG_LINE_RE.search(ln))
+    hits = sum(
+        1 for ln in sample
+        if _LOG_LINE_RE.search(ln) or _DMESG_LINE_RE.match(ln) or _SYSLOG_LINE_RE.match(ln)
+    )
     return hits / len(sample)
 
 
@@ -418,8 +425,21 @@ def _digest_log(lines: list[str], max_items: int) -> list[str]:
     severe_samples: dict[str, str] = {}
     warn_groups: dict[str, list[int]] = {}
     warn_samples: dict[str, str] = {}
+    subsys_spans: dict[str, list[int]] = {}
+    subsys_samples: dict[str, str] = {}
 
     for idx, line in enumerate(lines, start=1):
+        dm = _DMESG_LINE_RE.match(line)
+        sm = _SYSLOG_LINE_RE.match(line) if not dm else None
+        if dm:
+            fac = dm.group(1) or "kernel"
+            subsys_spans.setdefault(fac, []).append(idx)
+            subsys_samples.setdefault(fac, line.strip()[:95])
+        elif sm:
+            fac = sm.group(1)
+            subsys_spans.setdefault(fac, []).append(idx)
+            subsys_samples.setdefault(fac, line.strip()[:95])
+
         up = line.upper()
         if "ERROR" in up or "FATAL" in up or "CRITICAL" in up or "FAIL" in up or "EXCEPTION" in up:
             level_counts["ERROR/FAIL"] += 1
@@ -457,6 +477,15 @@ def _digest_log(lines: list[str], max_items: int) -> list[str]:
         for sig, locs in list(warn_groups.items())[:rem]:
             loc_str = _format_line_locs(locs)
             out.append(f"  {loc_str} {warn_samples[sig]}")
+
+    # For kernel/dmesg/syslog logs where severity tags are sparse, index top subsystems with line spans.
+    if subsys_spans and len(severe_groups) + len(warn_groups) < 4 and len(out) < max_items:
+        out.append("Subsystems / Facilities (line spans):")
+        rem = max(4, max_items - len(out) - 4)
+        ranked = sorted(subsys_spans.items(), key=lambda kv: (-len(kv[1]), kv[1][0]))[:rem]
+        for fac, locs in ranked:
+            span = f"[L{locs[0]}-L{locs[-1]}]" if locs[0] != locs[-1] else f"[L{locs[0]}]"
+            out.append(f"  {span} {fac} ({len(locs)}x): {subsys_samples[fac]}")
 
     # Always include final 3 non-empty lines (exit summary / test verdict)
     non_empty_tail = [(i + 1, ln.strip()) for i, ln in enumerate(lines) if ln.strip()][-3:]

@@ -17,137 +17,104 @@ from .vault import UnbloatVault
 TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
         "name": "unbloat_fold",
-        "description": (
-            "Losslessly fold a file on disk (`path`, preferred for true zero-ingress so raw text never enters "
-            "tool-call arguments) or inline `content` into the Unbloat vault. Returns a compact line-indexed "
-            "structural X-Ray map while preserving 100% of raw lines for on-demand retrieval via unbloat_unfold. "
-            "Pass optional `focus` (regex/keyword) to inline matching verbatim snippets in the same round-trip."
-        ),
+        "description": "Losslessly fold a file (`path`, preferred) or `content` into the vault; returns a line-indexed X-Ray map. Optional `focus` inlines matching lines in one turn.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "File path to read and fold directly from disk (preferred: keeps raw payload out of chat history)."},
-                "content": {"type": "string", "description": "Raw inline payload to fold when no file exists on disk."},
-                "label": {"type": "string", "description": "Source filename, command, or label (defaults to basename when `path` is set). Re-folding the same label emits a DELTA digest."},
-                "budget_tokens": {"type": "integer", "description": "Optional hard ceiling for the returned digest; the outline shrinks to fit."},
-                "focus": {"type": "string", "description": "Optional regex/keyword to auto-inline matching verbatim line windows in this same response (eliminates a second unfold round-trip)."},
-                "focus_context": {"type": "integer", "description": "Context lines around each `focus` match (default 3).", "default": 3},
-                "focus_max_lines": {"type": "integer", "description": "Max total lines inlined by `focus` (default 40).", "default": 40},
+                "path": {"type": "string", "description": "File path on disk (preferred; avoids raw ingress)."},
+                "content": {"type": "string", "description": "Inline payload when not on disk."},
+                "label": {"type": "string", "description": "Source label; reusing a label emits a delta digest."},
+                "budget_tokens": {"type": "integer", "description": "Max digest tokens."},
+                "focus": {"type": "string", "description": "Regex/keyword to inline matching lines in this reply."},
+                "focus_context": {"type": "integer", "default": 3},
+                "focus_max_lines": {"type": "integer", "default": 40},
+                "redact_secrets": {"type": "boolean", "description": "Mask API/private keys before vaulting."},
             },
         },
     },
     {
         "name": "unbloat_unfold",
-        "description": (
-            "Retrieve exact 1-based verbatim lines from a folded Unbloat slot without loading the entire file. "
-            "Pass `start_line`/`end_line` for one span, or `ranges` (e.g. [[10,25],[180,210]]) to fetch multiple "
-            "non-contiguous spans in a single round-trip (bounded by 500 total lines)."
-        ),
+        "description": "Read exact 1-based lines (`start_line`/`end_line`, or `ranges` for multi-span batch, max 500 lines) or `char_start`/`char_end` slice on long lines.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "slot_id": {"type": "string", "description": "Vault slot ID (e.g. 's_a1b2c3d4')."},
-                "start_line": {"type": "integer", "description": "1-based start line (inclusive).", "default": 1},
-                "end_line": {"type": "integer", "description": "1-based end line (inclusive). Defaults to start_line + 79."},
-                "ranges": {
-                    "type": "array",
-                    "description": "Optional list of [start_line, end_line] pairs to fetch multiple non-contiguous spans in one call.",
-                    "items": {
-                        "type": "array",
-                        "items": {"type": "integer"},
-                        "minItems": 1,
-                        "maxItems": 2,
-                    },
-                },
+                "slot_id": {"type": "string"},
+                "start_line": {"type": "integer", "default": 1},
+                "end_line": {"type": "integer"},
+                "ranges": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": 2}},
+                "char_start": {"type": "integer"},
+                "char_end": {"type": "integer"},
             },
             "required": ["slot_id"],
         },
     },
     {
         "name": "unbloat_search",
-        "description": "Search verbatim text inside a folded Unbloat slot by regex or keyword and return matching line windows.",
+        "description": "Regex or case-insensitive search inside a folded slot.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "slot_id": {"type": "string", "description": "Vault slot ID (e.g. 's_a1b2c3d4')."},
-                "query": {"type": "string", "description": "Regex or case-insensitive substring to locate."},
-                "context_lines": {"type": "integer", "description": "Lines of surrounding context per hit.", "default": 2},
+                "slot_id": {"type": "string"},
+                "query": {"type": "string"},
+                "context_lines": {"type": "integer", "default": 2},
             },
             "required": ["slot_id", "query"],
         },
     },
     {
         "name": "unbloat_board",
-        "description": (
-            "Manage Single-Version Living Whiteboards (`set`, `patch`, `get`, `list`) for iterative drafts, "
-            "plans, or specs. Prefer `path` (for `set`) or `patch` (targeted replacement) so full drafts do "
-            "not get re-sent in tool-call arguments."
-        ),
+        "description": "Single-version whiteboard (`set` via `path`/`content`, `patch` via `old_text`/`new_text`, `get` with optional `since_version`, `list`).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["set", "patch", "get", "list"]},
-                "name": {"type": "string", "description": "Board identifier (required for 'set', 'patch', and 'get')."},
-                "path": {"type": "string", "description": "For 'set': read full artifact directly from disk (preferred over `content`)."},
-                "content": {"type": "string", "description": "For 'set': latest full artifact content when not on disk."},
-                "old_text": {"type": "string", "description": "For 'patch': exact existing text snippet to replace."},
-                "new_text": {"type": "string", "description": "For 'patch': replacement text."},
-                "replace_all": {"type": "boolean", "description": "For 'patch': replace all occurrences of `old_text`.", "default": False},
-                "note": {"type": "string", "description": "Optional one-line revision summary."},
-                "since_version": {"type": "integer", "description": "For 'get': return only the diff since this version (last 3 prior generations retained; falls back to full state if older or larger)."},
+                "name": {"type": "string"},
+                "path": {"type": "string"},
+                "content": {"type": "string"},
+                "old_text": {"type": "string"},
+                "new_text": {"type": "string"},
+                "replace_all": {"type": "boolean", "default": False},
+                "note": {"type": "string"},
+                "since_version": {"type": "integer"},
             },
             "required": ["action"],
         },
     },
     {
         "name": "unbloat_branch",
-        "description": (
-            "Quarantine exploratory trial-and-error attempts (`start`, `note`, `resolve`, `list`) outside primary "
-            "context and collapse failed hypotheses into one verified conclusion."
-        ),
+        "description": "Track exploratory attempts (`start`, `note`, `resolve`, `list`) in vault slots for clean handoffs.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["start", "note", "resolve", "list"]},
-                "name": {"type": "string", "description": "Branch slug (e.g. 'fix-db-timeout')."},
-                "text": {"type": "string", "description": "Goal (for start), attempt note (for note), or verified conclusion (for resolve)."},
+                "name": {"type": "string"},
+                "text": {"type": "string"},
             },
             "required": ["action"],
         },
     },
     {
         "name": "unbloat_checkpoint",
-        "description": (
-            "Run the Cache-TTL Break-Even Scheduler to decide whether to protect a hot 5-minute prompt cache "
-            "or compact/handoff now, emitting a lossless Unbloat Handoff Capsule when profitable."
-        ),
+        "description": "Compute 5-min prompt-cache break-even before compacting; emits handoff capsule when profitable.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "active_context_tokens": {"type": "integer", "description": "Estimated active conversation input tokens."},
-                "reclaimable_tokens": {"type": "integer", "description": "Estimated dead-branch / stale-output tokens."},
+                "active_context_tokens": {"type": "integer"},
+                "reclaimable_tokens": {"type": "integer"},
                 "expected_remaining_turns": {"type": "integer", "default": 8},
-                "provider": {
-                    "type": "string",
-                    "enum": list(PRICING_PRESETS.keys()),
-                    "default": "anthropic-sonnet",
-                },
+                "provider": {"type": "string", "enum": list(PRICING_PRESETS.keys()), "default": "anthropic-sonnet"},
             },
             "required": ["active_context_tokens", "reclaimable_tokens"],
         },
     },
     {
         "name": "unbloat_budget",
-        "description": (
-            "Proactively report remaining context-window budget, utilization status "
-            "(OK/CAUTION/HIGH/CRITICAL), recommended next action, suggested per-fold digest "
-            "budget, vault disk usage, and largest vaulted slots."
-        ),
+        "description": "Report context utilization (OK/CAUTION/HIGH/CRITICAL), recommended action, and vault disk usage.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "window_tokens": {"type": "integer", "description": "Total model context window size in tokens (e.g. 8192, 128000, 200000)."},
-                "used_tokens": {"type": "integer", "description": "Estimated active context tokens currently used."},
+                "window_tokens": {"type": "integer"},
+                "used_tokens": {"type": "integer"},
                 "expected_remaining_turns": {"type": "integer", "default": 8},
             },
             "required": ["window_tokens", "used_tokens"],
@@ -156,22 +123,19 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
     {
         "name": "unbloat_stats",
-        "description": "Report live token savings, compression ratio, active slots/whiteboards, seconds since last turn, and vault disk usage.",
+        "description": "Return measured token savings, active slots/boards, idle time, and vault disk size.",
         "inputSchema": {"type": "object", "properties": {}},
         "annotations": {"readOnlyHint": True},
     },
     {
         "name": "unbloat_prune",
-        "description": (
-            "Garbage-collect stale vault slots so the on-disk store cannot grow without bound. "
-            "Pass max_age_days and/or keep_newest; dry_run=true previews the deletion set."
-        ),
+        "description": "Prune old vault slots by `max_age_days`, `keep_newest`, or `max_bytes` (`dry_run=true` previews).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "max_age_days": {"type": "number", "description": "Drop slots older than N days."},
-                "keep_newest": {"type": "integer", "description": "Always keep the N newest slots."},
-                "max_bytes": {"type": "integer", "description": "Drop oldest slots until total vault size is <= N bytes."},
+                "max_age_days": {"type": "number"},
+                "keep_newest": {"type": "integer"},
+                "max_bytes": {"type": "integer"},
                 "dry_run": {"type": "boolean", "default": False},
             },
             "required": [],
@@ -181,17 +145,11 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
 ]
 
 INSTRUCTIONS = (
-    "Unbloat keeps bulk tool output, logs and files out of the live context window. "
-    "Rules: (1) Always pass `path` (not raw `content`) to unbloat_fold when the file is on disk so raw bytes "
-    "never enter tool-call arguments; for noisy commands use `unbloat run -- <cmd>` or `unbloat proxy`. "
-    "Pass `focus='<regex>'` when you already know what to inspect to inline matching lines in one round-trip. "
-    "(2) Before editing or reasoning about specific lines inside a folded slot, call unbloat_unfold "
-    "(use `ranges` for multiple spans in one call) or unbloat_search. Never guess contents from a digest. "
-    "(3) Iterating on a document: use unbloat_board with `path` or `action='patch'` instead of re-sending full drafts. "
-    "(4) Debugging dead ends: unbloat_branch archives failed attempts for handoff/capsule clarity (use a subagent "
-    "or compaction when you also need to drop raw turns from linear chat history). "
-    "(5) Before compaction or /new, call unbloat_checkpoint to respect the prompt-cache TTL break-even. "
-    "(6) Report savings only from unbloat_stats, never estimated percentages."
+    "Use Unbloat for bulky files/logs/diffs/JSON (>1k tok); read tiny files directly. "
+    "Pass `path` (not raw `content`) to unbloat_fold, and `focus` when the target is known. "
+    "Always unfold/search exact lines before answering or editing. "
+    "Use unbloat_board (`path`/`patch`) for multi-revision drafts, unbloat_checkpoint before /compact, "
+    "and quote savings only from unbloat_stats."
 )
 
 class UnbloatMCPServer:
@@ -253,6 +211,7 @@ class UnbloatMCPServer:
             focus = args.get("focus")
             focus_ctx = int(args.get("focus_context", 3))
             focus_max = int(args.get("focus_max_lines", 40))
+            redact = args.get("redact_secrets")
             file_path = args.get("path")
             if file_path is not None and str(file_path).strip():
                 res = self.vault.fold_file(
@@ -262,6 +221,7 @@ class UnbloatMCPServer:
                     focus=str(focus) if focus is not None else None,
                     focus_context=focus_ctx,
                     focus_max_lines=focus_max,
+                    redact_secrets=bool(redact) if redact is not None else None,
                 )
             elif "content" in args:
                 res = self.vault.fold(
@@ -271,6 +231,7 @@ class UnbloatMCPServer:
                     focus=str(focus) if focus is not None else None,
                     focus_context=focus_ctx,
                     focus_max_lines=focus_max,
+                    redact_secrets=bool(redact) if redact is not None else None,
                 )
             else:
                 raise ValueError("Provide either `path` (preferred) or `content` to unbloat_fold.")
@@ -290,7 +251,15 @@ class UnbloatMCPServer:
             start = int(args.get("start_line", 1))
             end_raw = args.get("end_line")
             end = int(end_raw) if end_raw is not None else None
-            return self.vault.unfold(str(args["slot_id"]), start_line=start, end_line=end)
+            cs_raw = args.get("char_start")
+            ce_raw = args.get("char_end")
+            return self.vault.unfold(
+                str(args["slot_id"]),
+                start_line=start,
+                end_line=end,
+                char_start=int(cs_raw) if cs_raw is not None else None,
+                char_end=int(ce_raw) if ce_raw is not None else None,
+            )
 
         if name == "unbloat_search":
             return self.vault.search(

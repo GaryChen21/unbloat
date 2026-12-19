@@ -136,6 +136,7 @@ def simulate_workload(turns: list[SimTurn], strategy: str) -> dict[str, Any]:
             messages.append(framed)
             msg_tokens.append(count_tokens(framed) + 4)
 
+        evidence_checks: list[tuple[str, str | None, int | None]] = []
         for idx, turn in enumerate(turns):
             is_first = idx == 0
             sim_clock += turn.delta_seconds
@@ -183,10 +184,10 @@ def simulate_workload(turns: list[SimTurn], strategy: str) -> dict[str, Any]:
                 n_lines = len(turn.payload.splitlines())
                 if strategy in ("raw_full_context", "cache_blind_compaction"):
                     append_msg("USER", f"{turn.user_prompt}\n\n{turn.payload}")
-                    # In blind compaction, future summarization loses exact middle lines 50% of time,
-                    # whereas raw full context retains 100% of lines.
                     if turn.evidence_line is not None:
-                        ledger.record_evidence(accessible=(strategy == "raw_full_context"))
+                        src_lines = turn.payload.splitlines()
+                        needle = src_lines[turn.evidence_line - 1].strip() if 1 <= turn.evidence_line <= len(src_lines) else ""
+                        evidence_checks.append((needle, None, turn.evidence_line))
 
                 elif strategy == "hard_truncation_30":
                     trunc_txt, kept = _truncate_30_lines(turn.payload)
@@ -200,8 +201,9 @@ def simulate_workload(turns: list[SimTurn], strategy: str) -> dict[str, Any]:
                     append_msg("USER", f"{turn.user_prompt}\n\n{fold_res.rendered}")
                     reclaimable_estimate += fold_res.emitted_tokens // 2
                     if turn.evidence_line is not None:
-                        # 100% of lines remain indexed & retrievable losslessly from the vault!
-                        ledger.record_evidence(accessible=(1 <= turn.evidence_line <= n_lines))
+                        src_lines = turn.payload.splitlines()
+                        needle = src_lines[turn.evidence_line - 1].strip() if 1 <= turn.evidence_line <= len(src_lines) else ""
+                        evidence_checks.append((needle, fold_res.slot_id, turn.evidence_line))
 
             elif turn.kind == "unfold_query":
                 if strategy == "unbloat" and turn.payload_label in slot_by_label and turn.unfold_range:
@@ -273,6 +275,20 @@ def simulate_workload(turns: list[SimTurn], strategy: str) -> dict[str, Any]:
                 ledger.cache_invalidations_on_hot_ttl += 1
 
             append_msg("ASSISTANT", turn.assistant_reply)
+
+        # Verify actual end-of-session evidence survival (or verbatim vault.unfold retrieval).
+        final_blob = "\n".join(messages)
+        for needle, sid, lineno in evidence_checks:
+            if not needle:
+                ledger.record_evidence(accessible=False)
+            elif sid is not None and sid != "inline" and lineno is not None:
+                try:
+                    retrieved = vault.unfold(sid, start_line=lineno, end_line=lineno, timestamp=sim_clock)
+                    ledger.record_evidence(accessible=(needle in retrieved))
+                except Exception:
+                    ledger.record_evidence(accessible=False)
+            else:
+                ledger.record_evidence(accessible=(needle in final_blob))
 
         vault_stats = vault.stats() if strategy == "unbloat" else {}
         if "vault_dir" in vault_stats:

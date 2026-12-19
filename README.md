@@ -58,7 +58,18 @@ unbloat hook snippet --client claude-code
   <img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/04_audit_and_proxy.png" alt="Offline session auditor and 1-line MCP proxy setup" width="100%" />
 </p>
 
-### What's New in 0.7.0
+### What's New in 0.8.0
+
+*(Addressing findings from an independent third-party audit on 11 real-world stdlib/git/dmesg/pytest/CSV/minified-JSON files)*
+
+- **Minified JSON & Single-Line Folding Fix:** Removed the `n_lines <= 12` bypass that previously let massive minified JSON (53k+ tokens on 1 line) or 200KB single-line blobs pass through unfolded. Valid minified JSON (`<=3` lines) is now auto-pretty-indexed for structural digests, `unfold`, and `search`, while `unbloat restore` still recovers the exact SHA-256-identical minified bytes.
+- **Ultra-Long Line Protection (`char_start`/`char_end`):** `unbloat unfold` caps single lines at 4,000 chars by default and supports `--chars START-END` (MCP: `char_start`, `char_end`) for safe paging on huge non-JSON single-line blobs; `unbloat search` windows around the match on long lines instead of dumping the full line.
+- **Kernel `dmesg` & Syslog Parser:** Added `[  0.000000]` kernel and syslog detection with subsystem/facility line-span indexing in `_digest_log`.
+- **Optional Secret Redaction (`--redact`):** Pass `--redact` (CLI), `redact_secrets=true` (MCP), or `UNBLOAT_REDACT_SECRETS=1` to mask common API keys / private keys (`sk-ant-...`, `sk-...`, `ghp_...`, `pypi-...`, `AKIA...`, `xox...`, PEM keys, `Bearer ...`) before writing to `.unbloat/slots/`.
+- **~50% Lower Fixed Overhead:** Slimmed MCP tool schemas (`1,858 -> 1,218 tok`) and `SKILL.md` (`2,714 -> 1,089 tok`) to improve net cached-session savings on shorter conversations.
+- **Honest Benchmark Hygiene:** Replaced Study 1's hardcoded `cache_blind_compaction` evidence check with actual end-of-session line-survival verification (and verified `vault.unfold` retrieval for Unbloat).
+
+### Highlights from 0.7.0
 
 - **Diff-aware digests (new `diff` content type):** a unified diff is no longer outlined as
   source code (which produced 20 identical `def _check` spans and hid the actual change). The
@@ -272,7 +283,7 @@ Full methodology, mathematical proofs, datasets, and raw JSON outputs are publis
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Raw Full Context | 2,468,780 | 56,042 | $4.9376 | $2.1282 | $1.8174 | **100.0%** |
 | Hard 30-Line Cap (`head/tail`) | 459,599 (-81.4%) | 10,044 | $0.9192 | $0.4051 (-81.0%) | $0.3546 (-80.5%) | 0.0% *(lossy)* |
-| Cache-Blind Compaction (every 3 turns) | 987,448 (-60.0%) | 22,611 | $1.9749 | $1.1952 (-43.8%) | $1.3599 (-25.2%)* | 0.0% *(lossy)* |
+| Cache-Blind Compaction (every 3 turns) | 987,448 (-60.0%) | 22,611 | $1.9749 | $1.1952 (-43.8%) | $1.3599 (-25.2%)* | 18.8% *(lossy)* |
 | **Unbloat (4 Folds)** | **300,272 (-87.8%)** | **4,825 (-91.4%)** | **$0.6005** | **$0.2737 (-87.1%)** | **$0.2483 (-86.3%)** | **100.0%** |
 
 *\*On the rapid `bursty_hot_cache` workload, cache-blind compaction cut raw tokens by 53.3% yet saved only **7.2%** on Anthropic 5m cached billing due to repeated hot-cache invalidations, whereas **Unbloat saved 84.0%**.*
@@ -585,10 +596,14 @@ python benchmarks/study7_ingress_headtohead.py --with-llmlingua   # only if `llm
 
 **Scope & Technical Notes**
 
+- **When to use vs. skip:** Unbloat shines on bulky multi-turn inputs (> ~2–5k tokens: test/build logs, large diffs, JSON/API/MCP responses, repeated re-reads). For small files (< ~1k tokens) or sessions with dozens of ad-hoc questions over one small file, read directly so fixed schema/retrieval overhead does not outweigh savings. For tabular aggregations (e.g. "sum revenue across 1,500 CSV rows"), run code rather than `search`/`unfold`.
+- **Digest token reduction vs. cached session cost:** Headline 67–90% figures measure cumulative input token reduction; real dollar savings on a hot-cached session (after fixed MCP/skill overhead and retrieval turns) are typically **~30–45%** on large workloads, and higher when preventing hot-cache invalidations (`unbloat checkpoint`).
+- **Deterministic simulations vs. live LLM studies:** Studies 1, 3, and 7 are deterministic harness simulations (reproducible with zero API keys; in Study 7 `caveman_trim` models Caveman's `trim-2` input-line trimmer rather than its terse-output prose mode). Live LLM accuracy parity was measured separately in Studies 2, 4, 5, and 6 across 12 models.
+- **Secrets & vault hygiene:** Vault files in `.unbloat/slots/` are stored with `0600` permissions on disk; add `.unbloat/` to `.gitignore`, and enable `--redact` / `UNBLOAT_REDACT_SECRETS=1` if logs or `.env` files may contain credentials.
 - **Cross-provider token accounting:** `tiktoken` (`o200k_base`) is exact for OpenAI-family models; `count_tokens(..., provider=...)` applies calibrated multipliers for other vendors (~±5–10% directional). Use server-reported `usage.input_tokens` (tracked automatically by `unbloat audit` when present) for exact billing.
-- **Input replay focus (by design):** Unbloat targets redundant `O(N²)` input replay and intentionally never caps output or reasoning tokens, preserving full model intelligence. (In Study 6, cleaner folded evidence naturally reduced `thinking_tokens` as well: 520 → 270 on Hydrogen, 928 → 748 on Neon.)
+- **Input replay focus (by design):** Unbloat targets redundant `O(N²)` input replay and intentionally never caps output or reasoning tokens, preserving full model intelligence.
 - **Rewriting past chat history:** In MCP/CLI mode, host apps own the linear `messages[]` array, so `board`/`branch` manage clean state and handoff capsules on disk without mutating prior turns. When you want physical in-flight rewriting of older `messages[]` (with 5-minute prompt-cache protection), run `unbloat api-proxy` (`--mode cache-safe` or `aggressive`).
-- **Measure on your own workload:** Synthetic and blind benchmarks validate mechanics across 12 models, but real savings depend on your traffic mix. Run `unbloat audit` on your own transcripts and monitor `unbloat stats` + provider `usage`.
+- **Measure on your own workload:** Run `unbloat audit` on your own transcripts and monitor `unbloat stats` + provider `usage`.
 
 ---
 
