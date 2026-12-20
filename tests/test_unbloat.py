@@ -1763,6 +1763,10 @@ class TestAuditMultiAgent(unittest.TestCase):
         rep_root = audit_transcripts([conv], provider="gemini-frontier", threshold_tokens=100)
         self.assertEqual(rep_root["sessions_audited"], 1)
         self.assertEqual(rep_root["total_turns"], 3)
+        # The transcript_full mirror must not surface as its own session.
+        from unbloat.audit import _load_sessions
+
+        self.assertEqual([label for label, _ in _load_sessions(conv)], ["0e9fd672.antigravity"])
 
     def test_codex_rollout_jsonl(self) -> None:
         from unbloat.audit import audit_transcripts

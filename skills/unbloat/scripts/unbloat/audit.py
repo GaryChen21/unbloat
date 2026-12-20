@@ -406,7 +406,7 @@ def _antigravity_conversation_id(path: Path) -> tuple[str, str] | None:
     """Identify an Antigravity transcript file: ("chunks"|"flat", conversation_id)."""
     name = path.name
     parts = path.parts
-    if "transcript_full" in name or "transcript_full" in parts:
+    if any("transcript_full" in part for part in parts):
         return None
     for i, part in enumerate(parts):
         if part == "transcript" and i >= 4 and parts[i - 1] == "chunks" and parts[i - 2] == "logs":
@@ -423,7 +423,9 @@ def _load_sessions(path: Path) -> list[tuple[str, list[_Record]]]:
     """Return [(session_label, records), ...] for one file or directory source."""
     if path.is_dir():
         # transcript_full mirrors the same steps as transcript; reading both double counts.
-        files = sorted(p for p in path.rglob("*.jsonl") if p.is_file() and "transcript_full" not in p.parts)
+        files = sorted(
+            p for p in path.rglob("*.jsonl") if p.is_file() and not any("transcript_full" in part for part in p.parts)
+        )
         if not files:
             return []
         out: list[tuple[str, list[_Record]]] = []

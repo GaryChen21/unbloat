@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.3
+
+- **Antigravity `transcript_full` mirrors are skipped for real.** The filter compared the bare
+  string against `Path.parts`, which holds the filename (`transcript_full.jsonl`), so pointing
+  `unbloat audit` at an Antigravity root read every conversation twice (7 conversations became
+  14 sessions, 108M replay became 218M). Discovery was already unaffected because it adds the
+  chunk directories directly.
+
 ## 0.9.2
 
 - **`unbloat audit` reads four agents, not one.** Format is auto-detected per record: Claude Code
