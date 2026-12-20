@@ -40,7 +40,7 @@ npx skills add GaryChen21/unbloat        # or install as an Agent Skill
 ## Quick start
 
 ```bash
-# 1. Audit past sessions, offline (defaults to ~/.claude/projects; pass any dir of JSONL)
+# 1. Audit past sessions, offline (auto-finds Claude Code, Antigravity, Codex, Hermes)
 unbloat audit
 
 # 2. Wrap any noisy MCP server, no code changes, no cooperation from the server
@@ -514,7 +514,22 @@ MCP exposes the same operations as `unbloat_fold`, `unbloat_unfold`, `unbloat_se
 ![Offline transcript audit and the commands that wrap an MCP server](https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/04_audit_and_proxy.png)
 
 *The audit above ran on a synthetic 31-entry incident session, fully offline. `unbloat audit`
-defaults to `~/.claude/projects` and never prints raw content.*
+never prints raw content and never opens a socket.*
+
+`unbloat audit` takes whatever local session stores exist on the machine, with no config file:
+
+| Agent | What it reads | Prefix size |
+| :--- | :--- | :--- |
+| Claude Code | `~/.claude/projects/**/*.jsonl` | `message.usage` on assistant entries |
+| Google Antigravity | `~/.gemini/antigravity*/brain/*/.system_generated/logs/chunks/transcript/*.jsonl` | real `input_tokens` / `cache_read_tokens` per model step |
+| Codex CLI | `~/.codex/sessions/**/rollout-*.jsonl` | `token_count` events (last-turn usage) |
+| Hermes | `state.db` (SQLite `messages` table) | counted locally, no usage column |
+| Anything else | any JSONL with `{role, content, timestamp}`, or `unbloat audit <dir>` | counted locally |
+
+Antigravity is the most precise of the four: it records the prompt size of every model step,
+so the audit uses the provider's own number instead of a tokenizer estimate. Sessions that
+store usage attach it to the request that produced it, and the next request inherits it as a
+floor, so the cumulative replay is anchored to a real number rather than a guess.
 
 ## Model portability
 

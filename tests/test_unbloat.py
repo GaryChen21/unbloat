@@ -1665,5 +1665,194 @@ class TestUnbloatV091AuditFixes(unittest.TestCase):
         self.assertIsNone(_NoRedirect().redirect_request(None, None, 302, "", {}, "http://evil/v1"))  # type: ignore[arg-type]
 
 
+
+class TestAuditMultiAgent(unittest.TestCase):
+    """unbloat audit reads more than Claude Code: Antigravity, Codex CLI rollouts, Hermes state.db."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_antigravity_transcript_directory(self) -> None:
+        from unbloat.audit import audit_transcripts, format_audit_report
+
+        conv = self.root / ".gemini" / "antigravity" / "brain" / "0e9fd672-0000-0000-0000-000000000000"
+        chunk_dir = conv / ".system_generated" / "logs" / "chunks" / "transcript"
+        chunk_dir.mkdir(parents=True)
+        big_output = "\n".join(f"file line {i} payload content" for i in range(200))
+        chunk0 = [
+            {
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-19T03:40:00Z",
+                "content": "audit this repo",
+            },
+            {
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-19T03:40:05Z",
+                "model": "gemini",
+                "input_tokens": "19643",
+                "cache_read_tokens": "0",
+                "output_tokens": "661",
+                "thinking": "look at files",
+                "tool_calls": [{"name": "read_file", "args": {"Path": "README.md"}}],
+            },
+            {
+                "step_index": 2,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "DONE",
+                "created_at": "2026-12-19T03:40:11Z",
+                "content": big_output,
+            },
+        ]
+        chunk1 = [
+            {
+                "step_index": 3,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-19T03:40:20Z",
+                "model": "gemini",
+                "input_tokens": "24000",
+                "cache_read_tokens": "18000",
+                "output_tokens": "500",
+                "thinking": "summarise",
+            },
+            {
+                "step_index": 4,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-19T03:40:40Z",
+                "model": "gemini",
+                "input_tokens": "41000",
+                "cache_read_tokens": "24000",
+                "output_tokens": "300",
+            },
+        ]
+        (chunk_dir / "00000000.jsonl").write_text("\n".join(json.dumps(r) for r in chunk0) + "\n", encoding="utf-8")
+        (chunk_dir / "00000001.jsonl").write_text("\n".join(json.dumps(r) for r in chunk1) + "\n", encoding="utf-8")
+        # A transcript_full mirror in a sibling directory must never be double counted.
+        full_dir = conv / ".system_generated" / "logs" / "chunks" / "transcript_full"
+        full_dir.mkdir(parents=True)
+        (full_dir / "00000000.jsonl").write_text(json.dumps(chunk0[1]) + "\n", encoding="utf-8")
+
+        rep = audit_transcripts([chunk_dir], provider="gemini-frontier", threshold_tokens=100)
+        self.assertEqual(rep["sessions_audited"], 1)
+        # One turn per API step (model request), not per user message.
+        self.assertEqual(rep["total_turns"], 3)
+        # Provider-reported token counts are used, not the local tokenizer guess:
+        # step 1 reported 19,643 + step 2 42,000 + step 3 65,000.
+        self.assertGreaterEqual(rep["cumulative_replay_tokens"], 126643)
+        self.assertEqual(rep["reported_cache_read_tokens"], 42000)
+        self.assertGreater(rep["estimated_saved_replay_tokens"], 0)
+        self.assertTrue(rep["top_bloat_bombs"])
+        self.assertIn("0e9fd672.antigravity", rep["top_bloat_bombs"][0]["session"])
+        self.assertNotIn("file line 0 payload content", format_audit_report(rep))
+
+        # Scanning the conversation root also skips transcript_full.
+        rep_root = audit_transcripts([conv], provider="gemini-frontier", threshold_tokens=100)
+        self.assertEqual(rep_root["sessions_audited"], 1)
+        self.assertEqual(rep_root["total_turns"], 3)
+
+    def test_codex_rollout_jsonl(self) -> None:
+        from unbloat.audit import audit_transcripts
+
+        rollout = self.root / "rollout-2026-12-19T10-00-00.jsonl"
+        big = "\n".join(f"tool output line {i}" for i in range(200))
+        records = [
+            {"timestamp": "2026-12-19T10:00:00Z", "type": "session_meta", "payload": {"id": "s1"}},
+            {
+                "timestamp": "2026-12-19T10:00:01Z",
+                "type": "response_item",
+                "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "fix the bug"}]},
+            },
+            {
+                "timestamp": "2026-12-19T10:00:05Z",
+                "type": "response_item",
+                "payload": {"type": "function_call", "name": "shell", "arguments": "{\"cmd\":\"ls\"}", "call_id": "c1"},
+            },
+            {
+                "timestamp": "2026-12-19T10:00:06Z",
+                "type": "response_item",
+                "payload": {"type": "function_call_output", "call_id": "c1", "output": big},
+            },
+            {
+                "timestamp": "2026-12-19T10:00:07Z",
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {"last_token_usage": {"input_tokens": 30000, "cached_input_tokens": 10000, "output_tokens": 500}},
+                },
+            },
+            {
+                "timestamp": "2026-12-19T10:00:30Z",
+                "type": "response_item",
+                "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "now add a test"}]},
+            },
+        ]
+        rollout.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+        rep = audit_transcripts([rollout], provider="openai-frontier", threshold_tokens=100)
+        self.assertEqual(rep["sessions_audited"], 1)
+        # Two user messages = two API requests; the token_count event reports the first prefix.
+        self.assertEqual(rep["total_turns"], 2)
+        self.assertEqual(rep["reported_cache_read_tokens"], 10000)
+        # Same convention as Claude Code: the reported prefix of request k is the floor for
+        # the prefix of request k+1, so the cumulative replay is anchored at 30k not 3 tokens.
+        self.assertGreaterEqual(rep["cumulative_replay_tokens"], 30000)
+        self.assertEqual(rep["top_bloat_bombs"][0]["label"], "tool_result:c1")
+
+    def test_hermes_state_db(self) -> None:
+        import sqlite3
+
+        from unbloat.audit import audit_transcripts
+
+        db = self.root / "state.db"
+        con = sqlite3.connect(db)
+        con.execute(
+            "create table messages (id integer primary key, session_id text, role text, content text,"
+            " tool_name text, tool_calls text, timestamp real)"
+        )
+        big = "{\"output\": \"" + "terminal output line " * 400 + "\"}"
+        rows = [
+            ("sess-aaaa", "user", "hello, fix it", None, None, 100.0),
+            ("sess-aaaa", "assistant", "looking", None, None, 101.0),
+            ("sess-aaaa", "tool", big, "terminal", None, 102.0),
+            ("sess-aaaa", "user", "next question", None, None, 110.0),
+            ("sess-bbbb", "user", "other session", None, None, 120.0),
+            ("sess-bbbb", "session_meta", "ignored", None, None, 121.0),
+        ]
+        con.executemany("insert into messages (session_id, role, content, tool_name, tool_calls, timestamp) values (?,?,?,?,?,?)", rows)
+        con.commit()
+        con.close()
+
+        rep = audit_transcripts([db], provider="anthropic-sonnet", threshold_tokens=100)
+        self.assertEqual(rep["sessions_audited"], 2)
+        self.assertEqual(rep["total_turns"], 3)
+        self.assertTrue(rep["top_bloat_bombs"])
+        top = rep["top_bloat_bombs"][0]
+        self.assertEqual(top["label"], "tool_result:terminal")
+        self.assertEqual(top["session"], "sess-aaa.hermes")
+        self.assertGreater(top["cumulative_replay_tokens"], 0)
+
+    def test_mixed_paths_and_unreadable_inputs(self) -> None:
+        from unbloat.audit import audit_transcripts
+
+        junk = self.root / "not-a-transcript.jsonl"
+        junk.write_text("this is not json\n{\"unrelated\": true}\n", encoding="utf-8")
+        rep = audit_transcripts([junk, self.root / "missing.jsonl"])
+        self.assertEqual(rep["sessions_audited"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

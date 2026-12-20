@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **`unbloat audit` reads four agents, not one.** Format is auto-detected per record: Claude Code
+  JSONL, Google Antigravity step transcripts (`PLANNER_RESPONSE` / `GENERIC`, with the provider's
+  own `input_tokens` and `cache_read_tokens` per model step as the prefix baseline), Codex CLI
+  rollout JSONL (`response_item` + `token_count` events), and Hermes `state.db` (SQLite `messages`
+  table). Generic `{role, content}` JSONL still works. `unbloat audit` with no arguments
+  discovers all of them; a directory argument groups multi-file sessions (Antigravity chunk files)
+  and skips `transcript_full` mirrors so sessions are never double counted.
+- **Turn counting follows the agent's request boundary.** Antigravity closes a turn per model step;
+  user-message formats still close one per new user input. Unrecognized records are skipped
+  instead of being counted as empty turns.
+
 ## 0.9.1
 
 *(23 findings from a third independent audit; every one has a regression test in

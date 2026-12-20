@@ -199,8 +199,12 @@ def build_parser() -> argparse.ArgumentParser:
     h_snip.add_argument("--runner", default="unbloat", help="Command prefix used to invoke unbloat.")
 
     # audit
-    p_audit = sub.add_parser("audit", help="Offline session bloat & prompt-cache waste auditor for JSONL transcripts.")
-    p_audit.add_argument("paths", nargs="*", help="JSONL files or directories (defaults to ~/.claude/projects).")
+    p_audit = sub.add_parser("audit", help="Offline session bloat & prompt-cache waste auditor for local agent transcripts.")
+    p_audit.add_argument(
+        "paths",
+        nargs="*",
+        help="Transcript files/dirs or Hermes state.db. Default: auto-discover Claude Code, Antigravity, Codex, Hermes.",
+    )
     p_audit.add_argument("--provider", choices=list(PRICING_PRESETS.keys()), default="anthropic-sonnet")
     p_audit.add_argument("--threshold", type=int, default=400, help="Min tokens for an item to count as foldable.")
     p_audit.add_argument("--top", type=int, default=5, help="Number of top bloat bombs to list.")
@@ -296,7 +300,9 @@ def _run(argv: list[str] | None = None) -> int:
             for raw_p in args.paths:
                 p = Path(raw_p).expanduser()
                 if p.is_dir():
-                    targets.extend(sorted(p.rglob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True))
+                    # Directories are passed through: audit groups multi-file sessions
+                    # (e.g. Antigravity transcript chunks) and skips transcript_full mirrors.
+                    targets.append(p)
                 elif p.is_file():
                     targets.append(p)
         else:

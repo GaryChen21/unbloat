@@ -1,11 +1,18 @@
 """Offline, privacy-preserving session bloat & prompt-cache auditor (`unbloat audit`).
 
-Reads local agent session JSONL transcripts (Claude Code format or generic
-`{"role", "content", "timestamp"}` JSONL) completely offline and estimates:
+Reads local agent session transcripts completely offline and estimates:
   - Cumulative O(N^2) input tokens replayed across turns
   - Top "bloat bombs" ranked by cumulative replay (`tokens * remaining_turns`)
   - Hot-cache invalidation / thrash events (prefix drops within provider TTL)
   - Estimated savings if Unbloat had folded bulky payloads (conservative 80% fold)
+
+Supported local transcript sources, auto-detected per record:
+  - Claude Code JSONL (~/.claude/projects/**/*.jsonl)
+  - Google Antigravity step transcripts
+    (~/.gemini/antigravity*/brain/*/.system_generated/logs/chunks/transcript/*.jsonl)
+  - Codex CLI rollout JSONL (~/.codex/sessions/**/*.jsonl)
+  - Hermes state.db (SQLite `messages` table)
+  - Generic {"role", "content", "timestamp"} JSONL
 
 Never sends data over the network and never prints raw transcript contents.
 """
@@ -13,7 +20,7 @@ Never sends data over the network and never prints raw transcript contents.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -34,6 +41,34 @@ class BloatItem:
     replay_tokens: int
 
 
+@dataclass
+class _Record:
+    """One normalized transcript record, independent of which agent wrote it."""
+
+    role: str  # "user" | "assistant" | "tool" | "system"
+    items: list[tuple[str, str]] = field(default_factory=list)
+    ts: float | None = None
+    usage: dict[str, Any] | None = None
+    # True when this record marks an API request boundary (Antigravity model steps).
+    step_boundary: bool = False
+
+
+@dataclass
+class _Turn:
+    ts: float | None
+    items: list[tuple[str, str]]
+    reported_prefix: int
+
+
+def _as_int(value: Any) -> int:
+    if value is None or isinstance(value, bool):
+        return 0
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _parse_timestamp(raw: Any) -> float | None:
     if raw is None:
         return None
@@ -50,64 +85,500 @@ def _parse_timestamp(raw: Any) -> float | None:
     return None
 
 
-def _extract_turn_items(entry: dict[str, Any]) -> tuple[str | None, list[tuple[str, str]], dict[str, Any] | None]:
-    """Extract `(role, [(label, text), ...], usage)` from a Claude Code or generic JSONL record."""
-    # Claude Code transcript format: {"type": "user"|"assistant", "message": {"role": ..., "content": ..., "usage": ...}}
-    msg = entry.get("message")
-    if isinstance(msg, dict) and entry.get("type") in ("user", "assistant"):
-        role = str(msg.get("role") or entry.get("type"))
-        content = msg.get("content")
-        usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else None
-    elif "role" in entry and "content" in entry:
-        role = str(entry["role"])
-        content = entry["content"]
-        usage = entry.get("usage") if isinstance(entry.get("usage"), dict) else None
-    else:
-        return None, [], None
+def _stringify(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(value)
 
+
+def _claude_content_items(role: str, content: Any, tool_names: dict[str, str]) -> list[tuple[str, str]]:
     items: list[tuple[str, str]] = []
     if isinstance(content, str):
         if content:
             items.append((f"{role}:message", content))
-    elif isinstance(content, list):
-        for block in content:
-            if not isinstance(block, dict):
+        return items
+    if not isinstance(content, list):
+        return items
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        btype = str(block.get("type", ""))
+        if btype == "tool_result":
+            inner = block.get("content")
+            if isinstance(inner, str):
+                txt = inner
+            elif isinstance(inner, list):
+                txt = "\n".join(
+                    str(c.get("text", "")) for c in inner if isinstance(c, dict) and c.get("type") == "text"
+                )
+            else:
+                txt = _stringify(inner)
+            if txt:
+                tid = str(block.get("tool_use_id", ""))
+                label = tool_names.get(tid) or tid or "anon"
+                items.append((f"tool_result:{label}", txt))
+        elif btype == "tool_use":
+            inp = block.get("input")
+            name = str(block.get("name", "tool"))
+            if inp is not None:
+                items.append((f"tool_use:{name}", _stringify(inp)))
+        elif btype in ("text", "input_text", "output_text"):
+            txt = str(block.get("text", ""))
+            if txt:
+                items.append((f"{role}:text", txt))
+    return items
+
+
+def _normalize_claude_entry(
+    entry: dict[str, Any], tool_names: dict[str, str]
+) -> tuple[str, list[tuple[str, str]], dict[str, Any] | None] | None:
+    msg = entry.get("message")
+    if isinstance(msg, dict) and entry.get("type") in ("user", "assistant"):
+        role = str(msg.get("role") or entry.get("type"))
+        usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else None
+        content = msg.get("content")
+        if isinstance(content, list):
+            for blk in content:
+                if isinstance(blk, dict) and blk.get("type") == "tool_use":
+                    bid = str(blk.get("id", ""))
+                    bname = str(blk.get("name", ""))
+                    if bid and bname:
+                        tool_names[bid] = bname
+        return role, _claude_content_items(role, content, tool_names), usage
+    if "role" in entry and "content" in entry:
+        role = str(entry["role"])
+        usage = entry.get("usage") if isinstance(entry.get("usage"), dict) else None
+        return role, _claude_content_items(role, entry.get("content"), tool_names), usage
+    return None
+
+
+def _normalize_codex_entry(entry: dict[str, Any]) -> _Record | None:
+    """Codex CLI rollout JSONL: {"type": "response_item"|"event_msg", "payload": {...}}."""
+    payload = entry.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    ts = _parse_timestamp(entry.get("timestamp"))
+    etype = str(entry.get("type") or "")
+    ptype = str(payload.get("type") or "")
+
+    if etype == "event_msg":
+        if ptype not in ("token_count", "token_usage"):
+            return None
+        info = payload.get("info") if isinstance(payload.get("info"), dict) else payload
+        last = info.get("last_token_usage")
+        if not isinstance(last, dict):
+            return None
+        total_in = _as_int(last.get("input_tokens"))
+        cached = _as_int(last.get("cached_input_tokens"))
+        if total_in <= 0 and cached <= 0:
+            return None
+        usage = {
+            "input_tokens": max(total_in - cached, 0),
+            "cache_read_input_tokens": cached,
+            "cache_creation_input_tokens": 0,
+        }
+        return _Record(role="assistant", ts=ts, usage=usage)
+
+    if etype != "response_item":
+        return None
+
+    if ptype == "message":
+        role = str(payload.get("role") or "user")
+        if role in ("developer", "system"):
+            role = "system"
+        items: list[tuple[str, str]] = []
+        content = payload.get("content")
+        if isinstance(content, str) and content:
+            items.append((f"{role}:message", content))
+        elif isinstance(content, list):
+            for blk in content:
+                if isinstance(blk, dict):
+                    txt = str(blk.get("text", ""))
+                    if txt:
+                        items.append((f"{role}:text", txt))
+        if not items:
+            return None
+        return _Record(role=role, items=items, ts=ts)
+
+    if ptype == "function_call":
+        args = payload.get("arguments")
+        if args is None:
+            return None
+        return _Record(
+            role="assistant",
+            items=[(f"tool_use:{payload.get('name') or 'tool'}", _stringify(args))],
+            ts=ts,
+        )
+
+    if ptype == "function_call_output":
+        out = payload.get("output")
+        if out is None:
+            return None
+        return _Record(
+            role="tool",
+            items=[(f"tool_result:{payload.get('call_id') or 'anon'}", _stringify(out))],
+            ts=ts,
+        )
+
+    if ptype == "reasoning":
+        summary = payload.get("summary")
+        if isinstance(summary, list):
+            txt = "\n".join(_stringify(s.get("text", s)) if isinstance(s, dict) else _stringify(s) for s in summary)
+        else:
+            txt = _stringify(summary) if summary else ""
+        if not txt:
+            return None
+        return _Record(role="assistant", items=[("assistant:reasoning", txt)], ts=ts)
+    return None
+
+
+def _normalize_antigravity_entry(entry: dict[str, Any]) -> _Record | None:
+    """Antigravity step transcript: {"source", "type", "content", "created_at", ...}.
+
+    MODEL/PLANNER_RESPONSE is one API step and carries real `input_tokens` /
+    `cache_read_tokens`, so it is both the request boundary and the assistant output.
+    MODEL/GENERIC records are the tool results the step produced.
+    """
+    if "source" not in entry or "type" not in entry:
+        return None
+    source = str(entry.get("source") or "")
+    etype = str(entry.get("type") or "")
+    ts = _parse_timestamp(entry.get("created_at") or entry.get("timestamp"))
+
+    if etype == "PLANNER_RESPONSE":
+        items: list[tuple[str, str]] = []
+        thinking = entry.get("thinking")
+        if thinking:
+            items.append(("assistant:thinking", str(thinking)))
+        content = entry.get("content")
+        if isinstance(content, str) and content:
+            items.append(("assistant:text", content))
+        for call in entry.get("tool_calls") or []:
+            if isinstance(call, dict) and call.get("args") is not None:
+                items.append((f"tool_use:{call.get('name') or 'tool'}", _stringify(call.get("args"))))
+        usage = {
+            "input_tokens": _as_int(entry.get("input_tokens")),
+            "cache_read_input_tokens": _as_int(entry.get("cache_read_tokens") or entry.get("cache_read_input_tokens")),
+            "cache_creation_input_tokens": 0,
+        }
+        return _Record(role="assistant", items=items, ts=ts, usage=usage, step_boundary=True)
+
+    if source == "USER_EXPLICIT" or etype == "USER_INPUT":
+        content = entry.get("content")
+        if not content:
+            return None
+        return _Record(role="user", items=[("user:message", _stringify(content))], ts=ts)
+
+    if etype == "GENERIC":
+        content = entry.get("content")
+        if content is None:
+            return None
+        # Antigravity has no tool names on these records; classify by the fields it keeps.
+        if entry.get("exit_code") is not None:
+            label = "command"
+        elif entry.get("truncated_fields") or entry.get("media") or entry.get("error"):
+            label = "file"
+        else:
+            label = "tool"
+        if entry.get("tool_name"):
+            label = str(entry["tool_name"])
+        return _Record(role="tool", items=[(f"tool_result:{label}", _stringify(content))], ts=ts)
+    return None
+
+
+def _records_from_jsonl(path: Path) -> tuple[list[_Record], bool]:
+    """Parse one JSONL file (any supported record shape). Returns (records, saw_antigravity)."""
+    records: list[_Record] = []
+    tool_names: dict[str, str] = {}
+    saw_antigravity = False
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw_line in fh:
+            raw_line = raw_line.strip()
+            if not raw_line:
                 continue
-            btype = str(block.get("type", ""))
-            if btype == "tool_result":
-                inner = block.get("content")
-                if isinstance(inner, str):
-                    txt = inner
-                elif isinstance(inner, list):
-                    txt = "\n".join(
-                        str(c.get("text", "")) for c in inner if isinstance(c, dict) and c.get("type") == "text"
-                    )
+            try:
+                entry = json.loads(raw_line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+
+            ag = _normalize_antigravity_entry(entry)
+            if ag is not None:
+                saw_antigravity = True
+                records.append(ag)
+                continue
+            if "source" in entry and "type" in entry:
+                saw_antigravity = True
+                continue
+
+            codex_payload = entry.get("payload")
+            if isinstance(codex_payload, dict) and entry.get("type") in ("response_item", "event_msg"):
+                codex = _normalize_codex_entry(entry)
+                if codex is not None:
+                    records.append(codex)
+                continue
+
+            claude = _normalize_claude_entry(entry, tool_names)
+            if claude is None:
+                continue
+            role, items, usage = claude
+            if not items and not usage:
+                continue
+            records.append(_Record(role=role, items=items, ts=_parse_timestamp(entry.get("timestamp")), usage=usage))
+    return records, saw_antigravity
+
+
+def _is_sqlite_file(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            return fh.read(16) == b"SQLite format 3\x00"
+    except OSError:
+        return False
+
+
+def _records_from_hermes_db(path: Path) -> list[tuple[str, list[_Record]]]:
+    """Read Hermes `state.db` (messages table) offline. Returns one record list per session."""
+    import sqlite3
+
+    try:
+        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return []
+    try:
+        tables = {row[0] for row in con.execute("select name from sqlite_master where type='table'")}
+        if "messages" not in tables:
+            return []
+        cols = {row[1] for row in con.execute("pragma table_info(messages)")}
+        if not {"session_id", "role", "content"} <= cols:
+            return []
+        wanted = [c for c in ("session_id", "id", "role", "content", "tool_name", "tool_calls", "timestamp") if c in cols]
+        order = "message_id" if "message_id" in cols else ("id" if "id" in cols else "rowid")
+        query = f"select {', '.join(wanted)} from messages order by session_id, {order}"
+        sessions: dict[str, list[_Record]] = {}
+        for row in con.execute(query):
+            data = dict(zip(wanted, row))
+            role = str(data.get("role") or "")
+            if role not in ("user", "assistant", "tool", "system"):
+                continue
+            sid = str(data.get("session_id") or "hermes")
+            ts = _parse_timestamp(data.get("timestamp"))
+            items: list[tuple[str, str]] = []
+            content = data.get("content")
+            if content:
+                if role == "tool":
+                    items.append((f"tool_result:{data.get('tool_name') or 'tool'}", _stringify(content)))
                 else:
-                    txt = json.dumps(inner, ensure_ascii=False) if inner is not None else ""
-                if txt:
-                    tid = str(block.get("tool_use_id", ""))
-                    items.append((f"tool_result:{tid or 'anon'}", txt))
-            elif btype == "tool_use":
-                inp = block.get("input")
-                name = str(block.get("name", "tool"))
-                if inp is not None:
-                    txt = json.dumps(inp, ensure_ascii=False)
-                    items.append((f"tool_use:{name}", txt))
-            elif btype == "text":
-                txt = str(block.get("text", ""))
-                if txt:
-                    items.append((f"{role}:text", txt))
-    return role, items, usage
+                    items.append((f"{role}:message", _stringify(content)))
+            calls = data.get("tool_calls")
+            if calls:
+                parsed = calls
+                if isinstance(calls, str):
+                    try:
+                        parsed = json.loads(calls)
+                    except json.JSONDecodeError:
+                        parsed = None
+                if isinstance(parsed, list):
+                    for call in parsed:
+                        if not isinstance(call, dict):
+                            continue
+                        fn = call.get("function") if isinstance(call.get("function"), dict) else call
+                        name = fn.get("name") or "tool"
+                        args = fn.get("arguments")
+                        if args is not None:
+                            items.append((f"tool_use:{name}", _stringify(args)))
+            if not items:
+                continue
+            sessions.setdefault(sid, []).append(_Record(role=role, items=items, ts=ts))
+        return list(sessions.items())
+    except sqlite3.Error:
+        return []
+    finally:
+        con.close()
+
+
+def _antigravity_conversation_id(path: Path) -> tuple[str, str] | None:
+    """Identify an Antigravity transcript file: ("chunks"|"flat", conversation_id)."""
+    name = path.name
+    parts = path.parts
+    if "transcript_full" in name or "transcript_full" in parts:
+        return None
+    for i, part in enumerate(parts):
+        if part == "transcript" and i >= 4 and parts[i - 1] == "chunks" and parts[i - 2] == "logs":
+            return "chunks", parts[i - 4]
+    if name in ("transcript.jsonl",):
+        # Older layout: one flat file per conversation under .system_generated/logs/.
+        for i, part in enumerate(parts):
+            if part == ".system_generated" and i >= 1:
+                return "flat", parts[i - 1]
+    return None
+
+
+def _load_sessions(path: Path) -> list[tuple[str, list[_Record]]]:
+    """Return [(session_label, records), ...] for one file or directory source."""
+    if path.is_dir():
+        # transcript_full mirrors the same steps as transcript; reading both double counts.
+        files = sorted(p for p in path.rglob("*.jsonl") if p.is_file() and "transcript_full" not in p.parts)
+        if not files:
+            return []
+        out: list[tuple[str, list[_Record]]] = []
+        # Antigravity stores one conversation as numbered chunk files in one directory, so
+        # files sharing a conversation id are merged into one session. When both layouts exist
+        # for the same conversation the chunk files win; the flat file is the same steps again.
+        ag_groups: dict[str, dict[str, list[Path]]] = {}
+        rest: list[Path] = []
+        for f in files:
+            ident = _antigravity_conversation_id(f)
+            if ident:
+                kind, conv_id = ident
+                ag_groups.setdefault(conv_id, {"chunks": [], "flat": []})[kind].append(f)
+            else:
+                rest.append(f)
+        for conv_id, kinds in ag_groups.items():
+            group = kinds["chunks"] or kinds["flat"]
+            recs: list[_Record] = []
+            for f in sorted(group):
+                got, _ = _records_from_jsonl(f)
+                recs.extend(got)
+            if recs:
+                out.append((f"{conv_id[:8]}.antigravity", recs))
+        for f in rest:
+            recs, _ = _records_from_jsonl(f)
+            if recs:
+                out.append((f.name, recs))
+        return out
+
+    if _is_sqlite_file(path):
+        return [(f"{sid[:8]}.hermes", recs) for sid, recs in _records_from_hermes_db(path) if recs]
+
+    recs, saw_antigravity = _records_from_jsonl(path)
+    if not recs:
+        return []
+    ident = _antigravity_conversation_id(path) if saw_antigravity else None
+    conv_id = ident[1] if ident else None
+    label = f"{conv_id[:8]}.antigravity" if conv_id else path.name
+    return [(label, recs)]
+
+
+def _build_turns(records: list[_Record], ttl_s: float) -> tuple[list[_Turn], int, int, int]:
+    """Fold normalized records into API-request turns plus cache accounting."""
+    turns: list[_Turn] = []
+    pending: list[tuple[str, str]] = []
+    pending_prefix = 0
+    # Sessions that expose API step boundaries (Antigravity) close a turn per request;
+    # user-message formats (Claude Code, Codex, Hermes) close a turn per new user input.
+    step_mode = any(rec.step_boundary for rec in records)
+    thrash = 0
+    cache_writes = 0
+    cache_reads = 0
+    prev_ts: float | None = None
+    prev_input_est = 0
+
+    for rec in records:
+        reported_prefix = 0
+        if rec.usage:
+            cw = _as_int(rec.usage.get("cache_creation_input_tokens"))
+            cr = _as_int(rec.usage.get("cache_read_input_tokens"))
+            cache_writes += cw
+            cache_reads += cr
+            # Server-reported prompt size for THIS request: the only non-guessed
+            # number for "how big was the prefix". Used as the billing baseline.
+            reported_prefix = _as_int(rec.usage.get("input_tokens")) + cw + cr
+            if prev_ts is not None and rec.ts is not None and (rec.ts - prev_ts) < ttl_s:
+                if prev_input_est > 2000 and cw > 1500 and cr < prev_input_est * 0.5:
+                    thrash += 1
+            if reported_prefix > 0:
+                prev_input_est = reported_prefix
+        if rec.ts is not None:
+            prev_ts = rec.ts
+
+        # Antigravity step: the accumulated material IS this request's prompt, and the
+        # step's own output becomes prefix material for the next request.
+        if rec.step_boundary and reported_prefix > 0:
+            turns.append(_Turn(ts=rec.ts, items=pending, reported_prefix=reported_prefix))
+            pending = list(rec.items)
+            pending_prefix = 0
+            continue
+
+        if step_mode and not rec.step_boundary:
+            pending.extend(rec.items)
+            pending_prefix = max(pending_prefix, reported_prefix)
+            continue
+
+        if rec.role in ("assistant", "system"):
+            pending.extend(rec.items)
+            # Claude Code puts usage on the assistant entry, so its provider-reported
+            # prefix has to travel to the next user turn; dropping it made the
+            # "trust the reported prefix" branch never fire for that format.
+            pending_prefix = max(pending_prefix, reported_prefix)
+            continue
+        if rec.role == "tool":
+            pending.extend(rec.items)
+            continue
+
+        # role == "user": a transcript line is not an API request, this one is.
+        merged = pending + rec.items
+        if not merged and not rec.usage:
+            continue
+        turns.append(_Turn(ts=rec.ts, items=merged, reported_prefix=max(reported_prefix, pending_prefix)))
+        pending = []
+        pending_prefix = 0
+
+    return turns, thrash, cache_writes, cache_reads
 
 
 def discover_default_transcripts(limit: int = 25) -> list[Path]:
-    """Find the most recent Claude Code JSONL session transcripts, if present."""
-    base = Path.home() / ".claude" / "projects"
-    if not base.exists():
-        return []
-    files = [p for p in base.rglob("*.jsonl") if p.is_file()]
-    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    return files[:limit]
+    """Find recent local agent transcripts from every supported agent that is installed."""
+    home = Path.home()
+    found: list[Path] = []
+
+    claude = home / ".claude" / "projects"
+    if claude.is_dir():
+        found.extend(p for p in claude.rglob("*.jsonl") if p.is_file())
+
+    for brain in home.glob(".gemini/antigravity*/brain"):
+        try:
+            conversations = [d for d in brain.iterdir() if d.is_dir()]
+        except OSError:
+            continue
+        for conv in conversations:
+            transcript = conv / ".system_generated" / "logs" / "chunks" / "transcript"
+            if transcript.is_dir() and any(transcript.glob("*.jsonl")):
+                found.append(transcript)
+
+    codex = home / ".codex" / "sessions"
+    if codex.is_dir():
+        found.extend(p for p in codex.rglob("*.jsonl") if p.is_file())
+
+    for db in (
+        home / "AppData" / "Local" / "hermes" / "state.db",
+        home / ".local" / "share" / "hermes" / "state.db",
+        home / ".hermes" / "state.db",
+    ):
+        if db.is_file():
+            found.append(db)
+
+    def _mtime(p: Path) -> float:
+        if p.is_file():
+            try:
+                return p.stat().st_mtime
+            except OSError:
+                return 0.0
+        newest = 0.0
+        for f in p.glob("*.jsonl"):
+            try:
+                newest = max(newest, f.stat().st_mtime)
+            except OSError:
+                continue
+        return newest
+
+    found.sort(key=_mtime, reverse=True)
+    return found[:limit]
 
 
 def audit_transcripts(
@@ -116,7 +587,7 @@ def audit_transcripts(
     threshold_tokens: int = 400,
     top_n: int = 5,
 ) -> dict[str, Any]:
-    """Audit one or more JSONL transcript files and return structured bloat metrics."""
+    """Audit transcript files, directories or Hermes state.db files; return bloat metrics."""
     if provider not in PRICING_PRESETS:
         raise ValueError(f"Unknown provider '{provider}'. Choose from: {', '.join(PRICING_PRESETS)}")
     pricing = PRICING_PRESETS[provider]
@@ -138,118 +609,49 @@ def audit_transcripts(
     all_bombs: list[BloatItem] = []
 
     for path in paths:
-        if not path.exists() or not path.is_file():
+        if not path.exists():
             continue
-        turns: list[tuple[float | None, list[tuple[str, int]], int]] = []
-        tool_id_names: dict[str, str] = {}
-        prev_ts: float | None = None
-        prev_input_est = 0
-        pending_assistant: list[tuple[str, int]] = []
-        pending_prefix = 0
+        for session_label, records in _load_sessions(path):
+            turns, thrash, cw, cr = _build_turns(records, ttl_s)
+            hot_cache_thrash_events += thrash
+            reported_cache_writes += cw
+            reported_cache_reads += cr
+            if not turns:
+                continue
 
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            for raw_line in fh:
-                raw_line = raw_line.strip()
-                if not raw_line:
-                    continue
-                try:
-                    entry = json.loads(raw_line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(entry, dict):
-                    continue
-
-                # Map tool_use_id -> tool name for nicer labels without exposing content.
-                msg = entry.get("message")
-                if isinstance(msg, dict) and isinstance(msg.get("content"), list):
-                    for blk in msg["content"]:
-                        if isinstance(blk, dict) and blk.get("type") == "tool_use":
-                            bid = str(blk.get("id", ""))
-                            bname = str(blk.get("name", ""))
-                            if bid and bname:
-                                tool_id_names[bid] = bname
-
-                role, items, usage = _extract_turn_items(entry)
-                if not items:
-                    continue
-
-                ts = _parse_timestamp(entry.get("timestamp"))
-                reported_prefix = 0
-                if usage:
-                    cw = int(usage.get("cache_creation_input_tokens") or 0)
-                    cr = int(usage.get("cache_read_input_tokens") or 0)
-                    reported_cache_writes += cw
-                    reported_cache_reads += cr
-                    # Server-reported prompt size for THIS request: the only non-guessed
-                    # number for "how big was the prefix". Used as the billing baseline.
-                    reported_prefix = int(usage.get("input_tokens") or 0) + cw + cr
-                    if prev_ts is not None and ts is not None and (ts - prev_ts) < ttl_s:
-                        if prev_input_est > 2000 and cw > 1500 and cr < prev_input_est * 0.5:
-                            hot_cache_thrash_events += 1
-                    if reported_prefix > 0:
-                        prev_input_est = reported_prefix
-
-                if ts is not None:
-                    prev_ts = ts
-
-                counted: list[tuple[str, int]] = []
-                for label, txt in items:
-                    if label.startswith("tool_result:"):
-                        tid = label.split(":", 1)[1]
-                        if tid in tool_id_names:
-                            label = f"tool_result:{tool_id_names[tid]}"
-                    counted.append((label, count_tokens(txt)))
-
-                # A transcript line is not an API request. Assistant lines are the RESPONSE
-                # to the previous request: they become prefix material for the next one.
-                # Counting them as turns doubled `remaining_turns` and inflated replay ~2x.
-                if role == "assistant":
-                    pending_assistant.extend(counted)
-                    # Claude Code puts usage on the assistant entry, so its provider-reported
-                    # prefix has to travel to the next user turn; dropping it made the
-                    # "trust the reported prefix" branch never fire for that format.
-                    pending_prefix = max(pending_prefix, reported_prefix)
-                    continue
-                merged = pending_assistant + counted
-                pending_assistant = []
-                turns.append((ts, merged, max(reported_prefix, pending_prefix)))
-                pending_prefix = 0
-
-        if not turns:
-            continue
-
-        sessions_audited += 1
-        n_turns = len(turns)
-        total_turns += n_turns
-        running_prefix = 0
-        for idx, (_ts, counted, reported_prefix) in enumerate(turns):
-            remaining = n_turns - idx
-            # The provider told us how big the prefix really was; trust it over our own
-            # token sum when it is larger (delta digests, system prompt, tool schemas).
-            # `reported_prefix` already includes THIS turn's content, so adding the items on
-            # top of it counted the turn twice (2006 instead of 2000 for two 1000-token turns).
-            counted_sum = sum(tok for _, tok in counted)
-            if reported_prefix:
-                running_prefix = max(running_prefix + counted_sum, reported_prefix)
-            else:
-                running_prefix += counted_sum
-            for label, tok in counted:
-                if tok >= threshold_tokens:
-                    replay = tok * remaining
-                    folded_est = min(tok, max(MIN_FOLDED_DIGEST_TOKENS, int(tok * CONSERVATIVE_FOLD_KEEP_RATIO)))
-                    saved_replay = max(0, (tok - folded_est) * remaining)
-                    total_foldable_replay += replay
-                    total_estimated_saved_replay += saved_replay
-                    all_bombs.append(
-                        BloatItem(
-                            session=path.name,
-                            label=label,
-                            tokens=tok,
-                            remaining_turns=remaining,
-                            replay_tokens=replay,
+            sessions_audited += 1
+            n_turns = len(turns)
+            total_turns += n_turns
+            running_prefix = 0
+            for idx, turn in enumerate(turns):
+                remaining = n_turns - idx
+                counted = [(label, count_tokens(txt)) for label, txt in turn.items]
+                # The provider told us how big the prefix really was; trust it over our own
+                # token sum when it is larger (delta digests, system prompt, tool schemas).
+                # `reported_prefix` already includes THIS turn's content, so adding the items on
+                # top of it counted the turn twice (2006 instead of 2000 for two 1000-token turns).
+                counted_sum = sum(tok for _, tok in counted)
+                if turn.reported_prefix:
+                    running_prefix = max(running_prefix + counted_sum, turn.reported_prefix)
+                else:
+                    running_prefix += counted_sum
+                for label, tok in counted:
+                    if tok >= threshold_tokens:
+                        replay = tok * remaining
+                        folded_est = min(tok, max(MIN_FOLDED_DIGEST_TOKENS, int(tok * CONSERVATIVE_FOLD_KEEP_RATIO)))
+                        saved_replay = max(0, (tok - folded_est) * remaining)
+                        total_foldable_replay += replay
+                        total_estimated_saved_replay += saved_replay
+                        all_bombs.append(
+                            BloatItem(
+                                session=session_label,
+                                label=label,
+                                tokens=tok,
+                                remaining_turns=remaining,
+                                replay_tokens=replay,
+                            )
                         )
-                    )
-            total_cumulative_replay += running_prefix
+                total_cumulative_replay += running_prefix
 
     all_bombs.sort(key=lambda b: b.replay_tokens, reverse=True)
     top_bombs = [
@@ -300,8 +702,9 @@ def format_audit_report(report: dict[str, Any]) -> str:
     """Render a crisp, shareable terminal audit report (no raw content exposed)."""
     if report["sessions_audited"] == 0:
         return (
-            "Unbloat Audit: no readable JSONL transcripts found.\n"
-            "Pass one or more files/directories explicitly, e.g.: `unbloat audit ~/.claude/projects`"
+            "Unbloat Audit: no readable JSONL/SQLite transcripts found.\n"
+            "Pass one or more files/directories explicitly, e.g.: `unbloat audit ~/.claude/projects`\n"
+            "Supported: Claude Code, Antigravity, Codex CLI, Hermes state.db, generic {role, content} JSONL"
         )
 
     lines = [
