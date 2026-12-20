@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render the README measurement plates in docs/assets/.
 
-Design direction: DESIGN.md (paper, ink, one accent, hairlines instead of cards).
+Design: paper and ink tones, one accent colour for the Unbloat row, hairlines instead of cards.
 Every number is read from benchmarks/results/*.json or computed by calling the library
 live; nothing is hand-typed. Each plate reports how many lines it had to clip, so a
 caption can never claim more than the image shows.
@@ -31,7 +31,7 @@ from unbloat.audit import audit_transcripts, format_audit_report  # noqa: E402
 from unbloat.tokenizer import count_tokens  # noqa: E402
 from unbloat.vault import UnbloatVault  # noqa: E402
 
-# Palette. Two core tones, one accent, one warning. See DESIGN.md.
+# Palette. Two core tones, one accent (Unbloat row), one warning (dropped evidence).
 PAPER = (244, 242, 236)
 INK = (22, 24, 29)
 MUTED = (74, 79, 90)
