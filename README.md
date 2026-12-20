@@ -594,6 +594,11 @@ python benchmarks/generate_assets.py                    # re-render the four REA
 
 ## What's new
 
+**0.9.2** makes `unbloat audit` read four agents instead of one: Claude Code, Google Antigravity
+(real per-step token counts), Codex CLI rollouts, and Hermes `state.db`, auto-detected per record
+and discovered without arguments. Antigravity closes a turn per model step, so its replay numbers
+are anchored to the provider's own prompt size instead of a tokenizer estimate.
+
 **0.9.1** fixes 23 findings from a third independent audit, each with a regression test:
 `fold_file` no longer translates CRLF, the vault lock can no longer be stolen by a stale
 reclaim, `search` rejects catastrophic regexes instead of hanging, `prune` keeps slots a branch

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.2
 
 - **`unbloat audit` reads four agents, not one.** Format is auto-detected per record: Claude Code
   JSONL, Google Antigravity step transcripts (`PLANNER_RESPONSE` / `GENERIC`, with the provider's
