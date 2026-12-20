@@ -16,11 +16,13 @@ from pathlib import Path
 from typing import Any
 
 _LOG_LINE_RE = re.compile(
-    r"(\b(?:ERROR|CRITICAL|FATAL|WARN|WARNING|INFO|DEBUG|TRACE|FAIL|FAILED|PANIC)\b"
-    r"|Traceback \(most recent call last\)"
+    # Case-insensitive only for the level words and Traceback; the CamelCase class check
+    # stays case-sensitive, otherwise `default`/`fault` in ordinary prose matched it and a
+    # markdown config doc was classified as a log.
+    r"((?i:\b(?:ERROR|CRITICAL|FATAL|WARN|WARNING|INFO|DEBUG|TRACE|FAIL|FAILED|PANIC)\b)"
+    r"|(?i:Traceback \(most recent call last\))"
     r"|\b(?:[A-Z][A-Za-z0-9_]*(?:Error|Exception|Fault))\b"
-    r"|\bHTTP/\d\.\d\"\s+[45]\d{2}\b)",
-    re.IGNORECASE,
+    r"|(?i:\bHTTP/\d\.\d\"\s+[45]\d{2}\b))"
 )
 _SEVERE_LOG_RE = re.compile(
     r"(\b(?:ERROR|CRITICAL|FATAL|FAIL|FAILED|PANIC)\b"
@@ -108,11 +110,15 @@ def _looks_like_diff(text: str) -> bool:
 
 _TEST_VERDICT_RE = re.compile(
     r"(^={3,}.*\b\d+ (?:failed|passed|error)\b.*={3,}$"
-    r"|^\s*\d+ (?:passed|failed)(?:, \d+ (?:failed|passed|skipped|error))* in [\d.]+s"
-    r"|^\s*Test Files\s+\d+|^\s*Tests:\s+\d+"
-    r"|^\s*ok\s+\S+\s+[\d.]+s"
-    r"|^\s*--- FAIL: \S+"
-    r"|^\s*test result: (?:ok|FAILED)\.)",
+    r"|^={3,}.*\b(?:failed|passed)\b.*={3,}$"
+    # pytest prints "4 passed, 2 warnings in 0.11s" and "1 failed, 4 passed, 1 xfailed in ...";
+    # only allowing failed/passed/skipped/error tokens made ordinary runs classify as a
+    # document or a log.
+    r"|^[ \t]*\d+ (?:passed|failed)(?:, \d+ \w+)* in [\d.]+s"
+    r"|^[ \t]*Test Files\s+\d+|^[ \t]*Tests:\s+\d+"
+    r"|^[ \t]*ok\s+\S+\s+[\d.]+s"
+    r"|^[ \t]*--- FAIL: \S+"
+    r"|^[ \t]*test result: (?:ok|FAILED)\.)",
     re.MULTILINE,
 )
 _TEST_DETAIL_RE = re.compile(r"^\s*E\s+\w*(?:Error|Exception|assert)\b|^\s*\[?ERROR\]?\s", re.MULTILINE)
@@ -138,18 +144,21 @@ def detect_content_type(text: str, source_hint: str = "") -> str:
     ext = Path(source_hint).suffix.lower() if source_hint else ""
     stripped = text.lstrip()
 
-    if ext == ".py":
-        return "python"
-    if ext in {".csv", ".tsv"}:
-        return "table"
-    if ext == ".json" or (stripped.startswith(("{", "[")) and _looks_like_json(stripped)):
-        return "json"
-    # Content wins over extension for patch/pytest artefacts: both are commonly saved
-    # as .txt/.out/.log and a diff must never be outlined as source code.
+    # Content wins over extension for patch/pytest artefacts: a diff saved as `patch.py`
+    # must never be outlined as source code, and a log saved as `response.json` is not JSON.
     if _looks_like_diff(text):
         return "diff"
     if _looks_like_test_report(text):
         return "testreport"
+    if ext == ".py":
+        return "python"
+    if ext in {".csv", ".tsv"}:
+        return "table"
+    if ext == ".json":
+        if _looks_like_json(stripped):
+            return "json"
+    elif stripped.startswith(("{", "[")) and _looks_like_json(stripped):
+        return "json"
     if ext in {".log", ".out", ".err"}:
         return "log"
     if ext in _CODE_EXTENSIONS:
@@ -361,12 +370,24 @@ def _notable_code_anchors(lines: list[str], max_items: int = 8) -> list[str]:
     return ["Notable Anchors: " + ", ".join(parts)]
 
 
+def _ast_lines_overflow(text: str, lines: list[str]) -> bool:
+    """True when `ast` sees more lines than the vault does (lone \\r, form feeds, U+2028)."""
+    if len(text.splitlines()) == len(lines):
+        return False
+    return True
+
+
 def _digest_python(text: str, lines: list[str], max_items: int) -> list[str]:
     out: list[str] = []
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError):
         # ValueError: "source code string cannot contain null bytes" (Python 3.10/3.11)
+        return _digest_generic_code(lines, max_items)
+    # `ast` counts a lone \r as a line break while the vault splits on \n only, so every
+    # node.lineno can exceed len(lines) and the digest crashed with IndexError on
+    # CR-only payloads (old Mac exports, progress bars). Ast spans are unusable there.
+    if _ast_lines_overflow(text, lines):
         return _digest_generic_code(lines, max_items)
 
     imports: list[str] = []
@@ -423,11 +444,11 @@ def _digest_python(text: str, lines: list[str], max_items: int) -> list[str]:
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id.isupper():
-                    val_preview = lines[node.lineno - 1].strip()[:80]
+                    val_preview = lines[min(max(1, node.lineno), len(lines)) - 1].strip()[:80]
                     entries.append((f"  [L{node.lineno}] const {val_preview}", None))
         elif isinstance(node, ast.AnnAssign) and node.value is not None:
             if isinstance(node.target, ast.Name) and node.target.id.isupper():
-                val_preview = lines[node.lineno - 1].strip()[:80]
+                val_preview = lines[min(max(1, node.lineno), len(lines)) - 1].strip()[:80]
                 entries.append((f"  [L{node.lineno}] const {val_preview}", None))
 
     symbols = _collapse_numbered_symbols(entries)
@@ -522,18 +543,18 @@ def _digest_log(lines: list[str], max_items: int) -> list[str]:
         if _SEVERE_LOG_RE.search(line):
             norm = _normalize_log_signature(line)
             severe_groups.setdefault(norm, []).append(idx)
-            severe_samples.setdefault(norm, line.strip()[:115])
+            severe_samples.setdefault(norm, _sample_line(line, 115))
         elif _WARN_LOG_RE.search(line):
             norm = _normalize_log_signature(line)
             warn_groups.setdefault(norm, []).append(idx)
-            warn_samples.setdefault(norm, line.strip()[:105])
+            warn_samples.setdefault(norm, _sample_line(line, 105))
 
     counts_str = ", ".join(f"{k}={v}" for k, v in level_counts.most_common()) or "unstructured output"
     out.append(f"Log Telemetry ({len(lines)} lines): {counts_str}")
 
     if severe_groups:
         out.append("Error / Failure Hotspots (deduplicated with exact line coords):")
-        budget = max(8, (max_items * 2) // 3)
+        budget = max(0, (max_items * 2) // 3)
         for sig, locs in list(severe_groups.items())[:budget]:
             loc_str = _format_line_locs(locs)
             out.append(f"  {loc_str} {severe_samples[sig]}")
@@ -703,11 +724,34 @@ def _digest_testreport(lines: list[str], max_items: int) -> list[str]:
 
 
 def _normalize_log_signature(line: str) -> str:
-    # Strip timestamps, hex addresses, UUIDs, and volatile numbers to group identical errors.
+    """Normalise a log line into a grouping key.
+
+    Volatile identifiers must go, not just timestamps: 120 rollback errors differing only
+    in `tx=NNN` used to produce 21 "unique" hotspots under a header that claimed they were
+    deduplicated. The tail is preserved too, because a fixed 95-char prefix merged two
+    different errors whose distinguishing detail sat past the cut.
+    """
     s = re.sub(r"\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?Z?", "<TS>", line.strip())
     s = re.sub(r"0x[0-9a-fA-F]+", "<HEX>", s)
     s = re.sub(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "<UUID>", s)
-    return s[:95]
+    s = re.sub(r"\b\d+(?:[._:]\d+)*\b", "<N>", s)
+    if len(s) <= 140:
+        return s
+    return f"{s[:92]}\u2026{s[-46:]}"
+
+
+def _sample_line(line: str, width: int) -> str:
+    """Trim a long log line to `width` chars keeping both ends (head + tail).
+
+    A plain prefix cut hid the discriminating field of the second error class (the cause
+    often sits at the end of the line: `DEFINITIVE_CAUSE=...`).
+    """
+    s = line.strip()
+    if len(s) <= width:
+        return s
+    head = max(20, (width * 3) // 5)
+    tail = max(10, width - head - 1)
+    return f"{s[:head]}\u2026{s[-tail:]}"
 
 
 def _format_line_locs(locs: list[int]) -> str:
@@ -1039,17 +1083,20 @@ def _digest_table(text: str, lines: list[str], max_items: int) -> list[str]:
         ]
     else:
         import csv as _csv
+        import io as _io
 
         delim = "\t" if kind == "tsv" else ","
         raw_rows = []
-        for idx, ln in enumerate(lines, start=1):
-            if not ln.strip():
-                continue
-            try:
-                parsed = next(_csv.reader([ln], delimiter=delim))
-            except Exception:
-                parsed = ln.split(delim)
-            raw_rows.append((idx, [c.strip() for c in parsed]))
+        # Parse the whole text, not line by line: a quoted field containing a newline is
+        # one record, and the per-line parser counted its continuation as a row.
+        reader = _csv.reader(_io.StringIO(text), delimiter=delim)
+        try:
+            for fields in reader:
+                if not any(f.strip() for f in fields):
+                    continue
+                raw_rows.append((reader.line_num, [c.strip() for c in fields]))
+        except _csv.Error:
+            raw_rows = []
 
     if not raw_rows:
         return _head_tail_anchors(lines)

@@ -145,6 +145,7 @@ def audit_transcripts(
         prev_ts: float | None = None
         prev_input_est = 0
         pending_assistant: list[tuple[str, int]] = []
+        pending_prefix = 0
 
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             for raw_line in fh:
@@ -204,10 +205,15 @@ def audit_transcripts(
                 # Counting them as turns doubled `remaining_turns` and inflated replay ~2x.
                 if role == "assistant":
                     pending_assistant.extend(counted)
+                    # Claude Code puts usage on the assistant entry, so its provider-reported
+                    # prefix has to travel to the next user turn; dropping it made the
+                    # "trust the reported prefix" branch never fire for that format.
+                    pending_prefix = max(pending_prefix, reported_prefix)
                     continue
                 merged = pending_assistant + counted
                 pending_assistant = []
-                turns.append((ts, merged, reported_prefix))
+                turns.append((ts, merged, max(reported_prefix, pending_prefix)))
+                pending_prefix = 0
 
         if not turns:
             continue
@@ -220,10 +226,14 @@ def audit_transcripts(
             remaining = n_turns - idx
             # The provider told us how big the prefix really was; trust it over our own
             # token sum when it is larger (delta digests, system prompt, tool schemas).
+            # `reported_prefix` already includes THIS turn's content, so adding the items on
+            # top of it counted the turn twice (2006 instead of 2000 for two 1000-token turns).
+            counted_sum = sum(tok for _, tok in counted)
             if reported_prefix:
-                running_prefix = max(running_prefix, reported_prefix)
+                running_prefix = max(running_prefix + counted_sum, reported_prefix)
+            else:
+                running_prefix += counted_sum
             for label, tok in counted:
-                running_prefix += tok
                 if tok >= threshold_tokens:
                     replay = tok * remaining
                     folded_est = min(tok, max(MIN_FOLDED_DIGEST_TOKENS, int(tok * CONSERVATIVE_FOLD_KEEP_RATIO)))

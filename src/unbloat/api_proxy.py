@@ -25,6 +25,7 @@ Security & streaming:
 from __future__ import annotations
 
 import copy
+import gzip
 import hashlib
 import json
 import threading
@@ -43,6 +44,23 @@ DEFAULT_API_PROXY_HOST = "127.0.0.1"
 DEFAULT_API_PROXY_PORT = 8787
 DEFAULT_API_PROXY_THRESHOLD = 400
 DEFAULT_API_PROXY_TTL = 300
+
+MAX_PROXY_BODY_BYTES = 64 * 1024 * 1024  # refuse absurd Content-Length instead of buffering it
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Relay 3xx instead of following it.
+
+    The default handler followed a redirect with a GET to whatever host the upstream named
+    while replaying the caller's Authorization / x-api-key headers, leaking the key to a
+    third origin. A 3xx now surfaces as HTTPError and is passed through verbatim.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect())
 
 _HOP_BY_HOP = frozenset({
     "connection",
@@ -306,7 +324,7 @@ class APIProxyState:
                     oldest = min(self._last_seen, key=self._last_seen.get) if self._last_seen else None
                     if oldest is not None and oldest != session_key:
                         self._sticky_digests.pop(oldest, None)
-                    self._last_seen.pop(oldest, None) if oldest else None
+                        self._last_seen.pop(oldest, None)
                 self._sticky_digests[session_key] = entry
             return entry
 
@@ -383,7 +401,11 @@ def create_api_proxy_server(
                     try:
                         size = int(size_txt, 16)
                     except ValueError:
-                        break
+                        # A bad size line used to return the partial body while the rest of
+                        # the chunked stream stayed in rfile, where HTTP/1.1 keep-alive parsed
+                        # it as the next request line.
+                        self.close_connection = True
+                        raise ValueError("malformed chunked request body")
                     if size == 0:
                         while True:
                             trailer = self.rfile.readline(65537)
@@ -393,11 +415,15 @@ def create_api_proxy_server(
                     chunks.append(self.rfile.read(size))
                     self.rfile.read(2)  # trailing CRLF
                 return b"".join(chunks)
+            body_len = 0
             try:
                 content_len = int(self.headers.get("Content-Length") or "0")
             except ValueError:
                 content_len = 0
-            return self.rfile.read(content_len) if content_len > 0 else b""
+            if content_len > MAX_PROXY_BODY_BYTES:
+                raise ValueError(f"request body above the {MAX_PROXY_BODY_BYTES} byte proxy ceiling")
+            body_len = content_len
+            return self.rfile.read(body_len) if body_len > 0 else b""
 
         def _send_json(self, code: int, obj: dict[str, Any]) -> None:
             raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -420,9 +446,26 @@ def create_api_proxy_server(
                 self._send_json(200, state.stats())
                 return
 
-            body = self._read_request_body()
+            try:
+                body = self._read_request_body()
+            except ValueError as exc:
+                self.close_connection = True
+                self._send_json(413, {"error": f"Unbloat upstream proxy error: {exc}"})
+                return
             folded_count = 0
             saved_tokens = 0
+            # Clients that compress request bodies (some SDKs and proxies send
+            # Content-Encoding: gzip) used to sail through unparsed: json.loads threw, the
+            # error was swallowed, and folding silently no-oped on every request.
+            decompressed = False
+            if body:
+                encoding = (self.headers.get("Content-Encoding") or "").lower()
+                if "gzip" in encoding:
+                    try:
+                        body = gzip.decompress(body)
+                        decompressed = True
+                    except Exception:
+                        pass
 
             # Match on the PATH, never on the raw request target: Claude Code sends
             # `POST /v1/messages?beta=true`, so `.endswith("/messages")` was always false
@@ -460,6 +503,11 @@ def create_api_proxy_server(
                 fwd_headers[k] = v
             if body:
                 fwd_headers["Content-Length"] = str(len(body))
+            if decompressed:
+                # The body on the wire is now plain JSON, so the original encoding must not
+                # be advertised to the upstream.
+                for key in [k for k in fwd_headers if k.lower() == "content-encoding"]:
+                    fwd_headers.pop(key, None)
 
             # `ANTHROPIC_BASE_URL` already ends in /v1 for some clients; joining blindly
             # produced /v1/v1/messages.
@@ -469,18 +517,18 @@ def create_api_proxy_server(
             target_url = state.upstream + target_path
             req = urllib.request.Request(
                 target_url,
-                data=body if method in ("POST", "PUT", "PATCH") else None,
+                data=body if body else None,
                 headers=fwd_headers,
                 method=method,
             )
 
             try:
                 state.vault.mark_api_activity()
-                with urllib.request.urlopen(req, timeout=300) as upstream_resp:
-                    state.record(folded_count, saved_tokens)
+                with _NO_REDIRECT_OPENER.open(req, timeout=300) as upstream_resp:
+                    state.record(folded_count, 0 if state.mode == "observe" else saved_tokens)
                     self._relay_response(upstream_resp, upstream_resp.status, folded_count, saved_tokens)
             except urllib.error.HTTPError as err:
-                state.record(folded_count, saved_tokens)
+                state.record(folded_count, 0 if state.mode == "observe" else saved_tokens)
                 self._relay_response(err, err.code, folded_count, saved_tokens)
             except Exception as exc:
                 # A client disconnect mid-stream is not a proxy failure. Once the response
@@ -492,9 +540,16 @@ def create_api_proxy_server(
                 self._send_json(502, {"error": f"Unbloat upstream proxy error: {exc}"})
 
         def _relay_response(self, resp: Any, status: int, folded: int, saved: int) -> None:
-            self.send_response(status)
             resp_headers = resp.headers
             is_sse = "text/event-stream" in (resp_headers.get("Content-Type") or "").lower()
+            # Read a buffered body BEFORE emitting any status line. The old order sent
+            # `200 OK` plus headers first and only then read the body, so an upstream that
+            # died mid-body made the error handler append a second `HTTP/1.1 502` into the
+            # same response (doubled status line, corrupt stream).
+            data = b""
+            if not is_sse:
+                data = resp.read()
+            self.send_response(status)
             for k, v in resp_headers.items():
                 if k.lower() in _HOP_BY_HOP:
                     continue
@@ -518,7 +573,6 @@ def create_api_proxy_server(
                     self.wfile.flush()
                 self.close_connection = True
             else:
-                data = resp.read()
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self._headers_sent = True

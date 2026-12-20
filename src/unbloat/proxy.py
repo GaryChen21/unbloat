@@ -120,21 +120,25 @@ class MCPFoldingProxy:
         method = str(msg.get("method", ""))
         req_id = msg.get("id")
         params = msg.get("params") or {}
+        # JSON-RPC ids are usually strings or numbers, but the spec leaves the type open.
+        # A list or dict id is unhashable and used to raise TypeError inside the proxy's I/O
+        # loop, killing the reader thread or the whole bridge.
+        hashable_id = req_id is not None and isinstance(req_id, (str, int, float))
 
         if method == "tools/call":
-            tool_name = str(params.get("name", ""))
+            tool_name = str(params.get("name", "")) if isinstance(params, dict) else ""
             if tool_name in self._local_map:
                 rewritten = dict(msg)
                 rewritten_params = dict(params)
                 rewritten_params["name"] = self._local_map[tool_name]
                 rewritten["params"] = rewritten_params
                 return self.local_server.handle_request(rewritten), None
-            if req_id is not None:
+            if hashable_id:
                 with self._lock:
                     self._pending[req_id] = ("tools/call", tool_name)
             return None, msg
 
-        if method == "tools/list" and req_id is not None:
+        if method == "tools/list" and hashable_id:
             with self._lock:
                 self._pending[req_id] = ("tools/list", "")
 
@@ -143,7 +147,7 @@ class MCPFoldingProxy:
     def handle_server_message(self, msg: dict[str, Any]) -> dict[str, Any]:
         """Process a message from the downstream MCP server before sending to the host client."""
         req_id = msg.get("id")
-        if req_id is None:
+        if req_id is None or not isinstance(req_id, (str, int, float)):
             return msg
 
         # Pop BEFORE the error check: a downstream `{"error": ...}` never carried a
@@ -221,11 +225,16 @@ class MCPFoldingProxy:
         structured = new_result.get("structuredContent")
         if structured is not None:
             with self._lock:
+                known = (tool_name or "") in self._output_schemas
                 has_schema = bool(self._output_schemas.get(tool_name or ""))
             try:
                 if has_schema:
                     # The tool promised this shape via outputSchema; dropping it makes
                     # strict MCP clients reject the CALL, not just the payload.
+                    pass
+                elif not known and len(json.dumps(structured, ensure_ascii=False)) >= self.threshold_tokens * 4:
+                    # Schema never observed (client called tools/call before this proxy saw
+                    # tools/list): keep it rather than strip a field we cannot vouch for.
                     pass
                 elif len(json.dumps(structured, ensure_ascii=False)) >= self.threshold_tokens * 4:
                     new_result.pop("structuredContent", None)
@@ -274,6 +283,8 @@ class MCPFoldingProxy:
                         break
                     transformed = self.handle_server_message(msg)
                     send_client(transformed)
+            except Exception as exc:  # a malformed downstream frame must not kill the bridge
+                print(f"unbloat proxy: downstream read failed: {exc}", file=sys.stderr)
             finally:
                 try:
                     proc.stdout.close()
@@ -291,7 +302,13 @@ class MCPFoldingProxy:
                 if not framing_set["done"]:
                     client_framing["content_length"] = use_cl
                     framing_set["done"] = True
-                direct_reply, forward = self.handle_client_message(msg)
+                try:
+                    direct_reply, forward = self.handle_client_message(msg)
+                except Exception as exc:
+                    # A single unparseable client frame used to escape the loop and end the
+                    # bridge with a traceback; answer and keep serving instead.
+                    print(f"unbloat proxy: client message failed: {exc}", file=sys.stderr)
+                    continue
                 if direct_reply is not None:
                     send_client(direct_reply)
                 if forward is not None:

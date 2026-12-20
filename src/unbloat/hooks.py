@@ -53,7 +53,6 @@ BULKY_COMMAND_PREFIXES = (
 # runner in front of the pipeline, so `git diff > fix.patch` would redirect the DIGEST
 # into fix.patch, and `git log | wc -l` would count digest lines instead of commits.
 # Wrapping is an optimisation; when in doubt, leave the user's command untouched.
-_SHELL_SYNTAX_RE = re.compile(r"[\r\n]|<<|>>|[|><&;`]|\$\(")
 _UNSAFE_WRAP_RE = re.compile(r"[\r\n]|<<|>>|[|><&;`]|\$\(")
 
 
@@ -160,7 +159,12 @@ def handle_post_tool(
         return None
 
     vault.mark_api_activity()
-    res = vault.fold(content=text, label=f"hook:{tool_name}")
+    try:
+        res = vault.fold(content=text, label=f"hook:{tool_name}")
+    except Exception:
+        # Above the 8 MiB fold ceiling (or a vault error) the hook must pass the payload
+        # through untouched; the old path exited 1 with a traceback and emitted no JSON.
+        return None
     if not res.folded:
         return None
 

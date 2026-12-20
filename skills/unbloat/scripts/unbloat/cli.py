@@ -206,13 +206,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--top", type=int, default=5, help="Number of top bloat bombs to list.")
     p_audit.add_argument("--limit", type=int, default=25, help="Max transcripts when scanning default directory.")
     p_audit.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    # Accept `--dir` after the subcommand too: it used to work only before it, and
+    # `unbloat fold --dir X file` swallowed the file path into "unrecognized arguments".
+    for _sp in sub.choices.values():
+        if not any(a.dest == "dir" for a in _sp._actions):
+            _sp.add_argument("--dir", default=argparse.SUPPRESS, help="Override .unbloat vault directory.")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    # stdin/stderr too: piped UTF-8 into `fold` was decoded with the Windows locale codec
+    # (cp1252), so non-ASCII payloads were stored corrupted while stdout looked fine.
+    for stream in (sys.stdout, sys.stdin, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+    try:
+        return _run(argv)
+    except (ValueError, KeyError, FileNotFoundError, IsADirectoryError, TimeoutError, subprocess.SubprocessError) as exc:
+        # Usage and environment errors are not crashes: print one line, exit 2.
+        detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
+        print(f"unbloat: error: {detail}", file=sys.stderr)
+        return 2
 
+
+def _run(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -359,6 +380,8 @@ def main(argv: list[str] | None = None) -> int:
                 cs = int(args.chars.strip())
         parts = [p.strip() for p in args.lines.split(",") if p.strip()]
         if len(parts) > 1:
+            if cs is not None or ce is not None:
+                raise ValueError("--chars applies to a single range; pass one START-END span.")
             parsed = [_parse_range(p) for p in parts]
             print(vault.unfold_ranges(args.slot_id, parsed))
         else:

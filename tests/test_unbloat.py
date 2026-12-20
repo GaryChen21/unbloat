@@ -257,12 +257,19 @@ class TestContextUnbloat(unittest.TestCase):
         # is how a "fixed" bug silently survives in the installed skill.
         src = ROOT / "src" / "unbloat"
         bundled = ROOT / "skills" / "unbloat" / "scripts" / "unbloat"
-        for name in ["cli.py", "mcp_server.py", "parser.py", "scheduler.py", "tokenizer.py", "vault.py", "__init__.py"]:
+        # Every module, not a hand-kept list of seven: api_proxy.py, audit.py, hooks.py and
+        # proxy.py were shipped untested for drift.
+        for path in sorted(src.glob("*.py")):
             self.assertEqual(
-                (src / name).read_bytes(),
-                (bundled / name).read_bytes(),
-                f"{name} differs between src/ and the bundled skill copy",
+                path.read_bytes(),
+                (bundled / path.name).read_bytes(),
+                f"{path.name} differs between src/ and the bundled skill copy",
             )
+        self.assertEqual(
+            sorted(p.name for p in src.glob("*.py")),
+            sorted(p.name for p in bundled.glob("*.py")),
+            "bundled skill copy has modules src/ does not, or the other way round",
+        )
 
     def test_reread_emits_delta_digest_and_stays_lossless(self) -> None:
         base = "\n".join(f"def fn_{i}_{chr(97 + i % 26)}(x):\n    return x + {i}\n" for i in range(90))
@@ -1473,6 +1480,189 @@ class TestUnbloatV09AuditFixes(unittest.TestCase):
         joined = "\n".join(build_structural_digest(text, "changes.diff").summary_lines)
         self.assertIn("new/b.py", joined)
         self.assertIn("BUG: always true", joined)
+
+
+class TestUnbloatV091AuditFixes(unittest.TestCase):
+    """One test per bug fixed by the third independent audit (0.9.1)."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.vault = UnbloatVault(root_dir=self.tmp.name, min_fold_tokens=60)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _log(self, lines: int = 80) -> str:
+        return "\n".join(f"2026-12-18T02:00:{i % 60:02d}.000Z INFO  [ingress] path=/v1/orders/{i} status=200" for i in range(lines))
+
+    def test_fold_file_preserves_crlf_bytes(self) -> None:
+        path = self.root / "crlf.log"
+        data = ("line 0 status=ok\r\n" * 60).encode("utf-8")
+        path.write_bytes(data)
+        res = self.vault.fold_file(path)
+        self.assertEqual(self.vault.restore(res.slot_id).encode("utf-8"), data)
+
+    def test_cr_only_python_does_not_crash_digest(self) -> None:
+        py = "\r".join(["import os", "X = 1"] + ["def f():", "    return 1"] * 40) + "\r"
+        res = self.vault.fold(py, label="payload.py")
+        self.assertIn("[UNBLOAT:", res.rendered)
+
+    def test_search_rejects_nested_quantifier(self) -> None:
+        res = self.vault.fold(self._log(60), label="x.log")
+        with self.assertRaises(ValueError):
+            self.vault.search(res.slot_id, "(a+)+$")
+
+    def test_search_still_allows_plain_alternation_repeat(self) -> None:
+        res = self.vault.fold("\n".join("buy foo bar" for _ in range(40)), label="x.log")
+        self.assertIn("SEARCH", self.vault.search(res.slot_id, "(foo|bar)+"))
+
+    def test_mcp_initialize_with_non_object_params_returns_jsonrpc_error(self) -> None:
+        srv = UnbloatMCPServer(vault=self.vault)
+        resp = srv.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": "oops"})
+        assert resp is not None
+        self.assertIn("error", resp)
+        self.assertEqual(resp["error"]["code"], -32602)
+
+    def test_proxy_tolerates_unhashable_jsonrpc_id(self) -> None:
+        from unbloat.proxy import MCPFoldingProxy
+
+        proxy = MCPFoldingProxy(vault=self.vault)
+        direct, forward = proxy.handle_client_message({"id": [1], "method": "tools/call", "params": {"name": "t"}})
+        self.assertIsNone(direct)
+        self.assertIsNotNone(forward)
+        self.assertEqual(proxy.handle_server_message({"id": [1], "result": {}})["id"], [1])
+
+    def test_hook_passes_through_when_fold_raises(self) -> None:
+        from unbloat import hooks
+
+        original = self.vault.fold
+
+        def boom(**_: object) -> object:
+            raise ValueError("Payload is 9.0 MiB, above the 8 MiB fold ceiling")
+
+        self.vault.fold = boom  # type: ignore[method-assign]
+        try:
+            out = hooks.handle_post_tool(
+                {"tool_name": "mcp__sentry__logs", "tool_response": "Z" * 40000},
+                vault=self.vault,
+                threshold_tokens=60,
+            )
+        finally:
+            self.vault.fold = original  # type: ignore[method-assign]
+        self.assertIsNone(out)
+
+    def test_prune_keeps_branch_archive_and_archive_is_lossless(self) -> None:
+        self.vault.branch_start("exp", "diagnose 401s")
+        self.vault.branch_note("exp", "attempt one\r\nline two\u2028line three")
+        resolved = self.vault.branch_resolve("exp", "token was stale")
+        slot_id = resolved["archive_slot_id"]
+        self.assertTrue(slot_id)
+        self.vault.fold(self._log(120), label="filler.log")
+        self.vault.prune(keep_newest=1)
+        restored = self.vault.restore(slot_id)
+        self.assertIn("\r\n", restored)
+        self.assertIn("\u2028", restored)
+
+    def test_partial_ledger_does_not_crash_fold_or_stats(self) -> None:
+        self.vault.fold(self._log(80), label="a.log")
+        self.vault.ledger_path.write_text(json.dumps({"created_at": 1, "last_turn_at": 1}), encoding="utf-8")
+        self.vault.fold(self._log(90), label="b.log")
+        self.assertEqual(self.vault.stats()["folds_count"], 1)
+
+    def test_budget_thresholds_ignore_rounding(self) -> None:
+        self.assertEqual(self.vault.budget(window_tokens=10000, used_tokens=9196)["status"], "HIGH")
+        self.assertEqual(self.vault.budget(window_tokens=10000, used_tokens=7996)["status"], "CAUTION")
+
+    def test_scheduler_cold_breakeven_accounts_for_overhead(self) -> None:
+        decision = CacheAwareScheduler("uncached-generic").evaluate(
+            20000, 1000, 0.0, expected_remaining_turns=20, compaction_overhead_tokens=10000
+        )
+        self.assertEqual(decision.action, "COMPACT_NOW_CACHE_COLD")
+        self.assertGreater(decision.breakeven_turns_required or 0, 1)
+
+    def test_audit_does_not_double_count_the_reported_prefix(self) -> None:
+        from unbloat.audit import audit_transcripts
+
+        path = self.root / "session.jsonl"
+        block = "hello world"
+        rows = [
+            {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": block}], "usage": {"input_tokens": 1000}}},
+            {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t2", "content": block}], "usage": {"input_tokens": 1000}}},
+        ]
+        path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        report = audit_transcripts([path], provider="anthropic-sonnet", threshold_tokens=400)
+        # Turn 1 prefix is the reported 1000. Turn 2 is 1000 + the 2 new tokens, not
+        # 1000 + 1000 + 2 (the old code counted the turn's own items on top of the report).
+        self.assertEqual(report["cumulative_replay_tokens"], 2002)
+
+    def test_audit_uses_reported_prefix_from_assistant_entry(self) -> None:
+        from unbloat.audit import audit_transcripts
+
+        path = self.root / "claude_code.jsonl"
+        rows = [
+            {"type": "user", "message": {"role": "user", "content": "investigate the 500s"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "checking"}], "usage": {"input_tokens": 7500}}},
+            {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t9", "content": "y " * 400}]}},
+        ]
+        path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        report = audit_transcripts([path], provider="anthropic-sonnet", threshold_tokens=400)
+        self.assertGreaterEqual(report["cumulative_replay_tokens"], 7500)
+
+    def test_csv_field_with_newline_is_one_row(self) -> None:
+        text = 'id,note\n1,"line one\nline two"\n2,plain\n'
+        joined = "\n".join(build_structural_digest(text, "t.csv").summary_lines)
+        self.assertIn("2 rows", joined)
+
+    def test_prose_document_is_not_classified_as_log(self) -> None:
+        doc = "\n".join(f"Option {i}: the default value is {i}." for i in range(29))
+        self.assertNotEqual(detect_content_type(doc, "config.md"), "log")
+
+    def test_pytest_summary_with_warnings_counts_as_testreport(self) -> None:
+        text = "collected 4 items\n\n4 passed, 2 warnings in 0.11s"
+        self.assertEqual(detect_content_type(text, "out.txt"), "testreport")
+
+    def test_log_hotspots_dedupe_volatile_ids(self) -> None:
+        lines = [f"2026-01-01 10:00:{i % 60:02d} ERROR transaction failed tx={i} rollback=1" for i in range(120)]
+        joined = "\n".join(build_structural_digest("\n".join(lines), "x.log").summary_lines)
+        self.assertNotIn("more unique error patterns", joined)
+        self.assertIn("x120", joined)
+
+    def test_cli_accepts_dir_after_subcommand(self) -> None:
+        from unbloat.cli import build_parser
+
+        ns = build_parser().parse_args(["fold", "--dir", "C:/tmp/vault", "worker.log"])
+        self.assertEqual(ns.dir, "C:/tmp/vault")
+        self.assertEqual(ns.file, "worker.log")
+
+    def test_cli_chars_with_multiple_ranges_errors_cleanly(self) -> None:
+        import contextlib
+        import io
+
+        from unbloat.cli import main
+
+        res = self.vault.fold(self._log(80), label="x.log")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = main(["unfold", res.slot_id, "1-2,5-6", "--chars", "0-10", "--dir", self.tmp.name])
+        self.assertEqual(code, 2)
+        self.assertIn("--chars", err.getvalue())
+
+    def test_fallback_tokenizer_counts_newlines(self) -> None:
+        import unbloat.tokenizer as tk
+
+        original = tk._load_tiktoken
+        tk._load_tiktoken = lambda *_: None  # type: ignore[assignment]
+        try:
+            self.assertEqual(tk.count_tokens("a\nb\nc"), 5)
+        finally:
+            tk._load_tiktoken = original  # type: ignore[assignment]
+            tk._load_tiktoken.cache_clear()
+
+    def test_api_proxy_refuses_redirects(self) -> None:
+        from unbloat.api_proxy import _NoRedirect
+
+        self.assertIsNone(_NoRedirect().redirect_request(None, None, 302, "", {}, "http://evil/v1"))  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

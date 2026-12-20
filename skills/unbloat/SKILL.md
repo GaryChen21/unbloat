@@ -7,7 +7,7 @@ description: >-
 license: MIT
 metadata:
   author: GaryChen21
-  version: "0.9.0"
+  version: "0.9.1"
   tags: "Context Engineering, Token Optimization, Prompt Caching, MCP, Lossless Folding"
 ---
 
@@ -44,7 +44,7 @@ Shrink `O(N^2)` input context replay on bulky files, logs, diffs, test runs, and
 - **MCP Proxy:** `unbloat proxy -- <server-cmd>` auto-folds bulky downstream `tools/call` responses (>400 tok).
 - **HTTP API Proxy:** `unbloat api-proxy --upstream https://api.anthropic.com --mode cache-safe` rewrites historical `messages[]` once cache cools (or immediately in `aggressive` mode).
 - **Hooks & Audit:** `unbloat hook snippet --client claude-code`; `unbloat audit` (offline transcript bloat report).
-- **Hard limits:** `fold` max 8 MiB; `unfold` max 500 lines (4,000 chars/line unless `char_start`/`char_end` passed); `search` 2s regex guard; prune with `unbloat_prune`.
+- **Hard limits:** `fold` max 8 MiB; `unfold` max 500 lines (4,000 chars/line unless `char_start`/`char_end` passed); `search` rejects a nested quantifier like `(a+)+` and enforces a 2s budget on the scan; prune with `unbloat_prune`.
 - **Reporting:** Quote savings only from `unbloat_stats` (state tokenizer; non-OpenAI counts are estimates).
 
 ## 0.9.0 Behaviour Notes (do not re-learn these the hard way)

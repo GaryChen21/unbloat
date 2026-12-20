@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -25,6 +25,11 @@ MAX_UNFOLD_LINES = 500                # one unfold reply ceiling (page with star
 MAX_UNFOLD_LINE_CHARS = 4000          # cap single ultra-long line unless char_start/char_end is passed
 MAX_SEARCH_LINE_CHARS = 360           # window around match on ultra-long single lines
 MAX_SEARCH_SECONDS = 2.0              # ReDoS / pathological-regex wall clock
+# A group that contains a quantifier and is itself quantified ((a+)+, (.*a){20}) is the
+# shape that backtracks catastrophically in Python's regex engine, where a single
+# `pattern.search()` call cannot be interrupted. Reject it up front instead of promising
+# a 2 s abort we cannot deliver on one long line.
+_NESTED_QUANTIFIER_RE = re.compile(r"\([^()]*[*+][^()]*\)\s*(?:\*|\+|{\d+,?\d*}?)")
 DEFAULT_MAX_VAULT_BYTES = 50 * 1024 * 1024  # auto-prune threshold (50 MiB; 0 disables)
 DEFAULT_FOCUS_MAX_LINES = 40          # bounded inline snippet for single-shot focus folding
 
@@ -164,16 +169,24 @@ class UnbloatVault:
         lock_path = self.root / ".lock"
         deadline = time.monotonic() + timeout
         fh = None
+        owner: tuple[int, int] | None = None
         while True:
             try:
                 fh = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
+                st = os.fstat(fh)
+                owner = (st.st_dev, st.st_ino)
                 break
             except (FileExistsError, PermissionError):
                 # Windows raises PermissionError while a concurrent unlink is delete-pending.
-                # Also reclaim a lock abandoned by a crashed process.
+                # Also reclaim a lock abandoned by a crashed process. Reclaim renames the stale
+                # lock aside (atomic) instead of unlinking the path: unlinking let a second
+                # process delete the live holder's lock after a reclaim, putting three
+                # processes in the critical section at once.
                 try:
                     if time.time() - lock_path.stat().st_mtime > 30:
-                        lock_path.unlink(missing_ok=True)
+                        stale = self.root / f".lock.stale.{os.getpid()}.{time.time_ns()}"
+                        os.replace(lock_path, stale)
+                        stale.unlink(missing_ok=True)
                         continue
                 except OSError:
                     pass
@@ -188,7 +201,11 @@ class UnbloatVault:
             if fh is not None:
                 os.close(fh)
             try:
-                lock_path.unlink(missing_ok=True)
+                cur = lock_path.stat()
+                # Only release the lock file this acquisition created. If a stale-reclaim
+                # renamed it away and someone else owns the path now, leave theirs alone.
+                if owner is None or (cur.st_dev, cur.st_ino) == owner:
+                    lock_path.unlink(missing_ok=True)
             except OSError:
                 pass
 
@@ -215,6 +232,7 @@ class UnbloatVault:
             "folded_tokens_emitted": 0,
             "delta_folds_count": 0,
             "unfold_tokens_spent": 0,
+            "search_tokens_spent": 0,
             "board_updates": 0,
             "board_tokens_avoided": 0,
             "branches_resolved": 0,
@@ -225,9 +243,16 @@ class UnbloatVault:
         if not self.ledger_path.exists():
             return self._default_ledger()
         try:
-            return json.loads(self.ledger_path.read_text(encoding="utf-8"))
+            data = json.loads(self.ledger_path.read_text(encoding="utf-8"))
         except Exception:
             return self._default_ledger()
+        if not isinstance(data, dict):
+            return self._default_ledger()
+        # An older or partially written ledger must not crash every later command with
+        # KeyError: fill missing counters from the defaults and keep what is on disk.
+        merged = self._default_ledger()
+        merged.update(data)
+        return merged
 
     def _save_ledger(self, ledger: dict[str, Any]) -> None:
         ledger["tokenizer"] = tokenizer_backend()
@@ -353,7 +378,7 @@ class UnbloatVault:
                 f"File '{fp.name}' is {size / 1048576:.1f} MiB, above the {max_bytes // 1048576} MiB fold "
                 "ceiling. Split it (e.g. `unbloat run -- head -n 50000 file.log`) or raise MAX_FOLD_BYTES."
             )
-        return fp.read_text(encoding="utf-8", errors="replace"), fp
+        return fp.read_bytes().decode("utf-8", errors="replace"), fp
 
     @staticmethod
     def _match_windows(
@@ -367,6 +392,12 @@ class UnbloatVault:
         n_lines = len(lines)
         if len(query) > 500:
             raise ValueError("Search query longer than 500 characters; narrow the pattern.")
+        if _NESTED_QUANTIFIER_RE.search(query):
+            raise ValueError(
+                "Search query nests a quantifier inside a quantified group (for example `(a+)+`), "
+                "which can backtrack for minutes in Python's regex engine. Drop the outer "
+                "quantifier, or search for a literal substring."
+            )
         try:
             pattern = re.compile(query, re.IGNORECASE)
         except re.error:
@@ -378,7 +409,7 @@ class UnbloatVault:
         for i, ln in enumerate(lines):
             if pattern.search(ln):
                 hit_indices.append(i)
-            if (i & 0x3FF) == 0x3FF and time.monotonic() - started > MAX_SEARCH_SECONDS:
+            if (i & 0x3F) == 0x3F and time.monotonic() - started > MAX_SEARCH_SECONDS:
                 timed_out = True
                 break
 
@@ -553,7 +584,6 @@ class UnbloatVault:
                 )
 
             candidates: list[str] = [_full_body(max_outline_items)]
-            budget_met = True
             if budget_tokens and count_tokens(candidates[0]) > budget_tokens:
                 ladder = [i for i in (13, 7, 3, 1, 0) if i < max_outline_items]
                 for items in ladder:
@@ -571,7 +601,6 @@ class UnbloatVault:
                         f"{count_tokens(candidates[0])} tok]",
                         1,
                     )
-                    budget_met = False
 
             # Candidate 2: delta digest — the payload is mostly a re-read of a known slot.
             prev_slot = self._previous_slot_for_label(label)
@@ -837,7 +866,11 @@ class UnbloatVault:
 
     def restore(self, slot_id: str) -> str:
         """Reconstruct the exact original UTF-8 text of a vaulted slot (byte-for-byte
-        preserving minified JSON, CRLF, trailing newline, and Unicode separators)."""
+        preserving minified JSON, CRLF, trailing newline, and Unicode separators).
+
+        Caveat: a slot folded with secret redaction enabled stores the redacted text, so
+        restore returns that redacted text, not the original secrets.
+        """
         slot = self._read_slot(slot_id)
         if "raw_content" in slot:
             return str(slot["raw_content"])
@@ -887,7 +920,7 @@ class UnbloatVault:
         with self._ledger_update() as ledger:
             ledger["last_turn_at"] = timestamp if timestamp is not None else time.time()
             ledger["searches_count"] += 1
-            ledger["unfold_tokens_spent"] += spent
+            ledger["search_tokens_spent"] = int(ledger.get("search_tokens_spent", 0)) + spent
         return out + timeout_note
 
     def list_slots(self) -> list[dict[str, Any]]:
@@ -1248,10 +1281,23 @@ class UnbloatVault:
         if attempts_blob.strip():
             # Archive raw dead-end attempts in vault without counting them twice as main-context ingest.
             sha = hashlib.sha256(attempts_blob.encode("utf-8", errors="replace")).hexdigest()
-            archive_slot = f"s_{sha[:8]}"
+            # 12 hex chars, not 8: an 8-char prefix collides after ~77k blobs and the old code
+            # silently reused whatever slot was already there, so a branch could restore
+            # another branch's attempts.
+            archive_slot = f"s_{sha[:12]}"
             slot_path = self.slots_dir / f"{archive_slot}.json"
-            if not slot_path.exists():
-                lines = attempts_blob.splitlines()
+            if slot_path.exists():
+                try:
+                    existing = json.loads(slot_path.read_text(encoding="utf-8"))
+                except Exception:
+                    existing = {}
+                if existing.get("sha256") != sha:
+                    raise ValueError(
+                        f"Vault slot id collision on {archive_slot}; refusing to overwrite a "
+                        "different payload. Re-run the resolve."
+                    )
+            else:
+                lines, has_trailing_newline = self._split_lines_exact(attempts_blob)
                 self._atomic_write(
                     slot_path,
                     json.dumps(
@@ -1263,6 +1309,7 @@ class UnbloatVault:
                             "created_at": now,
                             "line_count": len(lines),
                             "raw_tokens": attempts_tokens,
+                            "has_trailing_newline": has_trailing_newline,
                             "lines": lines,
                         },
                         ensure_ascii=False,
@@ -1339,7 +1386,19 @@ class UnbloatVault:
             raise ValueError("Provide max_age_days, keep_newest, and/or max_bytes; refusing to delete everything.")
         now = time.time()
         cutoff = now - max_age_days * 86400 if max_age_days is not None else None
-        excluded = exclude_slot_ids or set()
+
+        # Slots a branch still points at are not garbage: prune used to delete the archive
+        # of a resolved branch, leaving list_branches() and the handoff capsule advertising
+        # a slot id that raises KeyError.
+        referenced: set[str] = set()
+        for branch_path in self.branches_dir.glob("*.json"):
+            try:
+                branch_id = json.loads(branch_path.read_text(encoding="utf-8")).get("archive_slot_id")
+            except Exception:
+                continue
+            if branch_id:
+                referenced.add(str(branch_id))
+        excluded = set(exclude_slot_ids or set()) | referenced
 
         entries: list[tuple[float, Path, int]] = []
         for path in self.slots_dir.glob("s_*.json"):
@@ -1370,6 +1429,7 @@ class UnbloatVault:
                 remaining_bytes -= entry[2]
 
         freed = sum(v[2] for v in victims)
+        labels_pruned = 0
         if not dry_run:
             with self._write_lock():
                 for _, victim_path, _ in victims:
@@ -1377,14 +1437,34 @@ class UnbloatVault:
                         victim_path.unlink()
                     except OSError:
                         pass
+                labels_pruned = self._compact_label_index()
 
         return {
             "slots_before": len(entries),
             "slots_removed": len(victims),
             "slots_remaining": len(entries) - len(victims),
             "bytes_freed": freed,
+            "labels_pruned": labels_pruned,
+            "referenced_kept": len(referenced & {e[1].stem for e in entries}),
             "dry_run": dry_run,
         }
+
+    def _compact_label_index(self) -> int:
+        """Drop label index entries whose slot file no longer exists (caller holds the lock)."""
+        if not self._label_index_path.exists():
+            return 0
+        index = self._load_label_index()
+        if not isinstance(index, dict):
+            return 0
+        kept = {
+            label: entry
+            for label, entry in index.items()
+            if isinstance(entry, dict) and (self.slots_dir / f"{entry.get('slot_id', '')}.json").exists()
+        }
+        removed = len(index) - len(kept)
+        if removed:
+            self._atomic_write(self._label_index_path, json.dumps(kept))
+        return removed
 
     def mark_api_activity(self, timestamp: float | None = None) -> None:
         """Record that the PROVIDER was called (not just that the vault was used).
@@ -1401,12 +1481,13 @@ class UnbloatVault:
         raw_in = int(ledger["raw_tokens_ingested"])
         emitted = int(ledger["folded_tokens_emitted"])
         unfold_spent = int(ledger["unfold_tokens_spent"])
+        search_spent = int(ledger.get("search_tokens_spent", 0))
         board_avoided = int(ledger["board_tokens_avoided"])
         branch_quarantined = int(ledger["branch_tokens_quarantined"])
 
-        fold_net_saved = max(0, raw_in - (emitted + unfold_spent))
+        fold_net_saved = max(0, raw_in - (emitted + unfold_spent + search_spent))
         total_baseline_equivalent = raw_in + board_avoided + branch_quarantined
-        total_unbloat_footprint = emitted + unfold_spent
+        total_unbloat_footprint = emitted + unfold_spent + search_spent
         total_net_saved = fold_net_saved + board_avoided + branch_quarantined
         pct_saved = (
             (total_net_saved / total_baseline_equivalent) * 100.0
@@ -1450,6 +1531,7 @@ class UnbloatVault:
             "raw_tokens_ingested": raw_in,
             "folded_tokens_emitted": emitted,
             "unfold_tokens_spent": unfold_spent,
+            "search_tokens_spent": search_spent,
             "board_tokens_avoided": board_avoided,
             "branch_tokens_quarantined": branch_quarantined,
             "total_baseline_equivalent_tokens": total_baseline_equivalent,
@@ -1476,13 +1558,13 @@ class UnbloatVault:
         used_pct = round((used / window) * 100.0, 1)
         turns = max(1, int(expected_remaining_turns))
 
-        if used_pct >= 92.0:
+        if used * 100 >= 92 * window:
             status = "CRITICAL"
             action = "checkpoint_now"
-        elif used_pct >= 80.0:
+        elif used * 100 >= 80 * window:
             status = "HIGH"
             action = "checkpoint_when_cold"
-        elif used_pct >= 60.0:
+        elif used * 100 >= 60 * window:
             status = "CAUTION"
             action = "fold_new_outputs"
         else:

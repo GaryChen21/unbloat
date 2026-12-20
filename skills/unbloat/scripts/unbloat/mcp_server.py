@@ -166,6 +166,10 @@ class UnbloatMCPServer:
         # Notifications have no `id` and expect no response frame.
         if req_id is None:
             return None
+        if not isinstance(params, dict):
+            # JSON-RPC asks for -32602 here; a tools-shaped result on `initialize` made the
+            # client fail to initialise with an unrelated "has no attribute 'get'" message.
+            return self._err(req_id, -32602, "Invalid params: expected an object")
 
         try:
             if method == "initialize":
@@ -200,10 +204,13 @@ class UnbloatMCPServer:
 
             return self._err(req_id, -32601, f"Method not found: {method}")
         except Exception as exc:
-            return self._ok(
-                req_id,
-                {"content": [{"type": "text", "text": f"Unbloat error: {exc}"}], "isError": True},
-            )
+            if method == "tools/call":
+                # Only a tool call gets the tools-shaped error; protocol methods get JSON-RPC.
+                return self._ok(
+                    req_id,
+                    {"content": [{"type": "text", "text": f"Unbloat error: {exc}"}], "isError": True},
+                )
+            return self._err(req_id, -32603, f"Unbloat error: {exc}")
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> str:
         if name == "unbloat_fold":
@@ -355,18 +362,6 @@ class UnbloatMCPServer:
         raise ValueError(f"Unknown tool: {name}")
 
     @staticmethod
-    def _read_exact(length: int) -> str:
-        """Read exactly `length` UTF-8 bytes from stdin, mixing text and byte layers safely."""
-        buf = getattr(sys.stdin, "buffer", None)
-        if buf is None:
-            return sys.stdin.read(length)
-        raw = buf.read(length)
-        try:
-            return raw.decode("utf-8", errors="replace")
-        except Exception:
-            return ""
-
-    @staticmethod
     def _ok(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
         return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
@@ -399,8 +394,6 @@ class UnbloatMCPServer:
             return raw or b""
 
         def write(payload: bytes) -> None:
-            if isinstance(out_stream, (bytes,)):  # pragma: no cover - defensive
-                return
             try:
                 out_stream.write(payload)
             except TypeError:  # text stream fallback

@@ -9,7 +9,8 @@ compacted, so a saving does not turn into a cache-invalidation bill.
 
 **67.7% to 90.4% fewer input tokens. 100% accuracy parity in every study. Zero required
 dependencies.** Works as an Agent Skill (`SKILL.md`), an MCP server, a transparent stdio proxy
-for any MCP server, an HTTP proxy for the model APIs, a CLI, and hooks for Claude Code.
+for any MCP server, an HTTP proxy for the model APIs, a CLI, and hooks for agents that support
+tool hooks. Nothing in the library branches on a model name or a provider.
 
 [![PyPI version](https://img.shields.io/pypi/v/unbloat.svg?color=10b981)](https://pypi.org/project/unbloat/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
@@ -17,10 +18,12 @@ for any MCP server, an HTTP proxy for the model APIs, a CLI, and hooks for Claud
 [![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%202025--03--26-00A67E.svg)](./mcp_config.json)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skill-Universal-orange.svg)](./skills/unbloat/SKILL.md)
 
-Works with **Claude Code, Google Antigravity, Cursor, Codex, Gemini CLI, Claude Desktop,
-Windsurf, VS Code Copilot, Cline, and Hermes**.
+Works with any MCP-capable agent and any OpenAI- or Anthropic-compatible endpoint. Setups in
+use today include **Claude Code, Google Antigravity, Cursor, Codex, Gemini CLI, Claude Desktop,
+Windsurf, VS Code Copilot, Cline, Aider, and Hermes**, and the bundled runner needs no MCP host
+at all.
 
-![A 340-line incident log folded into a 21-line digest that keeps line anchors](docs/assets/03_terminal_fold_focus.png)
+![A 340-line incident log folded into a 21-line digest that keeps line anchors](https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/03_terminal_fold_focus.png)
 
 *Rendered live by `benchmarks/generate_assets.py` from `UnbloatVault.fold()`: 16,261 tokens of
 log become an 840-token digest, with the error hotspots, the pool saturation warning and the
@@ -37,7 +40,7 @@ npx skills add GaryChen21/unbloat        # or install as an Agent Skill
 ## Quick start
 
 ```bash
-# 1. Audit your own past sessions, 100% offline (defaults to ~/.claude/projects)
+# 1. Audit past sessions, offline (defaults to ~/.claude/projects; pass any dir of JSONL)
 unbloat audit
 
 # 2. Wrap any noisy MCP server, no code changes, no cooperation from the server
@@ -46,7 +49,7 @@ unbloat proxy --label github -- npx -y @modelcontextprotocol/server-github
 # 3. Fold a large file or log and ask for the relevant lines in the same round-trip
 unbloat fold worker.log --focus "deadlock|saturat"
 
-# 4. Print ready-to-paste Claude Code hooks
+# 4. Print ready-to-paste hooks (PreToolUse/PostToolUse format)
 unbloat hook snippet --client claude-code
 
 # 5. Rewrite history for any OpenAI or Anthropic client, cache-safely
@@ -118,7 +121,7 @@ and the evidence stays reachable.
 
 ## Study 7: head-to-head against those mechanisms
 
-![Tokens cut against questions answered for raw, Caveman trim, RTK filter, Context Mode offload and Unbloat fold](docs/assets/05_study7_headtohead.png)
+![Tokens cut against questions answered for raw, Caveman trim, RTK filter, Context Mode offload and Unbloat fold](https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/05_study7_headtohead.png)
 
 *Every bar, percentage and `n/10` is read out of
 [`benchmarks/results/study7_ingress_headtohead.json`](./benchmarks/results/study7_ingress_headtohead.json).
@@ -244,7 +247,7 @@ calling (`unbloat_unfold`, `unbloat_search`, `unbloat_board_get`):*
 *Same harness, 5 workloads, 24 evidence checks. Every arm bills its own tool calls and
 summarisation calls, and is scored on whether it can still reach the exact line it needs.*
 
-![Cached cost against evidence kept for seven context strategies](docs/assets/02_strategy_cost_chart.png)
+![Cached cost against evidence kept for seven context strategies](https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/02_strategy_cost_chart.png)
 
 | Strategy (arm) | Input tokens | Peak context | Claude 5m cost | Uncached cost | Evidence retained | Cache thrash |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -482,11 +485,14 @@ flowchart LR
 | Universal Agent Skill | `npx skills add GaryChen21/unbloat` |
 | Multi-agent installer | `node bin/unbloat.mjs install` after `git clone` |
 | Google Antigravity | `agy plugin install https://github.com/GaryChen21/unbloat` |
-| Claude Code (MCP server) | `claude mcp add unbloat -- python -m unbloat.cli mcp` |
+| Any MCP host (stdio server) | `python -m unbloat.cli mcp` (Claude Code: `claude mcp add unbloat -- python -m unbloat.cli mcp`) |
+| Anything with a shell | `python skills/unbloat/scripts/unbloat_run.py fold file.log` (no install, no MCP) |
 | From source | `pip install -e ".[exact]"` |
 
 The Agent Skill route installs a self-contained skill plus a zero-dependency Python runner into
-Claude Code, Cursor, Antigravity, Codex, Windsurf, Cline and Gemini CLI.
+any skills-aware agent (Claude Code, Cursor, Antigravity, Codex, Windsurf, Cline, Gemini CLI).
+The MCP server is one interface among several; `mcp_config.json` in the repo is a ready-made
+stdio entry for hosts that take a JSON config.
 
 ## CLI and MCP usage
 
@@ -497,14 +503,15 @@ unbloat unfold s_9f81c2a0 188-205                             # exact verbatim l
 unbloat search s_9f81c2a0 "Deadlock|ERROR"                    # regex inside a folded slot
 unbloat board set migration-plan draft_v3.md --note "tightened rollback threshold to 45 bps"
 unbloat branch start auth-401 "Diagnose intermittent refresh 401"
-unbloat checkpoint --active-tokens 24000 --reclaimable-tokens 9500 --provider anthropic-sonnet
+unbloat checkpoint --active-tokens 24000 --reclaimable-tokens 9500 --provider openai-frontier
 unbloat stats                                                 # session savings meter
 ```
 
 MCP exposes the same operations as `unbloat_fold`, `unbloat_unfold`, `unbloat_search`,
-`unbloat_board`, `unbloat_branch`, `unbloat_checkpoint`, `unbloat_stats` and `unbloat_prune`.
+`unbloat_board`, `unbloat_branch`, `unbloat_checkpoint`, `unbloat_budget`, `unbloat_stats` and
+`unbloat_prune`.
 
-![Offline transcript audit and the commands that wrap an MCP server](docs/assets/04_audit_and_proxy.png)
+![Offline transcript audit and the commands that wrap an MCP server](https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/04_audit_and_proxy.png)
 
 *The audit above ran on a synthetic 31-entry incident session, fully offline. `unbloat audit`
 defaults to `~/.claude/projects` and never prints raw content.*
@@ -519,7 +526,8 @@ defaults to `~/.claude/projects` and never prints raw content.*
 - **Deterministic digest.** Same payload, same map, on any model and any machine, so prompt
   prefixes stay stable.
 - **Tokenizer-agnostic accounting.** Counts come from `tiktoken` when present, otherwise a
-  calibrated stdlib fallback. Cross-provider figures are estimates (±10-15%), never exact bills.
+  calibrated stdlib fallback (a regex estimate: within roughly ±20% on logs and prose, wider on
+  dense source code). Cross-provider figures are directional, never exact bills.
 - **Per-model evidence, not per-model code paths.** Studies 4 to 6 run the same harness across
   model families; nothing in the library branches on a model name.
 
@@ -531,7 +539,8 @@ defaults to `~/.claude/projects` and never prints raw content.*
   trailing newlines and Unicode separators like `U+2028`/`U+0085`) and are recoverable
   byte-for-byte via `unbloat restore <slot_id>` or slice-by-slice via `unfold` and `search`.
 - **Bounded responses.** One `unfold` returns at most **500 lines**, one fold refuses payloads
-  above **8 MiB**, `search` aborts a pathological regex after **2 s**.
+  above **8 MiB**, `search` rejects a nested quantifier (`(a+)+`) and enforces a **2 s** budget on
+  the rest of the scan.
 - **Crash- and race-safe storage.** Slot, board, branch and ledger writes are atomic (temp file
   plus `os.replace`); ledger updates take a cross-process lock.
 - **No vault traversal.** Slot IDs must match `s_[0-9a-f]{8,64}`.
@@ -549,7 +558,8 @@ defaults to `~/.claude/projects` and never prints raw content.*
   and enable `--redact` / `UNBLOAT_REDACT_SECRETS=1` if logs may contain credentials.
 - **Cross-provider token accounting.** `tiktoken` (`o200k_base`) is exact for OpenAI-family
   models; `count_tokens(..., provider=...)` applies calibrated multipliers otherwise
-  (~±5-10%). Use server-reported `usage.input_tokens`, which `unbloat audit` tracks, for exact
+  (directional, not measured). Use server-reported `usage.input_tokens`, which `unbloat audit`
+  tracks, for exact
   billing.
 - **Input replay only, by design.** Unbloat never caps output or reasoning tokens.
 - **Rewriting past messages.** In MCP and CLI mode the host owns the `messages[]` array, so
@@ -569,11 +579,14 @@ python benchmarks/generate_assets.py                    # re-render the four REA
 
 ## What's new
 
-**0.9.0** fixes 19 findings from a second independent audit: `unbloat run` no longer re-joins
-argv, hooks stop wrapping shell syntax, MCP stdio framing is byte-only, `api-proxy` matches
-paths with `urlsplit`, `testreport` needs a real verdict, digest line numbers match the vault,
-and Study 7 is re-billed honestly for the Unbloat arm's own search output. Full notes, with
-0.8.0 through 0.5.0, are in [`CHANGELOG.md`](./CHANGELOG.md).
+**0.9.1** fixes 23 findings from a third independent audit, each with a regression test:
+`fold_file` no longer translates CRLF, the vault lock can no longer be stolen by a stale
+reclaim, `search` rejects catastrophic regexes instead of hanging, `prune` keeps slots a branch
+still references, the ledger survives a partial file, `api-proxy` reads the body before sending
+a status line, follows no redirects (so your API key cannot be replayed to another origin),
+decompresses gzip request bodies, `unbloat audit` stops double-counting the reported prefix,
+the cold-cache checkpoint reports a real break-even horizon, and the CLI prints errors instead
+of tracebacks. Full notes, with 0.9.0 through 0.5.0, are in [`CHANGELOG.md`](./CHANGELOG.md).
 
 ## License
 

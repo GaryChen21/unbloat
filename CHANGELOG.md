@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.9.1
+
+*(23 findings from a third independent audit; every one has a regression test in
+`tests/test_unbloat.py::TestUnbloatV091AuditFixes`)*
+
+- **`fold_file` / `board_set_file` are byte-exact again.** `_read_bounded_file` used text mode,
+  which translated CRLF and lone CR to LF before the vault ever saw the bytes, so
+  `unbloat restore` returned a file the user never had. It now reads bytes and decodes.
+  `parser` also falls back to a generic outline when `ast` counts more lines than the vault
+  does, instead of crashing with `IndexError` on CR-only payloads.
+- **The vault lock cannot be stolen any more.** A stale reclaim used to `unlink` the lock path;
+  a second process could then delete the *live* holder's lock and a third process would enter
+  the critical section too (POSIX only). Reclaim now renames the stale lock aside and release
+  only unlinks the inode this acquisition created.
+- **`search` stops hanging on catastrophic regexes.** `(a+)+`, `(.*a){20}` and friends are
+  rejected with a clear message instead of blocking for minutes; the 2 s budget is checked
+  every 64 lines rather than every 1024, so the documented cap actually applies.
+- **`prune` no longer deletes a slot a branch still points at** (it left `list_branches()` and
+  the handoff capsule advertising a slot that raised `KeyError`), and it compacts
+  `labels.json`, which grew forever.
+- **Branch archives are lossless and collision-safe.** The archive slot now uses 12 hex chars
+  (8 collided after ~77k blobs and silently restored another branch's text), is verified
+  against its SHA-256 before reuse, and keeps CRLF / U+2028 via `_split_lines_exact`.
+- **A partial `ledger.json` no longer crashes every command.** Missing counters are filled from
+  the defaults on load instead of raising `KeyError` in `fold` and `stats`.
+- **`unbloat audit` stops double-counting.** The provider-reported prefix already contains the
+  turn's own items; adding them again inflated the estimate (2006 vs 2002 on a two-turn file).
+  Claude Code transcripts now carry the assistant entry's `usage` to the next turn, so the
+  "trust the reported prefix" path finally fires for that format.
+- **`api-proxy` correctness and safety:** the buffered body is read before the status line is
+  sent (an upstream that died mid-body used to produce a doubled `HTTP/1.1 200` + `502` in one
+  response), 3xx is relayed instead of followed (following it replayed `Authorization` /
+  `x-api-key` to a foreign origin), gzip request bodies are decompressed before rewriting,
+  `DELETE` sends the body it advertised in `Content-Length`, `Content-Length` above 64 MiB is
+  refused with 413 instead of buffered into RAM, a malformed chunk size closes the connection,
+  and `observe` mode no longer books fictional savings into the real counters.
+- **MCP proxy:** non-string JSON-RPC ids no longer raise `TypeError` and kill the bridge;
+  `structuredContent` is only dropped for tools whose `tools/list` entry declared no schema;
+  a malformed downstream frame is logged instead of silently ending the reader thread.
+- **MCP server answers protocol errors correctly:** non-object `params` returns `-32602` and an
+  internal failure on a non-tool method returns a JSON-RPC `error` instead of a tools-shaped
+  result, which made clients fail to initialise with an unrelated message.
+- **PostToolUse hook passes through instead of crashing** when a payload is above the 8 MiB fold
+  ceiling (it exited 1 with a traceback and emitted no JSON).
+- **CLI:** stdin and stderr are reconfigured to UTF-8 (piped non-ASCII payloads were stored
+  corrupted through the Windows locale codec), usage errors print one line and exit 2 instead of
+  raising tracebacks, `--dir` is accepted after the subcommand, and `--chars` with
+  comma-separated ranges is rejected instead of silently ignored.
+- **`checkpoint`:** the cold-cache path computes a real break-even horizon (it was hardcoded to
+  1 regardless of compaction overhead) and an exact break-even tie is reported as a compaction
+  rather than "requires 1 turns (> 1 expected turns)".
+- **`budget`:** status thresholds compare unrounded ratios, so 91.96% is no longer CRITICAL and
+  79.96% is no longer HIGH.
+- **Parser:** log density no longer matches `default`/`fault` through `re.IGNORECASE` (prose
+  config docs became "logs"), pytest summaries containing `warnings` / `xfailed` classify as a
+  test report, log hotspots dedupe on volatile numbers (`tx=NNN`) so 120 identical rollbacks
+  are one hotspot instead of 21, long error samples keep their tail (`…DEFINITIVE_CAUSE=...`),
+  CSV digests parse quoted fields that contain newlines as one record, and a diff saved as
+  `patch.py` is still a diff.
+- **Tokenizer:** the stdlib fallback counts a lone newline or tab as a token (it counted single
+  whitespace as 0, so `a\nb\nc` read as 3 where o200k_base says 5), and the docstring now states
+  the real error band (~±20% on logs and prose, wider on dense code) instead of claiming ±5-10%.
+- **Vault telemetry:** `search` output has its own `search_tokens_spent` counter instead of being
+  billed into `unfold_tokens_spent`.
+- **Housekeeping:** dead code removed (`_SHELL_SYNTAX_RE`, `_read_exact`, `asdict`, `budget_met`,
+  an unused `isinstance` guard and an expression-statement pop); the bundled-copy test now
+  covers every module instead of a hand-kept list of seven.
+
 ## 0.9.0
 
 *(19 findings from a second independent audit; every one has a regression test in

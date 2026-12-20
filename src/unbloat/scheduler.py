@@ -164,6 +164,14 @@ class CacheAwareScheduler:
                     ),
                 )
 
+            # Cold path break-even is not always 1: with a large compaction overhead the
+            # saving only appears after R turns of beta-paid prefill on the smaller prefix.
+            #   beta*W + (R-1)*gamma*W > overhead  ->  R > 1 + (overhead - beta*W)/(gamma*W)
+            if gamma > 0:
+                cold_r_star = max(1, math.floor(1 + (compaction_overhead_tokens - beta * W) / (gamma * W)) + 1)
+            else:
+                cold_r_star = 1
+
             return CheckpointDecision(
                 action="COMPACT_NOW_CACHE_COLD",
                 cache_is_hot=False,
@@ -173,7 +181,7 @@ class CacheAwareScheduler:
                 reclaimable_tokens=W,
                 surviving_tokens=S,
                 expected_remaining_turns=R,
-                breakeven_turns_required=1,
+                breakeven_turns_required=cold_r_star,
                 projected_cost_hold_usd=round(cost_hold, 6),
                 projected_cost_compact_usd=round(cost_compact, 6),
                 projected_net_savings_usd=round(savings, 6),
@@ -198,7 +206,7 @@ class CacheAwareScheduler:
         numer = (beta - gamma) * S + compaction_overhead_tokens
         r_star = max(1, math.ceil(numer / denom)) if denom > 0 else 999999
 
-        if savings > 0 and R >= r_star:
+        if savings >= 0 and R >= r_star:
             return CheckpointDecision(
                 action="COMPACT_NOW_HIGH_PAYOFF",
                 cache_is_hot=True,
