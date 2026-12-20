@@ -1791,7 +1791,16 @@ class TestAuditMultiAgent(unittest.TestCase):
                 "type": "event_msg",
                 "payload": {
                     "type": "token_count",
-                    "info": {"last_token_usage": {"input_tokens": 30000, "cached_input_tokens": 10000, "output_tokens": 500}},
+                    "info": {
+                        "last_token_usage": {
+                            "input_tokens": 30000,
+                            "cached_input_tokens": 10000,
+                            "cache_write_input_tokens": 2000,
+                            "output_tokens": 500,
+                            "reasoning_output_tokens": 100,
+                            "total_tokens": 30500,
+                        }
+                    },
                 },
             },
             {
@@ -1807,10 +1816,12 @@ class TestAuditMultiAgent(unittest.TestCase):
         # Two user messages = two API requests; the token_count event reports the first prefix.
         self.assertEqual(rep["total_turns"], 2)
         self.assertEqual(rep["reported_cache_read_tokens"], 10000)
+        self.assertEqual(rep["reported_cache_write_tokens"], 2000)
         # Same convention as Claude Code: the reported prefix of request k is the floor for
         # the prefix of request k+1, so the cumulative replay is anchored at 30k not 3 tokens.
         self.assertGreaterEqual(rep["cumulative_replay_tokens"], 30000)
-        self.assertEqual(rep["top_bloat_bombs"][0]["label"], "tool_result:c1")
+        # Rollout call ids are mapped back to the tool name, same as Claude Code tool_use ids.
+        self.assertEqual(rep["top_bloat_bombs"][0]["label"], "tool_result:shell")
 
     def test_hermes_state_db(self) -> None:
         import sqlite3

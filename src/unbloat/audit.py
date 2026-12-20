@@ -20,6 +20,7 @@ Never sends data over the network and never prints raw transcript contents.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -157,7 +158,7 @@ def _normalize_claude_entry(
     return None
 
 
-def _normalize_codex_entry(entry: dict[str, Any]) -> _Record | None:
+def _normalize_codex_entry(entry: dict[str, Any], tool_names: dict[str, str] | None = None) -> _Record | None:
     """Codex CLI rollout JSONL: {"type": "response_item"|"event_msg", "payload": {...}}."""
     payload = entry.get("payload")
     if not isinstance(payload, dict):
@@ -180,7 +181,8 @@ def _normalize_codex_entry(entry: dict[str, Any]) -> _Record | None:
         usage = {
             "input_tokens": max(total_in - cached, 0),
             "cache_read_input_tokens": cached,
-            "cache_creation_input_tokens": 0,
+            # Newer Codex builds report cache writes separately; older ones omit the field.
+            "cache_creation_input_tokens": _as_int(last.get("cache_write_input_tokens")),
         }
         return _Record(role="assistant", ts=ts, usage=usage)
 
@@ -207,23 +209,21 @@ def _normalize_codex_entry(entry: dict[str, Any]) -> _Record | None:
 
     if ptype == "function_call":
         args = payload.get("arguments")
+        name = str(payload.get("name") or "tool")
+        call_id = str(payload.get("call_id") or payload.get("id") or "")
+        if tool_names is not None and call_id:
+            tool_names[call_id] = name
         if args is None:
             return None
-        return _Record(
-            role="assistant",
-            items=[(f"tool_use:{payload.get('name') or 'tool'}", _stringify(args))],
-            ts=ts,
-        )
+        return _Record(role="assistant", items=[(f"tool_use:{name}", _stringify(args))], ts=ts)
 
     if ptype == "function_call_output":
         out = payload.get("output")
         if out is None:
             return None
-        return _Record(
-            role="tool",
-            items=[(f"tool_result:{payload.get('call_id') or 'anon'}", _stringify(out))],
-            ts=ts,
-        )
+        call_id = str(payload.get("call_id") or "anon")
+        label = (tool_names or {}).get(call_id) or call_id
+        return _Record(role="tool", items=[(f"tool_result:{label}", _stringify(out))], ts=ts)
 
     if ptype == "reasoning":
         summary = payload.get("summary")
@@ -319,7 +319,7 @@ def _records_from_jsonl(path: Path) -> tuple[list[_Record], bool]:
 
             codex_payload = entry.get("payload")
             if isinstance(codex_payload, dict) and entry.get("type") in ("response_item", "event_msg"):
-                codex = _normalize_codex_entry(entry)
+                codex = _normalize_codex_entry(entry, tool_names)
                 if codex is not None:
                     records.append(codex)
                 continue
@@ -551,9 +551,11 @@ def discover_default_transcripts(limit: int = 25) -> list[Path]:
             if transcript.is_dir() and any(transcript.glob("*.jsonl")):
                 found.append(transcript)
 
-    codex = home / ".codex" / "sessions"
-    if codex.is_dir():
-        found.extend(p for p in codex.rglob("*.jsonl") if p.is_file())
+    codex_home = Path(os.environ.get("CODEX_HOME") or (home / ".codex"))
+    for sub in ("sessions", "archived_sessions"):
+        codex_dir = codex_home / sub
+        if codex_dir.is_dir():
+            found.extend(p for p in codex_dir.rglob("rollout-*.jsonl") if p.is_file())
 
     for db in (
         home / "AppData" / "Local" / "hermes" / "state.db",
