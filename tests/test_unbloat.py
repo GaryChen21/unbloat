@@ -1868,6 +1868,78 @@ class TestAuditMultiAgent(unittest.TestCase):
         rep = audit_transcripts([junk, self.root / "missing.jsonl"])
         self.assertEqual(rep["sessions_audited"], 0)
 
+    def test_audit_auto_detects_model_and_pricing_across_agents(self) -> None:
+        import sqlite3
+
+        from unbloat.audit import audit_transcripts, format_audit_report
+
+        # 1. Antigravity Gemini model -> gemini-frontier
+        ag_file = self.root / "ag.jsonl"
+        ag_file.write_text(
+            "\n".join(
+                [
+                    json.dumps({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "hi"}),
+                    json.dumps(
+                        {
+                            "source": "MODEL",
+                            "type": "PLANNER_RESPONSE",
+                            "model": "gemini-4-neon-medium",
+                            "content": "ok",
+                            "input_tokens": 1200,
+                            "cache_read_tokens": 800,
+                        }
+                    ),
+                ]
+            ),
+            encoding="utf-8",
+        )
+        rep_ag = audit_transcripts([ag_file])
+        self.assertEqual(rep_ag["model"], "gemini-4-neon-medium")
+        self.assertEqual(rep_ag["provider"], "gemini-frontier")
+        self.assertIn("gemini-4-neon-medium, pricing=gemini-frontier", format_audit_report(rep_ag))
+
+        # 2. Codex CLI GPT model -> openai-frontier
+        codex_file = self.root / "rollout-1.jsonl"
+        codex_file.write_text(
+            "\n".join(
+                [
+                    json.dumps({"type": "turn_context", "payload": {"model": "gpt-5-codex"}}),
+                    json.dumps(
+                        {
+                            "type": "response_item",
+                            "payload": {"type": "message", "role": "user", "content": "check tests"},
+                        }
+                    ),
+                ]
+            ),
+            encoding="utf-8",
+        )
+        rep_cx = audit_transcripts([codex_file])
+        self.assertEqual(rep_cx["model"], "gpt-5-codex")
+        self.assertEqual(rep_cx["provider"], "openai-frontier")
+
+        # 3. Hermes state.db GLM model -> uncached-generic (not anthropic-sonnet)
+        db = self.root / "hermes_models.db"
+        con = sqlite3.connect(db)
+        con.execute("create table sessions (id text primary key, model text)")
+        con.execute(
+            "create table messages (id integer primary key, session_id text, role text, content text, timestamp real)"
+        )
+        con.execute("insert into sessions values ('s1', 'glm-5.3-flash')")
+        con.execute("insert into messages (session_id, role, content, timestamp) values ('s1', 'user', 'hello', 100.0)")
+        con.commit()
+        con.close()
+
+        rep_hm = audit_transcripts([db])
+        self.assertEqual(rep_hm["model"], "glm-5.3-flash")
+        self.assertEqual(rep_hm["provider"], "uncached-generic")
+        self.assertIn("glm-5.3-flash, pricing=uncached-generic", format_audit_report(rep_hm))
+
+        # 4. Explicit provider override still works
+        rep_override = audit_transcripts([db], provider="anthropic-opus")
+        self.assertEqual(rep_override["provider"], "anthropic-opus")
+        self.assertEqual(rep_override["model"], "glm-5.3-flash")
+
 
 if __name__ == "__main__":
     unittest.main()

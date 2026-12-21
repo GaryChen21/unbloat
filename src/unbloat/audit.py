@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -52,6 +53,36 @@ class _Record:
     usage: dict[str, Any] | None = None
     # True when this record marks an API request boundary (Antigravity model steps).
     step_boundary: bool = False
+    model: str | None = None
+
+
+def _clean_model_name(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    val = raw.strip()
+    return val or None
+
+
+def _infer_provider_from_model(model: str | None) -> str | None:
+    if not model:
+        return None
+    low = model.lower()
+    if "opus" in low:
+        return "anthropic-opus"
+    if "claude" in low or "sonnet" in low or "haiku" in low:
+        return "anthropic-sonnet"
+    if "gemini" in low:
+        return "gemini-frontier"
+    if (
+        "gpt" in low
+        or "codex" in low
+        or low.startswith(("o1", "o3", "o4"))
+        or "/o1" in low
+        or "/o3" in low
+        or "/o4" in low
+    ):
+        return "openai-frontier"
+    return "uncached-generic"
 
 
 @dataclass
@@ -137,11 +168,12 @@ def _claude_content_items(role: str, content: Any, tool_names: dict[str, str]) -
 
 def _normalize_claude_entry(
     entry: dict[str, Any], tool_names: dict[str, str]
-) -> tuple[str, list[tuple[str, str]], dict[str, Any] | None] | None:
+) -> tuple[str, list[tuple[str, str]], dict[str, Any] | None, str | None] | None:
     msg = entry.get("message")
     if isinstance(msg, dict) and entry.get("type") in ("user", "assistant"):
         role = str(msg.get("role") or entry.get("type"))
         usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else None
+        model = _clean_model_name(msg.get("model") or entry.get("model"))
         content = msg.get("content")
         if isinstance(content, list):
             for blk in content:
@@ -150,11 +182,12 @@ def _normalize_claude_entry(
                     bname = str(blk.get("name", ""))
                     if bid and bname:
                         tool_names[bid] = bname
-        return role, _claude_content_items(role, content, tool_names), usage
+        return role, _claude_content_items(role, content, tool_names), usage, model
     if "role" in entry and "content" in entry:
         role = str(entry["role"])
         usage = entry.get("usage") if isinstance(entry.get("usage"), dict) else None
-        return role, _claude_content_items(role, entry.get("content"), tool_names), usage
+        model = _clean_model_name(entry.get("model"))
+        return role, _claude_content_items(role, entry.get("content"), tool_names), usage, model
     return None
 
 
@@ -266,7 +299,8 @@ def _normalize_antigravity_entry(entry: dict[str, Any]) -> _Record | None:
             "cache_read_input_tokens": _as_int(entry.get("cache_read_tokens") or entry.get("cache_read_input_tokens")),
             "cache_creation_input_tokens": 0,
         }
-        return _Record(role="assistant", items=items, ts=ts, usage=usage, step_boundary=True)
+        model = _clean_model_name(entry.get("model") or entry.get("model_id"))
+        return _Record(role="assistant", items=items, ts=ts, usage=usage, step_boundary=True, model=model)
 
     if source == "USER_EXPLICIT" or etype == "USER_INPUT":
         content = entry.get("content")
@@ -296,6 +330,7 @@ def _records_from_jsonl(path: Path) -> tuple[list[_Record], bool]:
     records: list[_Record] = []
     tool_names: dict[str, str] = {}
     saw_antigravity = False
+    codex_model: str | None = None
     with path.open("r", encoding="utf-8", errors="replace") as fh:
         for raw_line in fh:
             raw_line = raw_line.strip()
@@ -318,19 +353,28 @@ def _records_from_jsonl(path: Path) -> tuple[list[_Record], bool]:
                 continue
 
             codex_payload = entry.get("payload")
+            if isinstance(codex_payload, dict) and entry.get("type") in ("turn_context", "session_meta"):
+                cm = _clean_model_name(codex_payload.get("model"))
+                if cm:
+                    codex_model = cm
+                continue
             if isinstance(codex_payload, dict) and entry.get("type") in ("response_item", "event_msg"):
                 codex = _normalize_codex_entry(entry, tool_names)
                 if codex is not None:
+                    if codex.model is None and codex_model:
+                        codex.model = codex_model
                     records.append(codex)
                 continue
 
             claude = _normalize_claude_entry(entry, tool_names)
             if claude is None:
                 continue
-            role, items, usage = claude
+            role, items, usage, model = claude
             if not items and not usage:
                 continue
-            records.append(_Record(role=role, items=items, ts=_parse_timestamp(entry.get("timestamp")), usage=usage))
+            records.append(
+                _Record(role=role, items=items, ts=_parse_timestamp(entry.get("timestamp")), usage=usage, model=model)
+            )
     return records, saw_antigravity
 
 
@@ -357,6 +401,15 @@ def _records_from_hermes_db(path: Path) -> list[tuple[str, list[_Record]]]:
         cols = {row[1] for row in con.execute("pragma table_info(messages)")}
         if not {"session_id", "role", "content"} <= cols:
             return []
+        session_models: dict[str, str] = {}
+        if "sessions" in tables:
+            scols = {row[1] for row in con.execute("pragma table_info(sessions)")}
+            if {"id", "model"} <= scols:
+                for sid_row, model_row in con.execute("select id, model from sessions"):
+                    cm = _clean_model_name(model_row)
+                    if sid_row is not None and cm:
+                        session_models[str(sid_row)] = cm
+
         wanted = [c for c in ("session_id", "id", "role", "content", "tool_name", "tool_calls", "timestamp") if c in cols]
         order = "message_id" if "message_id" in cols else ("id" if "id" in cols else "rowid")
         query = f"select {', '.join(wanted)} from messages order by session_id, {order}"
@@ -394,7 +447,9 @@ def _records_from_hermes_db(path: Path) -> list[tuple[str, list[_Record]]]:
                             items.append((f"tool_use:{name}", _stringify(args)))
             if not items:
                 continue
-            sessions.setdefault(sid, []).append(_Record(role=role, items=items, ts=ts))
+            sessions.setdefault(sid, []).append(
+                _Record(role=role, items=items, ts=ts, model=session_models.get(sid))
+            )
         return list(sessions.items())
     except sqlite3.Error:
         return []
@@ -587,20 +642,40 @@ def discover_default_transcripts(limit: int = 25) -> list[Path]:
 
 def audit_transcripts(
     paths: list[Path],
-    provider: str = "anthropic-sonnet",
+    provider: str = "auto",
     threshold_tokens: int = 400,
     top_n: int = 5,
 ) -> dict[str, Any]:
     """Audit transcript files, directories or Hermes state.db files; return bloat metrics."""
-    if provider not in PRICING_PRESETS:
-        raise ValueError(f"Unknown provider '{provider}'. Choose from: {', '.join(PRICING_PRESETS)}")
-    pricing = PRICING_PRESETS[provider]
+    if provider != "auto" and provider not in PRICING_PRESETS:
+        raise ValueError(f"Unknown provider '{provider}'. Choose from: auto, {', '.join(PRICING_PRESETS)}")
+
+    paths = [Path(p) for p in paths]  # accept str paths from CLI/tests without an AttributeError
+
+    loaded_sessions: list[tuple[str, list[_Record]]] = []
+    model_counts: Counter[str] = Counter()
+    for path in paths:
+        if not path.exists():
+            continue
+        for session_label, records in _load_sessions(path):
+            loaded_sessions.append((session_label, records))
+            for rec in records:
+                if rec.model:
+                    model_counts[rec.model] += 1
+
+    detected_models = [m for m, _ in model_counts.most_common()]
+    dominant_model = detected_models[0] if detected_models else None
+
+    if provider == "auto":
+        resolved_provider = _infer_provider_from_model(dominant_model) or "anthropic-sonnet"
+    else:
+        resolved_provider = provider
+
+    pricing = PRICING_PRESETS[resolved_provider]
     base_rate = pricing.input_per_mtok / 1_000_000.0
     write_mult = pricing.cache_write_multiplier
     read_mult = pricing.cache_read_multiplier
     ttl_s = float(pricing.ttl_seconds)
-
-    paths = [Path(p) for p in paths]  # accept str paths from CLI/tests without an AttributeError
 
     sessions_audited = 0
     total_turns = 0
@@ -612,50 +687,47 @@ def audit_transcripts(
     reported_cache_reads = 0
     all_bombs: list[BloatItem] = []
 
-    for path in paths:
-        if not path.exists():
+    for session_label, records in loaded_sessions:
+        turns, thrash, cw, cr = _build_turns(records, ttl_s)
+        hot_cache_thrash_events += thrash
+        reported_cache_writes += cw
+        reported_cache_reads += cr
+        if not turns:
             continue
-        for session_label, records in _load_sessions(path):
-            turns, thrash, cw, cr = _build_turns(records, ttl_s)
-            hot_cache_thrash_events += thrash
-            reported_cache_writes += cw
-            reported_cache_reads += cr
-            if not turns:
-                continue
 
-            sessions_audited += 1
-            n_turns = len(turns)
-            total_turns += n_turns
-            running_prefix = 0
-            for idx, turn in enumerate(turns):
-                remaining = n_turns - idx
-                counted = [(label, count_tokens(txt)) for label, txt in turn.items]
-                # The provider told us how big the prefix really was; trust it over our own
-                # token sum when it is larger (delta digests, system prompt, tool schemas).
-                # `reported_prefix` already includes THIS turn's content, so adding the items on
-                # top of it counted the turn twice (2006 instead of 2000 for two 1000-token turns).
-                counted_sum = sum(tok for _, tok in counted)
-                if turn.reported_prefix:
-                    running_prefix = max(running_prefix + counted_sum, turn.reported_prefix)
-                else:
-                    running_prefix += counted_sum
-                for label, tok in counted:
-                    if tok >= threshold_tokens:
-                        replay = tok * remaining
-                        folded_est = min(tok, max(MIN_FOLDED_DIGEST_TOKENS, int(tok * CONSERVATIVE_FOLD_KEEP_RATIO)))
-                        saved_replay = max(0, (tok - folded_est) * remaining)
-                        total_foldable_replay += replay
-                        total_estimated_saved_replay += saved_replay
-                        all_bombs.append(
-                            BloatItem(
-                                session=session_label,
-                                label=label,
-                                tokens=tok,
-                                remaining_turns=remaining,
-                                replay_tokens=replay,
-                            )
+        sessions_audited += 1
+        n_turns = len(turns)
+        total_turns += n_turns
+        running_prefix = 0
+        for idx, turn in enumerate(turns):
+            remaining = n_turns - idx
+            counted = [(label, count_tokens(txt)) for label, txt in turn.items]
+            # The provider told us how big the prefix really was; trust it over our own
+            # token sum when it is larger (delta digests, system prompt, tool schemas).
+            # `reported_prefix` already includes THIS turn's content, so adding the items on
+            # top of it counted the turn twice (2006 instead of 2000 for two 1000-token turns).
+            counted_sum = sum(tok for _, tok in counted)
+            if turn.reported_prefix:
+                running_prefix = max(running_prefix + counted_sum, turn.reported_prefix)
+            else:
+                running_prefix += counted_sum
+            for label, tok in counted:
+                if tok >= threshold_tokens:
+                    replay = tok * remaining
+                    folded_est = min(tok, max(MIN_FOLDED_DIGEST_TOKENS, int(tok * CONSERVATIVE_FOLD_KEEP_RATIO)))
+                    saved_replay = max(0, (tok - folded_est) * remaining)
+                    total_foldable_replay += replay
+                    total_estimated_saved_replay += saved_replay
+                    all_bombs.append(
+                        BloatItem(
+                            session=session_label,
+                            label=label,
+                            tokens=tok,
+                            remaining_turns=remaining,
+                            replay_tokens=replay,
                         )
-                total_cumulative_replay += running_prefix
+                    )
+            total_cumulative_replay += running_prefix
 
     all_bombs.sort(key=lambda b: b.replay_tokens, reverse=True)
     top_bombs = [
@@ -680,7 +752,9 @@ def audit_transcripts(
     )
 
     return {
-        "provider": provider,
+        "provider": resolved_provider,
+        "model": dominant_model,
+        "detected_models": detected_models,
         "tokenizer": tokenizer_backend(),
         "threshold_tokens": threshold_tokens,
         "sessions_audited": sessions_audited,
@@ -711,8 +785,15 @@ def format_audit_report(report: dict[str, Any]) -> str:
             "Supported: Claude Code, Antigravity, Codex CLI, Hermes state.db, generic {role, content} JSONL"
         )
 
+    detected = report.get("detected_models") or ([] if not report.get("model") else [report["model"]])
+    if detected:
+        model_tag = detected[0] if len(detected) == 1 else f"{detected[0]} +{len(detected) - 1} more"
+        header = f"Unbloat Offline Session Audit ({model_tag}, pricing={report['provider']}, tokenizer={report['tokenizer']})"
+    else:
+        header = f"Unbloat Offline Session Audit ({report['provider']}, tokenizer={report['tokenizer']})"
+
     lines = [
-        f"Unbloat Offline Session Audit ({report['provider']}, tokenizer={report['tokenizer']})",
+        header,
         f"  Sessions / Turns       : {report['sessions_audited']} / {report['total_turns']:,}",
         f"  Cumulative Replay Tok  : {report['cumulative_replay_tokens']:,}",
         f"  Est. Saved Replay Tok  : {report['estimated_saved_replay_tokens']:,} "

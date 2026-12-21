@@ -205,7 +205,12 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="*",
         help="Transcript files/dirs or Hermes state.db. Default: auto-discover Claude Code, Antigravity, Codex, Hermes.",
     )
-    p_audit.add_argument("--provider", choices=list(PRICING_PRESETS.keys()), default="anthropic-sonnet")
+    p_audit.add_argument(
+        "--provider",
+        choices=["auto", *PRICING_PRESETS.keys()],
+        default="auto",
+        help="Pricing preset (default: auto-detect from session model).",
+    )
     p_audit.add_argument("--threshold", type=int, default=400, help="Min tokens for an item to count as foldable.")
     p_audit.add_argument("--top", type=int, default=5, help="Number of top bloat bombs to list.")
     p_audit.add_argument("--limit", type=int, default=25, help="Max transcripts when scanning default directory.")
