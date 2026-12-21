@@ -1899,7 +1899,8 @@ class TestAuditMultiAgent(unittest.TestCase):
         txt_ag = format_audit_report(rep_ag)
         self.assertIn("gemini-4-neon-medium, tokenizer=", txt_ag)
         self.assertIn("Raw Replay Tokens", txt_ag)
-        self.assertIn("With Unbloat (est.)", txt_ag)
+        self.assertIn("With Unbloat (folded)", txt_ag)
+        self.assertIn("measured via Unbloat parser", txt_ag)
         self.assertNotIn("Est. Uncached Spend", txt_ag)
 
         # 2. Codex CLI GPT model -> openai-frontier

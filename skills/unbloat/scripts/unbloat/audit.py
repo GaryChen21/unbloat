@@ -24,14 +24,54 @@ import os
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
+import hashlib
 from pathlib import Path
 from typing import Any
 
+from .parser import build_structural_digest
 from .scheduler import PRICING_PRESETS
 from .tokenizer import count_tokens, tokenizer_backend
 
-CONSERVATIVE_FOLD_KEEP_RATIO = 0.20  # 80% estimated reduction (conservative vs 68-90% observed)
-MIN_FOLDED_DIGEST_TOKENS = 60
+
+def _measure_real_fold_tokens(
+    content: str,
+    label: str,
+    raw_tokens: int,
+    cache: dict[tuple[str, str], int],
+) -> int:
+    """Run the real Unbloat structural digest parser in memory (no disk writes) and return
+    the exact token count of the folded output. Returns `raw_tokens` if folding does not shrink it."""
+    key = (hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()[:16], label)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+
+    digest_text = content
+    raw_lines = content.split("\n")
+    n_lines = len(raw_lines)
+    if n_lines <= 3 and content.lstrip().startswith(("{", "[")):
+        try:
+            parsed_json = json.loads(content)
+            pretty = json.dumps(parsed_json, indent=2, ensure_ascii=False)
+            pretty_lines = pretty.split("\n")
+            if len(pretty_lines) > n_lines:
+                digest_text = pretty
+                n_lines = len(pretty_lines)
+        except Exception:
+            pass
+
+    digest = build_structural_digest(digest_text, source_hint=label)
+    slot_id = f"s_{key[0][:12]}"
+    header = (
+        f"[UNBLOAT:{slot_id} | label={label} | type={digest.content_type} "
+        f"| {n_lines} lines | {raw_tokens} -> 0 tok]"
+    )
+    footer = f"Recall: `unbloat_unfold('{slot_id}', start, end)` or `unbloat_search('{slot_id}', query)`"
+    rendered = "\n".join([header, *digest.summary_lines, footer])
+    emitted = count_tokens(rendered)
+    result = emitted if emitted < raw_tokens else raw_tokens
+    cache[key] = result
+    return result
 
 
 @dataclass
@@ -686,6 +726,7 @@ def audit_transcripts(
     reported_cache_writes = 0
     reported_cache_reads = 0
     all_bombs: list[BloatItem] = []
+    fold_cache: dict[tuple[str, str], int] = {}
 
     for session_label, records in loaded_sessions:
         turns, thrash, cw, cr = _build_turns(records, ttl_s)
@@ -701,21 +742,21 @@ def audit_transcripts(
         running_prefix = 0
         for idx, turn in enumerate(turns):
             remaining = n_turns - idx
-            counted = [(label, count_tokens(txt)) for label, txt in turn.items]
+            counted = [(label, txt, count_tokens(txt)) for label, txt in turn.items]
             # The provider told us how big the prefix really was; trust it over our own
             # token sum when it is larger (delta digests, system prompt, tool schemas).
             # `reported_prefix` already includes THIS turn's content, so adding the items on
             # top of it counted the turn twice (2006 instead of 2000 for two 1000-token turns).
-            counted_sum = sum(tok for _, tok in counted)
+            counted_sum = sum(tok for _, _, tok in counted)
             if turn.reported_prefix:
                 running_prefix = max(running_prefix + counted_sum, turn.reported_prefix)
             else:
                 running_prefix += counted_sum
-            for label, tok in counted:
+            for label, txt, tok in counted:
                 if tok >= threshold_tokens:
                     replay = tok * remaining
-                    folded_est = min(tok, max(MIN_FOLDED_DIGEST_TOKENS, int(tok * CONSERVATIVE_FOLD_KEEP_RATIO)))
-                    saved_replay = max(0, (tok - folded_est) * remaining)
+                    folded_tok = _measure_real_fold_tokens(txt, label, tok, fold_cache)
+                    saved_replay = max(0, (tok - folded_tok) * remaining)
                     total_foldable_replay += replay
                     total_estimated_saved_replay += saved_replay
                     all_bombs.append(
@@ -756,6 +797,7 @@ def audit_transcripts(
     return {
         "provider": resolved_provider,
         "show_pricing": provider != "auto",
+        "measurement_mode": "real_parser",
         "model": dominant_model,
         "detected_models": detected_models,
         "tokenizer": tokenizer_backend(),
@@ -811,9 +853,9 @@ def format_audit_report(report: dict[str, Any]) -> str:
         header,
         f"  Sessions / Turns      : {report['sessions_audited']} / {report['total_turns']:,}",
         f"  Raw Replay Tokens     : {raw_tok:,} (100.0%)",
-        f"  With Unbloat (est.)   : {with_unbloat_tok:,} ({rem_pct:.1f}%)",
-        f"  Est. Saved Tokens     : {saved_tok:,} "
-        f"(-{red_pct:.1f}%, conservative 80% fold on items >= {report['threshold_tokens']} tok)",
+        f"  With Unbloat (folded) : {with_unbloat_tok:,} ({rem_pct:.1f}%)",
+        f"  Saved Replay Tokens   : {saved_tok:,} "
+        f"(-{red_pct:.1f}%, measured via Unbloat parser on items >= {report['threshold_tokens']} tok)",
     ]
     if show_pricing:
         lines.extend(
