@@ -745,14 +745,17 @@ def audit_transcripts(
     est_cached_cost = total_cumulative_replay * base_rate * read_mult
     est_uncached_saved = total_estimated_saved_replay * base_rate
     est_cached_saved = total_estimated_saved_replay * base_rate * read_mult
+    est_with_unbloat = max(0, total_cumulative_replay - total_estimated_saved_replay)
     reduction_pct = (
         (total_estimated_saved_replay / total_cumulative_replay) * 100.0
         if total_cumulative_replay
         else 0.0
     )
+    remaining_pct = round(100.0 - round(reduction_pct, 1), 1) if total_cumulative_replay else 0.0
 
     return {
         "provider": resolved_provider,
+        "show_pricing": provider != "auto",
         "model": dominant_model,
         "detected_models": detected_models,
         "tokenizer": tokenizer_backend(),
@@ -760,6 +763,8 @@ def audit_transcripts(
         "sessions_audited": sessions_audited,
         "total_turns": total_turns,
         "cumulative_replay_tokens": total_cumulative_replay,
+        "estimated_with_unbloat_tokens": est_with_unbloat,
+        "estimated_remaining_pct": remaining_pct,
         "foldable_replay_tokens": total_foldable_replay,
         "estimated_saved_replay_tokens": total_estimated_saved_replay,
         "estimated_reduction_pct": round(reduction_pct, 1),
@@ -785,27 +790,43 @@ def format_audit_report(report: dict[str, Any]) -> str:
             "Supported: Claude Code, Antigravity, Codex CLI, Hermes state.db, generic {role, content} JSONL"
         )
 
+    show_pricing = bool(report.get("show_pricing", False))
     detected = report.get("detected_models") or ([] if not report.get("model") else [report["model"]])
+    meta_parts: list[str] = []
     if detected:
         model_tag = detected[0] if len(detected) == 1 else f"{detected[0]} +{len(detected) - 1} more"
-        header = f"Unbloat Offline Session Audit ({model_tag}, pricing={report['provider']}, tokenizer={report['tokenizer']})"
-    else:
-        header = f"Unbloat Offline Session Audit ({report['provider']}, tokenizer={report['tokenizer']})"
+        meta_parts.append(model_tag)
+    if show_pricing:
+        meta_parts.append(f"pricing={report['provider']}")
+    meta_parts.append(f"tokenizer={report['tokenizer']}")
+    header = f"Unbloat Offline Session Audit ({', '.join(meta_parts)})"
+
+    raw_tok = int(report["cumulative_replay_tokens"])
+    saved_tok = int(report["estimated_saved_replay_tokens"])
+    with_unbloat_tok = int(report.get("estimated_with_unbloat_tokens", max(0, raw_tok - saved_tok)))
+    red_pct = float(report["estimated_reduction_pct"])
+    rem_pct = float(report.get("estimated_remaining_pct", round(100.0 - red_pct, 1) if raw_tok else 0.0))
 
     lines = [
         header,
-        f"  Sessions / Turns       : {report['sessions_audited']} / {report['total_turns']:,}",
-        f"  Cumulative Replay Tok  : {report['cumulative_replay_tokens']:,}",
-        f"  Est. Saved Replay Tok  : {report['estimated_saved_replay_tokens']:,} "
-        f"(-{report['estimated_reduction_pct']:.1f}%, conservative 80% fold on items >= {report['threshold_tokens']} tok)",
-        f"  Est. Uncached Spend    : ${report['estimated_uncached_cost_usd']:.4f} "
-        f"(est. save ${report['estimated_uncached_savings_usd']:.4f})",
-        f"  Est. Cached Spend      : ${report['estimated_cached_cost_usd']:.4f} "
-        f"(est. save ${report['estimated_cached_savings_usd']:.4f})",
+        f"  Sessions / Turns      : {report['sessions_audited']} / {report['total_turns']:,}",
+        f"  Raw Replay Tokens     : {raw_tok:,} (100.0%)",
+        f"  With Unbloat (est.)   : {with_unbloat_tok:,} ({rem_pct:.1f}%)",
+        f"  Est. Saved Tokens     : {saved_tok:,} "
+        f"(-{red_pct:.1f}%, conservative 80% fold on items >= {report['threshold_tokens']} tok)",
     ]
+    if show_pricing:
+        lines.extend(
+            [
+                f"  Est. Uncached Spend   : ${report['estimated_uncached_cost_usd']:.4f} "
+                f"(est. save ${report['estimated_uncached_savings_usd']:.4f})",
+                f"  Est. Cached Spend     : ${report['estimated_cached_cost_usd']:.4f} "
+                f"(est. save ${report['estimated_cached_savings_usd']:.4f})",
+            ]
+        )
     if report["reported_cache_write_tokens"] or report["reported_cache_read_tokens"]:
         lines.append(
-            f"  Reported Cache W / R   : {report['reported_cache_write_tokens']:,} / "
+            f"  Reported Cache W / R  : {report['reported_cache_write_tokens']:,} / "
             f"{report['reported_cache_read_tokens']:,} tok "
             f"(hot-cache thrash events: {report['hot_cache_thrash_events']})"
         )

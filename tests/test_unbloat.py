@@ -1896,7 +1896,11 @@ class TestAuditMultiAgent(unittest.TestCase):
         rep_ag = audit_transcripts([ag_file])
         self.assertEqual(rep_ag["model"], "gemini-4-neon-medium")
         self.assertEqual(rep_ag["provider"], "gemini-frontier")
-        self.assertIn("gemini-4-neon-medium, pricing=gemini-frontier", format_audit_report(rep_ag))
+        txt_ag = format_audit_report(rep_ag)
+        self.assertIn("gemini-4-neon-medium, tokenizer=", txt_ag)
+        self.assertIn("Raw Replay Tokens", txt_ag)
+        self.assertIn("With Unbloat (est.)", txt_ag)
+        self.assertNotIn("Est. Uncached Spend", txt_ag)
 
         # 2. Codex CLI GPT model -> openai-frontier
         codex_file = self.root / "rollout-1.jsonl"
@@ -1933,12 +1937,17 @@ class TestAuditMultiAgent(unittest.TestCase):
         rep_hm = audit_transcripts([db])
         self.assertEqual(rep_hm["model"], "glm-5.3-flash")
         self.assertEqual(rep_hm["provider"], "uncached-generic")
-        self.assertIn("glm-5.3-flash, pricing=uncached-generic", format_audit_report(rep_hm))
+        txt_hm = format_audit_report(rep_hm)
+        self.assertIn("glm-5.3-flash, tokenizer=", txt_hm)
+        self.assertNotIn("Est. Uncached Spend", txt_hm)
 
-        # 4. Explicit provider override still works
+        # 4. Explicit provider override enables dollar spend lines
         rep_override = audit_transcripts([db], provider="anthropic-opus")
         self.assertEqual(rep_override["provider"], "anthropic-opus")
         self.assertEqual(rep_override["model"], "glm-5.3-flash")
+        txt_ov = format_audit_report(rep_override)
+        self.assertIn("pricing=anthropic-opus", txt_ov)
+        self.assertIn("Est. Uncached Spend", txt_ov)
 
 
 if __name__ == "__main__":
