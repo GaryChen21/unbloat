@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from typing import Any
 
 from .tokenizer import count_tokens
@@ -96,6 +97,9 @@ def _is_unbloat_tool(tool_name: str) -> bool:
     )
 
 
+_STREAMING_OR_INTERACTIVE_FLAGS = frozenset({"-f", "--follow", "--watch", "--pdb"})
+
+
 def handle_pre_tool_bash(
     payload: dict[str, Any],
     runner: str = "unbloat",
@@ -119,6 +123,23 @@ def handle_pre_tool_bash(
     low = cmd.lower()
     if not any(low == p or low.startswith(p + " ") for p in BULKY_COMMAND_PREFIXES):
         return None
+
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        tokens = cmd.split()
+    lower_tokens = [t.lower() for t in tokens]
+    if any(
+        tok in _STREAMING_OR_INTERACTIVE_FLAGS
+        or tok.startswith("--watch=")
+        or tok.startswith("--follow=")
+        for tok in lower_tokens[1:]
+    ):
+        return None
+    if lower_tokens and lower_tokens[0] == "vitest":
+        rest = set(lower_tokens[1:])
+        if "run" not in rest and "--run" not in rest:
+            return None
 
     updated = dict(tool_input)
     updated["command"] = f"{runner} run -- {cmd}"
@@ -155,10 +176,10 @@ def handle_post_tool(
     if head.startswith("[UNBLOAT:") or re.match(r"^\[exit=-?\d+\]\s*\[UNBLOAT:", head) or "\n[UNBLOAT:" in head:
         return None
 
+    vault.mark_api_activity()
     if count_tokens(text) < max(60, int(threshold_tokens)):
         return None
 
-    vault.mark_api_activity()
     try:
         res = vault.fold(content=text, label=f"hook:{tool_name}")
     except Exception:

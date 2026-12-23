@@ -7,12 +7,41 @@ VS Code Copilot, Cline, and any MCP client speaking JSON-RPC 2.0 over stdio.
 from __future__ import annotations
 
 import json
+import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .scheduler import CacheAwareScheduler, PRICING_PRESETS
-from .vault import UnbloatVault
+from .vault import UnbloatVault, resolve_vault_dir
+
+
+def _validate_mcp_file_path(raw_path: str) -> Path:
+    """Enforce optional `UNBLOAT_ALLOWED_ROOTS` allowlist and block sensitive credential dirs by default."""
+    target = Path(raw_path).expanduser().resolve()
+    env_roots = os.environ.get("UNBLOAT_ALLOWED_ROOTS", "").strip()
+    if env_roots:
+        allowed = [
+            Path(part.strip()).expanduser().resolve()
+            for part in env_roots.split(os.pathsep)
+            if part.strip()
+        ]
+        if allowed:
+            if any(target == root or target.is_relative_to(root) for root in allowed):
+                return target
+            raise PermissionError(
+                f"Access denied for path '{raw_path}': outside UNBLOAT_ALLOWED_ROOTS."
+            )
+
+    home = Path.home().resolve()
+    for sensitive in (home / ".ssh", home / ".aws", home / ".gnupg"):
+        if target == sensitive or target.is_relative_to(sensitive):
+            raise PermissionError(
+                f"Access denied for sensitive path '{raw_path}'. "
+                "Set UNBLOAT_ALLOWED_ROOTS to explicitly allow reading credential directories."
+            )
+    return target
 
 TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
@@ -221,8 +250,9 @@ class UnbloatMCPServer:
             redact = args.get("redact_secrets")
             file_path = args.get("path")
             if file_path is not None and str(file_path).strip():
+                safe_path = _validate_mcp_file_path(str(file_path))
                 res = self.vault.fold_file(
-                    path=str(file_path),
+                    path=safe_path,
                     label=str(args["label"]) if args.get("label") else None,
                     budget_tokens=int(budget) if budget else None,
                     focus=str(focus) if focus is not None else None,
@@ -286,9 +316,10 @@ class UnbloatMCPServer:
             if action == "set":
                 file_path = args.get("path")
                 if file_path is not None and str(file_path).strip():
+                    safe_path = _validate_mcp_file_path(str(file_path))
                     info = self.vault.board_set_file(
                         name=bname,
-                        path=str(file_path),
+                        path=safe_path,
                         note=str(args.get("note", "")),
                     )
                 elif "content" in args:
@@ -439,5 +470,5 @@ class UnbloatMCPServer:
 
 
 def run_mcp_server(root_dir: str | None = None) -> None:
-    vault = UnbloatVault(root_dir=root_dir)
+    vault = UnbloatVault(root_dir=resolve_vault_dir(root_dir, prefer_user_dir=True))
     UnbloatMCPServer(vault=vault).serve_stdio()

@@ -15,7 +15,7 @@ tool hooks. Nothing in the library branches on a model name or a provider.
 [![PyPI version](https://img.shields.io/pypi/v/unbloat.svg?color=10b981)](https://pypi.org/project/unbloat/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](./pyproject.toml)
-[![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%202025--03--26-00A67E.svg)](./mcp_config.json)
+[![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%202025--06--18-00A67E.svg)](./mcp_config.json)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skill-Universal-orange.svg)](./skills/unbloat/SKILL.md)
 
 Works with any MCP-capable agent and any OpenAI- or Anthropic-compatible endpoint. Setups in
@@ -36,6 +36,28 @@ pip install unbloat                      # zero required dependencies
 pip install "unbloat[exact]"             # optional: exact OpenAI o200k_base accounting
 npx skills add GaryChen21/unbloat        # or install as an Agent Skill
 ```
+
+| Surface | Command |
+| :--- | :--- |
+| PyPI (CLI, MCP proxy, hooks, audit) | `pip install unbloat` |
+| Exact tokenizer | `pip install "unbloat[exact]"` |
+| Universal Agent Skill | `npx skills add GaryChen21/unbloat` |
+| Multi-agent installer | `node bin/unbloat.mjs install` after `git clone` |
+| Google Antigravity | `agy plugin install https://github.com/GaryChen21/unbloat` |
+| Any MCP host (stdio server) | `python -m unbloat.cli mcp` (Claude Code: `claude mcp add unbloat -- python -m unbloat.cli mcp`) |
+| Anything with a shell | `python skills/unbloat/scripts/unbloat_run.py fold file.log` (no install, no MCP) |
+| From source | `pip install -e ".[exact]"` |
+
+The Agent Skill route installs a self-contained skill plus a zero-dependency Python runner into
+any skills-aware agent (Claude Code, Cursor, Antigravity, Codex, Windsurf, Cline, OpenCode,
+Kilo Code, Kiro, Gemini CLI, Hermes). The MCP server is one interface among several; `mcp_config.json` in
+the repo is a ready-made stdio entry for hosts that take a JSON config.
+
+**Quick MCP setup for OpenCode, Kilo Code, and Kiro**
+
+- **OpenCode** (`opencode.json` in your project or `~/.config/opencode/opencode.json`): add `"unbloat": {"type": "local", "command": ["python", "-m", "unbloat.cli", "mcp"]}` under `"mcp"`.
+- **Kilo Code** (MCP Settings -> `mcp_settings.json` or `.kilocode/mcp.json`): add `"unbloat": {"command": "python", "args": ["-m", "unbloat.cli", "mcp"]}` under `"mcpServers"`.
+- **Kiro** (`.kiro/settings/mcp.json` or `~/.kiro/settings/mcp.json`): add `"unbloat": {"command": "python", "args": ["-m", "unbloat.cli", "mcp"]}` under `"mcpServers"`.
 
 ## Quick start
 
@@ -62,11 +84,11 @@ unbloat api-proxy --upstream https://api.anthropic.com --mode cache-safe
 - **Most of the bill is not the answer, it is the replay.** In real multi-turn sessions about
   90% of billed tokens are earlier input re-sent on every turn. Study 1 measured 2,468,780
   cumulative input tokens against roughly 5k of completion.
-- **Lossless, not lossy.** A digest is an index, not a summary: a wrong or filtered-out line is
+- **Lossless (byte-exact UTF-8), not lossy.** A digest is an index, not a summary: a wrong or filtered-out line is
   still one `unbloat unfold <slot> 194-195` away. Lossy filters cannot answer the second
   question, and Study 3 scores exactly that (0/24, 5/24 and 6/24 evidence kept for the lossy
   arms against 24/24 for Unbloat).
-- **It does not touch reasoning.** `thinking` tokens and output length are never capped. Six
+- **It does not touch reasoning.** `thinking` tokens and output length are never capped. Four
   live studies across 12 models show 108/108 facts correct with Unbloat against 78/81 for raw
   context and 26/108 for head/tail truncation.
 - **It prices the cache before compacting.** Rewriting an early prefix while the provider's
@@ -203,7 +225,7 @@ Why the numbers are trustworthy enough to screenshot:
   raises instead of writing a file.
 - **No peeking.** The needle is known to the grader alone.
 - **Charged for its own work.** Unbloat pays 24 tokens plus the returned slice for every
-  unfold and search, per question, and still lands at the lowest tokens per correct answer.
+  unfold and search, per question, and still lands at the lowest cost per 100%-complete answer set.
 - **What would invalidate it.** If RTK's real binary recovers a line its filter dropped, or
   LLMLingua at some compression rate keeps the needles it is supposed to drop, the table
   changes. `--with-llmlingua` runs the real package when it is installed.
@@ -257,8 +279,7 @@ summarisation calls, and is scored on whether it can still reach the exact line 
 | Middle-out 50% | 1,749,014 | 46,056 | $1.3808 | $3.4979 | 10/24 (42%) | 0 |
 | Periodic LLM summarization (`/compact` style) | 318,566 | 6,423 | $0.4419 | $0.6371 | 5/24 (21%) | **23** |
 | Retrieval-only RAG context | **282,036** | 8,490 | $0.9021 | **$0.5641** | 6/24 (25%) | **86** |
-| **Unbloat 0.2 (fold/unfold/board/branch)** | 305,435 | 4,812 | $0.2539 | $0.6109 | **24/24 (100%)** | 7 |
-| **Unbloat 0.4 (+ sibling grouping, delta digests, board deltas, AST on `.txt` code)** | **305,435** | **4,812** | **$0.2539** | **$0.6109** | **24/24 (100%)** | 7 |
+| **Unbloat (fold/unfold/board/branch + deltas & AST)** | **305,435** | **4,812** | **$0.2539** | **$0.6109** | **24/24 (100%)** | 7 |
 
 Read the trade-off honestly:
 
@@ -442,7 +463,7 @@ Two consequences:
    you halve that bill.
 2. **Bloat compounds quadratically.** Context of `T` tokens replayed across `N` turns bills
    about `O(N²)`. Cache discards a constant factor; Unbloat removes the growth term. This is
-   why the saving holds *on top of* an already-cached baseline ($1.8174 to $0.2499 on Claude 5m
+   why the saving holds *on top of* an already-cached baseline ($1.8174 to $0.2486 on Claude 5m
    cache) rather than trading cache hits for misses.
 
 The two compose: folding decides how much needs caching, caching decides the price per token.
@@ -475,30 +496,6 @@ flowchart LR
 4. **Cache-TTL break-even scheduler (`unbloat checkpoint`).** Computes the closed-form
    break-even horizon $R^*$ so a hot 5-minute prompt cache is not destroyed early, and emits a
    lossless handoff capsule once the cache cools.
-
-## Install
-
-| Surface | Command |
-| :--- | :--- |
-| PyPI (CLI, MCP proxy, hooks, audit) | `pip install unbloat` |
-| Exact tokenizer | `pip install "unbloat[exact]"` |
-| Universal Agent Skill | `npx skills add GaryChen21/unbloat` |
-| Multi-agent installer | `node bin/unbloat.mjs install` after `git clone` |
-| Google Antigravity | `agy plugin install https://github.com/GaryChen21/unbloat` |
-| Any MCP host (stdio server) | `python -m unbloat.cli mcp` (Claude Code: `claude mcp add unbloat -- python -m unbloat.cli mcp`) |
-| Anything with a shell | `python skills/unbloat/scripts/unbloat_run.py fold file.log` (no install, no MCP) |
-| From source | `pip install -e ".[exact]"` |
-
-The Agent Skill route installs a self-contained skill plus a zero-dependency Python runner into
-any skills-aware agent (Claude Code, Cursor, Antigravity, Codex, Windsurf, Cline, OpenCode,
-Kilo Code, Kiro, Gemini CLI). The MCP server is one interface among several; `mcp_config.json` in
-the repo is a ready-made stdio entry for hosts that take a JSON config.
-
-**Quick MCP setup for OpenCode, Kilo Code, and Kiro**
-
-- **OpenCode** (`opencode.json` in your project or `~/.config/opencode/opencode.json`): add `"unbloat": {"type": "local", "command": ["python", "-m", "unbloat.cli", "mcp"]}` under `"mcp"`.
-- **Kilo Code** (MCP Settings -> `mcp_settings.json` or `.kilocode/mcp.json`): add `"unbloat": {"command": "python", "args": ["-m", "unbloat.cli", "mcp"]}` under `"mcpServers"`.
-- **Kiro** (`.kiro/settings/mcp.json` or `~/.kiro/settings/mcp.json`): add `"unbloat": {"command": "python", "args": ["-m", "unbloat.cli", "mcp"]}` under `"mcpServers"`.
 
 ## CLI and MCP usage
 
@@ -575,7 +572,7 @@ floor, so the cumulative replay is anchored to a real number rather than a guess
   API key needed; in Study 7 `caveman_trim` models Caveman's `trim-2` input trimmer, not its
   terse-output prose mode). Live accuracy parity was measured separately in Studies 2, 4, 5
   and 6 across 12 models.
-- **Secrets.** Vault files are written with `0600` permissions. Add `.unbloat/` to `.gitignore`
+- **Secrets.** On POSIX systems, vault files are written with `0600` permissions (and the vault root with `0700`). Add `.unbloat/` to `.gitignore`
   and enable `--redact` / `UNBLOAT_REDACT_SECRETS=1` if logs may contain credentials.
 - **Cross-provider token accounting.** `tiktoken` (`o200k_base`) is exact for OpenAI-family
   models; `count_tokens(..., provider=...)` applies calibrated multipliers otherwise
@@ -599,6 +596,17 @@ python benchmarks/generate_assets.py                    # re-render the four REA
 ```
 
 ## What's new
+
+**0.9.8** is a security, concurrency, and accounting honesty release: `api-proxy` rejects non-root
+request targets (`400`) to prevent SSRF/key exfiltration, stream-caps gzip decompression (`413`),
+verifies chunked body framing, and never evicts locked sessions; `vault` upgrades regex ReDoS
+defense to a `re._parser`/`sre_parse` AST check with 64 KiB line caps, adds safe `resolve_vault_dir()`
+fallback away from system/IDE install directories, retries atomic replaces on Windows `PermissionError`,
+locks slot writes and `prune()` scans, and fixes `fold`/`board`/`branch` accounting honesty; MCP
+adds `UNBLOAT_ALLOWED_ROOTS` and default blocking for `~/.ssh`, `~/.aws`, and `~/.gnupg`; `hooks`,
+`cli`, and `proxy` skip streaming/watch flags, add `--timeout` to `unbloat run`, and cap pending
+proxy requests; `audit` folds only `tool_result:*` items, deduplicates Claude Code `message.id`
+usage, handles compaction resets, and labels savings as a pre-recall upper bound.
 
 **0.9.7** hardens `unbloat audit`, deeply-nested JSON digests, and multi-session `api-proxy`:
 `unbloat audit` now skips already-folded `[UNBLOAT:` digests (no double-count), discovers flat

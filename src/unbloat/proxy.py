@@ -98,6 +98,7 @@ class MCPFoldingProxy:
 
         self._lock = threading.Lock()
         self._pending: dict[Any, tuple[str, str]] = {}
+        self._max_pending = 1024
         self._output_schemas: dict[str, Any] = {}
 
         # Map exposed local tool name -> canonical Unbloat tool name.
@@ -135,11 +136,15 @@ class MCPFoldingProxy:
                 return self.local_server.handle_request(rewritten), None
             if hashable_id:
                 with self._lock:
+                    if len(self._pending) >= self._max_pending and req_id not in self._pending:
+                        self._pending.pop(next(iter(self._pending)), None)
                     self._pending[req_id] = ("tools/call", tool_name)
             return None, msg
 
         if method == "tools/list" and hashable_id:
             with self._lock:
+                if len(self._pending) >= self._max_pending and req_id not in self._pending:
+                    self._pending.pop(next(iter(self._pending)), None)
                 self._pending[req_id] = ("tools/list", "")
 
         return None, msg
@@ -257,13 +262,15 @@ class MCPFoldingProxy:
         out_lock = threading.Lock()
         client_framing = {"content_length": False}
         framing_set = {"done": False}
+        server_framing = {"content_length": False}
 
         spawn = _resolve_command(command)
+        err_stream = getattr(sys.stderr, "buffer", None)
         proc = subprocess.Popen(
             spawn,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=sys.stderr.buffer,
+            stderr=err_stream,
         )
         assert proc.stdin is not None and proc.stdout is not None
 
@@ -278,9 +285,11 @@ class MCPFoldingProxy:
             assert proc.stdout is not None
             try:
                 while True:
-                    msg, _ = read_jsonrpc_message(proc.stdout)
+                    msg, server_cl = read_jsonrpc_message(proc.stdout)
                     if msg is None:
                         break
+                    if server_cl:
+                        server_framing["content_length"] = True
                     transformed = self.handle_server_message(msg)
                     send_client(transformed)
             except Exception as exc:  # a malformed downstream frame must not kill the bridge
@@ -313,7 +322,7 @@ class MCPFoldingProxy:
                     send_client(direct_reply)
                 if forward is not None:
                     try:
-                        write_jsonrpc_message(proc.stdin, forward, use_cl)
+                        write_jsonrpc_message(proc.stdin, forward, server_framing["content_length"])
                     except BrokenPipeError:
                         break
         finally:

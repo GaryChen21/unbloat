@@ -764,7 +764,7 @@ class TestUnbloatV05Features(unittest.TestCase):
         # A "turn" is an API request boundary (a user/tool_result line). Assistant lines are
         # the RESPONSE to the previous request: they become prefix material, not turns.
         # Counting them as turns doubled remaining_turns and inflated replay ~2x.
-        self.assertEqual(rep["total_turns"], 1)
+        self.assertEqual(rep["total_turns"], 2)
         self.assertGreater(rep["estimated_saved_replay_tokens"], 0)
         self.assertEqual(rep["hot_cache_thrash_events"], 1)
         self.assertEqual(rep["top_bloat_bombs"][0]["label"], "tool_result:mcp__sentry__get_issue")
@@ -1513,9 +1513,10 @@ class TestUnbloatV091AuditFixes(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.vault.search(res.slot_id, "(a+)+$")
 
-    def test_search_still_allows_plain_alternation_repeat(self) -> None:
+    def test_search_still_allows_plain_alternation(self) -> None:
         res = self.vault.fold("\n".join("buy foo bar" for _ in range(40)), label="x.log")
-        self.assertIn("SEARCH", self.vault.search(res.slot_id, "(foo|bar)+"))
+        self.assertIn("SEARCH", self.vault.search(res.slot_id, "foo|bar"))
+        self.assertIn("SEARCH", self.vault.search(res.slot_id, "(foo|bar)?"))
 
     def test_mcp_initialize_with_non_object_params_returns_jsonrpc_error(self) -> None:
         srv = UnbloatMCPServer(vault=self.vault)
@@ -1592,9 +1593,8 @@ class TestUnbloatV091AuditFixes(unittest.TestCase):
         ]
         path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
         report = audit_transcripts([path], provider="anthropic-sonnet", threshold_tokens=400)
-        # Turn 1 prefix is the reported 1000. Turn 2 is 1000 + the 2 new tokens, not
-        # 1000 + 1000 + 2 (the old code counted the turn's own items on top of the report).
-        self.assertEqual(report["cumulative_replay_tokens"], 2002)
+        # Turn 1 prefix is the reported 1000. Turn 2 reports 1000 directly (no double-count).
+        self.assertEqual(report["cumulative_replay_tokens"], 2000)
 
     def test_audit_uses_reported_prefix_from_assistant_entry(self) -> None:
         from unbloat.audit import audit_transcripts
@@ -1900,7 +1900,8 @@ class TestAuditMultiAgent(unittest.TestCase):
         self.assertIn("gemini-4-neon-medium, tokenizer=", txt_ag)
         self.assertIn("Raw Replay Tokens", txt_ag)
         self.assertIn("With Unbloat (folded)", txt_ag)
-        self.assertIn("measured via Unbloat parser", txt_ag)
+        self.assertIn("pre-recall upper bound on tool outputs", txt_ag)
+        self.assertIn("hot-cache thrash events: n/a", txt_ag)
         self.assertNotIn("Est. Uncached Spend", txt_ag)
 
         # 2. Codex CLI GPT model -> openai-frontier
@@ -2170,6 +2171,413 @@ class TestUnbloatV097Features(unittest.TestCase):
         st_after_ttl = state.stats(now=2000.0)
         self.assertEqual(st_after_ttl["proxy"]["active_sessions"], 0)
         self.assertEqual(len(state._sticky_digests), 0)
+
+
+class TestUnbloatV098HardeningAndHonesty(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_p0_api_proxy_rejects_ssrf_paths_and_gzip_bombs(self) -> None:
+        import gzip
+        import http.client
+        import socket
+        import threading
+        from unbloat.api_proxy import APIProxyState, MAX_PROXY_BODY_BYTES, create_api_proxy_server
+
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+        server = create_api_proxy_server(
+            host="127.0.0.1", port=0, upstream="http://127.0.0.1:9", mode="observe", vault=vault
+        )
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            # 1. Non-root path `@evil.com` -> 400 Bad Request
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                sock.sendall(b"GET @evil.com/steal HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                resp = sock.recv(4096)
+            self.assertIn(b"400", resp.splitlines()[0])
+
+            # 2. Protocol-relative path `//evil.com/v1/messages` -> 400 Bad Request
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                sock.sendall(
+                    b"POST //evil.com/v1/messages HTTP/1.1\r\n"
+                    b"Host: 127.0.0.1\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Content-Length: 2\r\n"
+                    b"Connection: close\r\n\r\n{}"
+                )
+                resp2 = sock.recv(4096)
+            self.assertIn(b"400", resp2.splitlines()[0])
+
+            # 3. Gzip bomb expanding past MAX_PROXY_BODY_BYTES -> 413
+            bomb = gzip.compress(b"A" * (MAX_PROXY_BODY_BYTES + 4096))
+            self.assertLess(len(bomb), MAX_PROXY_BODY_BYTES)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request(
+                "POST",
+                "/v1/messages",
+                body=bomb,
+                headers={"Content-Type": "application/json", "Content-Encoding": "gzip"},
+            )
+            r3 = conn.getresponse()
+            r3.read()
+            conn.close()
+            self.assertEqual(r3.status, 413)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_p0_vault_ast_redos_and_long_line_literal_fallback(self) -> None:
+        vault = UnbloatVault(root_dir=self.root / ".unbloat", min_fold_tokens=40)
+        long_line = ("x" * 70000) + "NEEDLE_TOKEN_98" + ("y" * 100)
+        blob = "\n".join([f"line {i} normal log entry" for i in range(60)] + [long_line])
+        res = vault.fold(blob, label="big.log")
+        self.assertTrue(res.folded)
+
+        for evil in ("(a|aa)+$", r"(.|\s)*$", "((a+))+$", "(a+)+$"):
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for {evil}"):
+                vault.search(res.slot_id, evil)
+
+        # >64 KiB line falls back to literal case-insensitive search and still finds the needle
+        out = vault.search(res.slot_id, "needle_token_98")
+        self.assertIn("NEEDLE_TOKEN_98", out)
+
+    def test_p0_resolve_vault_dir_priority_and_safe_fallback(self) -> None:
+        import os
+        from unittest import mock
+        from unbloat.vault import _default_user_vault_dir, _is_system_or_install_dir, resolve_vault_dir
+
+        # Explicit root_dir wins over everything
+        explicit = self.root / "custom_vault"
+        self.assertEqual(resolve_vault_dir(explicit), explicit.resolve())
+
+        # UNBLOAT_DIR wins over cwd
+        env_vault = self.root / "env_vault"
+        with mock.patch.dict(os.environ, {"UNBLOAT_DIR": str(env_vault)}):
+            self.assertEqual(resolve_vault_dir(), env_vault.resolve())
+
+        # Without project markers, prefer_user_dir=True falls back to OS user cache dir
+        bare_dir = self.root / "bare_dir"
+        bare_dir.mkdir()
+        with mock.patch.dict(os.environ, {"UNBLOAT_DIR": ""}, clear=False):
+            with mock.patch("pathlib.Path.cwd", return_value=bare_dir):
+                self.assertEqual(resolve_vault_dir(prefer_user_dir=True), _default_user_vault_dir())
+                self.assertEqual(resolve_vault_dir(prefer_user_dir=False), (bare_dir / ".unbloat").resolve())
+
+        # With a project marker (.git), prefer_user_dir=True uses cwd/.unbloat
+        proj_dir = self.root / "proj_dir"
+        (proj_dir / ".git").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"UNBLOAT_DIR": ""}, clear=False):
+            with mock.patch("pathlib.Path.cwd", return_value=proj_dir):
+                self.assertEqual(resolve_vault_dir(prefer_user_dir=True), (proj_dir / ".unbloat").resolve())
+
+        # System/IDE install dir detection
+        self.assertTrue(_is_system_or_install_dir(Path(r"C:\Users\alice\AppData\Local\Programs\Antigravity")))
+        self.assertTrue(_is_system_or_install_dir(Path(r"C:\Program Files\SomeApp")))
+        self.assertTrue(_is_system_or_install_dir(Path(r"C:\Windows\System32")))
+
+    def test_p0_mcp_path_allowlist_and_sensitive_dirs(self) -> None:
+        import os
+        from unittest import mock
+        from unbloat.mcp_server import _validate_mcp_file_path
+
+        fake_home = self.root / "fake_home"
+        ssh_key = fake_home / ".ssh" / "id_rsa"
+        ssh_key.parent.mkdir(parents=True)
+        ssh_key.write_text("dummy key\n" * 80, encoding="utf-8")
+
+        allowed_dir = self.root / "workspace"
+        allowed_dir.mkdir()
+        ok_file = allowed_dir / "app.log"
+        ok_file.write_text("log line\n" * 80, encoding="utf-8")
+        outside_file = self.root / "outside.log"
+        outside_file.write_text("outside\n" * 80, encoding="utf-8")
+
+        vault = UnbloatVault(root_dir=self.root / ".unbloat", min_fold_tokens=40)
+        srv = UnbloatMCPServer(vault=vault)
+
+        # Default mode blocks ~/.ssh
+        with mock.patch.dict(os.environ, {"UNBLOAT_ALLOWED_ROOTS": ""}, clear=False):
+            with mock.patch("pathlib.Path.home", return_value=fake_home):
+                with self.assertRaises(PermissionError):
+                    _validate_mcp_file_path(str(ssh_key))
+                resp = srv.handle_request(
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "unbloat_fold", "arguments": {"path": str(ssh_key)}}}
+                )
+                assert resp is not None
+                self.assertTrue(resp["result"].get("isError"))
+
+        # Explicit UNBLOAT_ALLOWED_ROOTS allows workspace and rejects outside
+        with mock.patch.dict(os.environ, {"UNBLOAT_ALLOWED_ROOTS": str(allowed_dir)}, clear=False):
+            self.assertEqual(_validate_mcp_file_path(str(ok_file)), ok_file.resolve())
+            with self.assertRaises(PermissionError):
+                _validate_mcp_file_path(str(outside_file))
+
+        # Explicitly allowing ~/.ssh permits it
+        with mock.patch.dict(os.environ, {"UNBLOAT_ALLOWED_ROOTS": str(ssh_key.parent)}, clear=False):
+            with mock.patch("pathlib.Path.home", return_value=fake_home):
+                self.assertEqual(_validate_mcp_file_path(str(ssh_key)), ssh_key.resolve())
+
+    def test_p1_vault_atomic_write_retry_and_dedup_utime(self) -> None:
+        import os
+        import time
+        from unittest import mock
+
+        vault = UnbloatVault(root_dir=self.root / ".unbloat", min_fold_tokens=40)
+        target = self.root / "retry_test.txt"
+        real_replace = os.replace
+        calls = {"n": 0}
+
+        def flaky_replace(src: str, dst: Path) -> None:
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise PermissionError("locked by antivirus")
+            real_replace(src, dst)
+
+        with mock.patch("os.replace", side_effect=flaky_replace):
+            vault._atomic_write(target, "ok")
+        self.assertEqual(target.read_text(encoding="utf-8"), "ok")
+        self.assertEqual(calls["n"], 3)
+
+        # Dedup hit refreshes mtime so prune(keep_newest=1) keeps the active slot
+        r1 = vault.fold("\n".join(f"alpha line {i}" for i in range(80)), label="a.log")
+        r2 = vault.fold("\n".join(f"beta line {i}" for i in range(80)), label="b.log")
+        p1 = vault.slots_dir / f"{r1.slot_id}.json"
+        p2 = vault.slots_dir / f"{r2.slot_id}.json"
+        old = time.time() - 3600
+        os.utime(p1, (old, old))
+        os.utime(p2, (old + 60, old + 60))
+        # Re-fold r1 (dedup hit) -> touches p1 mtime to now
+        r1_again = vault.fold("\n".join(f"alpha line {i}" for i in range(80)), label="a.log")
+        self.assertTrue(r1_again.deduplicated)
+        vault.prune(keep_newest=1)
+        self.assertTrue(p1.exists())
+        self.assertFalse(p2.exists())
+
+    def test_p1_api_proxy_locked_session_not_evicted_and_chunked_eof(self) -> None:
+        import socket
+        import threading
+        from unbloat.api_proxy import APIProxyState, create_api_proxy_server
+
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+        state = APIProxyState(upstream="http://127.0.0.1:9", vault=vault, max_sessions=1, session_ttl_seconds=10)
+        lock = state.session_lock_for("locked_s")
+        state.is_cache_hot_and_touch("locked_s", now=100.0)
+        state.sticky_map_for("locked_s", now=100.0)["k"] = "v"
+
+        with lock:
+            # Even past TTL and max_sessions=1, locked session must not be evicted
+            self.assertEqual(state.stats(now=500.0)["proxy"]["active_sessions"], 1)
+            state.sticky_map_for("other_s", now=500.0)["k2"] = "v2"
+            self.assertIn("locked_s", state._sticky_digests)
+            self.assertIn("locked_s", state._session_locks)
+
+        # Premature EOF in chunked request body -> 413 error (ValueError handled)
+        server = create_api_proxy_server(
+            host="127.0.0.1", port=0, upstream="http://127.0.0.1:9", mode="observe", vault=vault
+        )
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                sock.sendall(
+                    b"POST /v1/messages HTTP/1.1\r\n"
+                    b"Host: 127.0.0.1\r\n"
+                    b"Transfer-Encoding: chunked\r\n"
+                    b"Connection: close\r\n\r\n"
+                    b"10\r\nshort"
+                )
+                sock.shutdown(socket.SHUT_WR)
+                resp = sock.recv(4096)
+            self.assertIn(b"413", resp.splitlines()[0])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_p1_hooks_cli_timeout_and_proxy_hardening(self) -> None:
+        import io
+        from unittest import mock
+        from unbloat.cli import main as cli_main
+        from unbloat.hooks import handle_post_tool, handle_pre_tool_bash
+        from unbloat.proxy import MCPFoldingProxy
+
+        # Hooks skip streaming/watch/interactive flags and bare vitest
+        for skip_cmd in ("docker logs -f app", "kubectl logs --follow pod", "jest --watch", "pytest --pdb", "vitest"):
+            self.assertIsNone(handle_pre_tool_bash({"tool_name": "Bash", "tool_input": {"command": skip_cmd}}))
+        # But still wrap non-interactive vitest run and pytest
+        wrapped = handle_pre_tool_bash({"tool_name": "Bash", "tool_input": {"command": "vitest run"}})
+        self.assertIsNotNone(wrapped)
+
+        # handle_post_tool marks api activity even when below threshold
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+        self.assertEqual(vault.stats()["last_api_call_at"], 0.0)
+        out = handle_post_tool({"tool_name": "mcp__x__tiny", "tool_response": "tiny"}, vault=vault, threshold_tokens=400)
+        self.assertIsNone(out)
+        self.assertGreater(vault.stats()["last_api_call_at"], 0.0)
+
+        # CLI `unbloat run --timeout` returns 124 cleanly
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            rc = cli_main(["--dir", str(self.root / ".unbloat"), "run", "--timeout", "0.2", "--", sys.executable, "-c", "import time; time.sleep(5)"])
+        self.assertEqual(rc, 124)
+        self.assertIn("timed out", buf.getvalue())
+
+        # MCPFoldingProxy caps _pending at 1024
+        proxy = MCPFoldingProxy(vault=vault)
+        for i in range(1100):
+            proxy.handle_client_message({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "foo"}})
+        self.assertLessEqual(len(proxy._pending), 1024)
+
+    def test_p1_audit_honesty_tool_result_only_dedup_compaction_and_codex(self) -> None:
+        from unbloat.audit import audit_transcripts
+
+        big_payload = "\n".join(f"ERROR line {i}: worker pool saturated on shard {i % 7}" for i in range(120))
+        # 1. Claude Code: only tool_result:* counts as foldable bloat; deduplicates message.id; skips sidechain
+        cc_file = self.root / "cc.jsonl"
+        rows = [
+            {"type": "user", "timestamp": "2026-12-20T10:00:00Z", "message": {"role": "user", "content": big_payload}},
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-20T10:00:05Z",
+                "message": {
+                    "id": "msg_dup_1",
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "id": "tu1", "name": "bash", "input": {"cmd": big_payload}}],
+                    "usage": {"input_tokens": 500, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 0},
+                },
+            },
+            # Duplicate streaming chunk with same message.id must not double-count usage
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-20T10:00:06Z",
+                "message": {
+                    "id": "msg_dup_1",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "running"}],
+                    "usage": {"input_tokens": 500, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 0},
+                },
+            },
+            # Sidechain entry must be skipped completely
+            {
+                "type": "assistant",
+                "isSidechain": True,
+                "timestamp": "2026-12-20T10:00:07Z",
+                "message": {
+                    "id": "msg_side",
+                    "role": "assistant",
+                    "content": "sidechain",
+                    "usage": {"input_tokens": 9999, "cache_creation_input_tokens": 9999, "cache_read_input_tokens": 0},
+                },
+            },
+            # Tool result on turn 2 (will be compacted on turn 3)
+            {
+                "type": "user",
+                "timestamp": "2026-12-20T10:00:10Z",
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu1", "content": big_payload}]},
+            },
+            # Compaction reset: reported prefix drops from 5000 -> 1000 (< 60%)
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-20T10:00:15Z",
+                "message": {"id": "msg_2", "role": "assistant", "content": "done", "usage": {"input_tokens": 5000}},
+            },
+            {
+                "type": "user",
+                "timestamp": "2026-12-20T10:00:20Z",
+                "message": {"role": "user", "content": "post-compact 1"},
+            },
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-20T10:00:25Z",
+                "message": {"id": "msg_3", "role": "assistant", "content": "ok", "usage": {"input_tokens": 1000}},
+            },
+            {
+                "type": "user",
+                "timestamp": "2026-12-20T10:00:30Z",
+                "message": {"role": "user", "content": "post-compact 2"},
+            },
+        ]
+        cc_file.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        rep = audit_transcripts([cc_file], threshold_tokens=100)
+        # Only tool_result:bash is a bloat bomb (user:message and tool_use:bash are excluded)
+        self.assertEqual(len(rep["top_bloat_bombs"]), 1)
+        self.assertEqual(rep["top_bloat_bombs"][0]["label"], "tool_result:bash")
+        # Cache writes counted once for msg_dup_1 (2000), sidechain (9999) skipped
+        self.assertEqual(rep["reported_cache_write_tokens"], 2000)
+        # Compaction cut off remaining_turns before the post-compact turns
+        self.assertLess(rep["top_bloat_bombs"][0]["remaining_turns"], rep["total_turns"] - 1)
+
+        # 2. Codex reported_prefix does not double-count cache_write_input_tokens
+        codex_file = self.root / "rollout-codex.jsonl"
+        codex_rows = [
+            {"type": "response_item", "timestamp": "2026-12-20T10:00:00Z", "payload": {"type": "message", "role": "user", "content": "hi"}},
+            {
+                "type": "event_msg",
+                "timestamp": "2026-12-20T10:00:02Z",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "last_token_usage": {
+                            "input_tokens": 10000,
+                            "cached_input_tokens": 4000,
+                            "cache_write_input_tokens": 3000,
+                        }
+                    },
+                },
+            },
+        ]
+        codex_file.write_text("\n".join(json.dumps(r) for r in codex_rows) + "\n", encoding="utf-8")
+        crep = audit_transcripts([codex_file])
+        # Prefix for the turn with usage must be 10000, not 13000
+        self.assertLess(crep["cumulative_replay_tokens"], 11000)
+
+    def test_p1_vault_accounting_honesty(self) -> None:
+        vault = UnbloatVault(root_dir=self.root / ".unbloat", min_fold_tokens=40)
+
+        # 1. Identical board_set avoids 0 tokens; board_get adds to footprint
+        vault.board_set("spec", "hello world\n" * 50)
+        b_same = vault.board_set("spec", "hello world\n" * 50)
+        self.assertEqual(b_same["avoided_tokens"], 0)
+        vault.board_get("spec")
+        st = vault.stats()
+        self.assertEqual(st["board_tokens_avoided"], 0)
+        self.assertGreater(st["board_tokens_spent"], 0)
+        self.assertGreaterEqual(st["total_unbloat_footprint_tokens"], st["board_tokens_spent"])
+
+        # 2. branch_resolve called twice does not double-count and records conclusion_tokens
+        vault.branch_start("exp", "test")
+        vault.branch_note("exp", "dead end attempt " * 80)
+        vault.branch_resolve("exp", "verified conclusion")
+        st1 = vault.stats()
+        self.assertEqual(vault._load_ledger()["branches_resolved"], 1)
+        self.assertGreater(st1["branch_tokens_spent"], 0)
+        vault.branch_resolve("exp", "verified conclusion again")
+        st2 = vault.stats()
+        self.assertEqual(vault._load_ledger()["branches_resolved"], 1)
+        self.assertEqual(st2["branch_tokens_quarantined"], st1["branch_tokens_quarantined"])
+
+        # 3. Repeated cached-ref fold does not inflate raw_tokens_ingested; tracks cached_ref_folds
+        vault2 = UnbloatVault(root_dir=self.root / ".unbloat2", min_fold_tokens=40)
+        blob = "\n".join(f"INFO line {i}: status ok" for i in range(80))
+        r1 = vault2.fold(blob, label="dup.log")
+        raw_after_first = vault2.stats()["raw_tokens_ingested"]
+        r2 = vault2.fold(blob, label="dup.log")
+        self.assertTrue(r2.deduplicated)
+        st_dup = vault2.stats()
+        self.assertEqual(st_dup["raw_tokens_ingested"], raw_after_first)
+        self.assertEqual(st_dup["cached_ref_folds"], 1)
+
+        # 4. fold_net_saved can be negative when unfold exceeds raw_tokens_ingested
+        vault2.unfold(r1.slot_id, 1, 80)
+        vault2.unfold(r1.slot_id, 1, 80)
+        st_neg = vault2.stats()
+        self.assertLess(st_neg["fold_net_saved"], 0)
 
 
 if __name__ == "__main__":

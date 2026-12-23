@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -14,6 +15,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
+
+try:
+    import re._parser as _re_parser  # type: ignore[attr-defined]
+except ImportError:  # pragma: no cover - Python 3.10 fallback
+    import sre_parse as _re_parser  # type: ignore[no-redef]
 
 from .parser import build_structural_digest
 from .tokenizer import count_tokens, tokenizer_backend
@@ -24,14 +30,132 @@ MAX_FOLD_BYTES = 8 * 1024 * 1024      # single payload ceiling (8 MiB)
 MAX_UNFOLD_LINES = 500                # one unfold reply ceiling (page with start/end)
 MAX_UNFOLD_LINE_CHARS = 4000          # cap single ultra-long line unless char_start/char_end is passed
 MAX_SEARCH_LINE_CHARS = 360           # window around match on ultra-long single lines
+MAX_REGEX_LINE_CHARS = 65536          # fall back to literal search on lines > 64 KiB
 MAX_SEARCH_SECONDS = 2.0              # ReDoS / pathological-regex wall clock
-# A group that contains a quantifier and is itself quantified ((a+)+, (.*a){20}) is the
-# shape that backtracks catastrophically in Python's regex engine, where a single
-# `pattern.search()` call cannot be interrupted. Reject it up front instead of promising
-# a 2 s abort we cannot deliver on one long line.
-_NESTED_QUANTIFIER_RE = re.compile(r"\([^()]*[*+][^()]*\)\s*(?:\*|\+|{\d+,?\d*}?)")
 DEFAULT_MAX_VAULT_BYTES = 50 * 1024 * 1024  # auto-prune threshold (50 MiB; 0 disables)
 DEFAULT_FOCUS_MAX_LINES = 40          # bounded inline snippet for single-shot focus folding
+
+_PROJECT_MARKERS = (".git", ".unbloat", "pyproject.toml", "package.json", "Cargo.toml", "go.mod")
+
+
+def _is_system_or_install_dir(path: Path) -> bool:
+    """Return True if `path` is a filesystem root or OS/program/IDE install directory."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return True
+    if resolved == Path(resolved.anchor):
+        return True
+    norm = str(resolved).replace("\\", "/")
+    low = norm.lower().rstrip("/")
+    # Windows system/program/IDE install locations (e.g. AppData\Local\Programs\Antigravity)
+    if (
+        "/appdata/local/programs" in low
+        or "/program files/" in low
+        or low.endswith("/program files")
+        or "/program files (x86)/" in low
+        or low.endswith("/program files (x86)")
+        or "/windows/system32" in low
+        or "/windows/syswow64" in low
+    ):
+        return True
+    # POSIX system/app install roots
+    for posix_root in ("/applications", "/usr", "/system"):
+        if low == posix_root or low.startswith(posix_root + "/"):
+            return True
+    return False
+
+
+def _default_user_vault_dir() -> Path:
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return (Path(local_app) / "unbloat").resolve()
+    if sys.platform == "darwin":
+        return (Path.home() / "Library" / "Caches" / "unbloat").resolve()
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = Path(xdg).expanduser() if xdg else (Path.home() / ".cache")
+    return (base / "unbloat").resolve()
+
+
+def resolve_vault_dir(
+    root_dir: str | Path | None = None,
+    *,
+    prefer_user_dir: bool = False,
+) -> Path:
+    """Resolve the vault directory with safe fallback away from read-only/system/IDE dirs.
+
+    Priority:
+      1) Explicit `root_dir` (`--dir`)
+      2) `UNBLOAT_DIR` environment variable
+      3) `Path.cwd() / ".unbloat"` ONLY if `cwd` is writable, not inside a system/program/IDE
+         install directory, and (when `prefer_user_dir=True`) contains a project marker.
+      4) OS user cache/app-data directory fallback.
+    """
+    if root_dir is not None and str(root_dir).strip():
+        return Path(root_dir).expanduser().resolve()
+    env_dir = os.environ.get("UNBLOAT_DIR")
+    if env_dir and env_dir.strip():
+        return Path(env_dir).expanduser().resolve()
+
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        return _default_user_vault_dir()
+
+    if not _is_system_or_install_dir(cwd) and os.access(cwd, os.W_OK):
+        existing = cwd / ".unbloat"
+        existing_ok = (not existing.exists()) or os.access(existing, os.W_OK)
+        if existing_ok:
+            if not prefer_user_dir or any((cwd / marker).exists() for marker in _PROJECT_MARKERS):
+                return existing.resolve()
+
+    return _default_user_vault_dir()
+
+
+def _has_nested_quantifier(pattern: str) -> bool:
+    """Inspect regex AST via `re._parser`/`sre_parse` for nested repeats or repeated branches.
+
+    Catches classic exponential-backtracking shapes like `(a+)+`, `((a+))+$`, `(a|aa)+$`,
+    and `(.|\\s)*$` without relying on brittle regex-over-regex heuristics.
+    """
+    try:
+        parsed = _re_parser.parse(pattern)
+    except re.error:
+        return False
+
+    repeat_ops = {_re_parser.MAX_REPEAT, _re_parser.MIN_REPEAT}
+    possessive = getattr(_re_parser, "POSSESSIVE_REPEAT", None)
+    if possessive is not None:
+        repeat_ops.add(possessive)
+    atomic_op = getattr(_re_parser, "ATOMIC_GROUP", None)
+
+    def _walk(subpat: Any, in_repeat: bool) -> bool:
+        for op, av in subpat:
+            if op in repeat_ops:
+                _min_c, max_c, inner = av
+                if in_repeat:
+                    return True
+                is_multi = max_c == _re_parser.MAXREPEAT or max_c > 1
+                if _walk(inner, in_repeat or is_multi):
+                    return True
+            elif op == _re_parser.BRANCH:
+                if in_repeat:
+                    return True
+                for branch in av[1]:
+                    if _walk(branch, in_repeat):
+                        return True
+            elif op == _re_parser.SUBPATTERN:
+                if _walk(av[3], in_repeat):
+                    return True
+            elif op in (_re_parser.ASSERT, _re_parser.ASSERT_NOT):
+                if _walk(av[1], in_repeat):
+                    return True
+            elif atomic_op is not None and op == atomic_op:
+                if _walk(av, in_repeat):
+                    return True
+        return False
+
+    return _walk(parsed, False)
 
 _SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("PEM_KEY", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")),
@@ -87,9 +211,7 @@ class UnbloatVault:
         max_vault_bytes: int | None = None,
         redact_secrets: bool | None = None,
     ) -> None:
-        env_dir = os.environ.get("UNBLOAT_DIR")
-        base = Path(root_dir) if root_dir else (Path(env_dir) if env_dir else Path.cwd() / ".unbloat")
-        self.root = base.resolve()
+        self.root = resolve_vault_dir(root_dir)
         self.slots_dir = self.root / "slots"
         self.boards_dir = self.root / "boards"
         self.branches_dir = self.root / "branches"
@@ -114,6 +236,11 @@ class UnbloatVault:
         self.slots_dir.mkdir(parents=True, exist_ok=True)
         self.boards_dir.mkdir(parents=True, exist_ok=True)
         self.branches_dir.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":
+            try:
+                os.chmod(self.root, 0o700)
+            except OSError:
+                pass
         gitignore = self.root / ".gitignore"
         if not gitignore.exists():
             try:
@@ -141,7 +268,14 @@ class UnbloatVault:
                 fh.write(text)
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(tmp, path)
+            for attempt in range(6):
+                try:
+                    os.replace(tmp, path)
+                    break
+                except PermissionError:
+                    if attempt == 5:
+                        raise
+                    time.sleep(0.02)
         except BaseException:
             try:
                 os.unlink(tmp)
@@ -226,6 +360,7 @@ class UnbloatVault:
             "last_api_call_at": 0.0,
             "tokenizer": tokenizer_backend(),
             "folds_count": 0,
+            "cached_ref_folds": 0,
             "unfolds_count": 0,
             "searches_count": 0,
             "raw_tokens_ingested": 0,
@@ -235,8 +370,10 @@ class UnbloatVault:
             "search_tokens_spent": 0,
             "board_updates": 0,
             "board_tokens_avoided": 0,
+            "board_tokens_spent": 0,
             "branches_resolved": 0,
             "branch_tokens_quarantined": 0,
+            "branch_tokens_spent": 0,
         }
 
     def _load_ledger(self) -> dict[str, Any]:
@@ -392,24 +529,29 @@ class UnbloatVault:
         n_lines = len(lines)
         if len(query) > 500:
             raise ValueError("Search query longer than 500 characters; narrow the pattern.")
-        if _NESTED_QUANTIFIER_RE.search(query):
+        if _has_nested_quantifier(query):
             raise ValueError(
-                "Search query nests a quantifier inside a quantified group (for example `(a+)+`), "
-                "which can backtrack for minutes in Python's regex engine. Drop the outer "
-                "quantifier, or search for a literal substring."
+                "Search query nests a quantifier or alternation inside a repeated group "
+                "(for example `(a+)+` or `(a|aa)+`), which can backtrack for minutes in Python's "
+                "regex engine. Drop the outer quantifier, or search for a literal substring."
             )
         try:
             pattern = re.compile(query, re.IGNORECASE)
         except re.error:
             pattern = re.compile(re.escape(query), re.IGNORECASE)
 
+        query_lower = query.lower()
         hit_indices: list[int] = []
         timed_out = False
         started = time.monotonic()
         for i, ln in enumerate(lines):
-            if pattern.search(ln):
+            if len(ln) > MAX_REGEX_LINE_CHARS:
+                matched = query_lower in ln.lower()
+            else:
+                matched = bool(pattern.search(ln))
+            if matched:
                 hit_indices.append(i)
-            if (i & 0x3F) == 0x3F and time.monotonic() - started > MAX_SEARCH_SECONDS:
+            if ((i & 0x7) == 0x7 or len(ln) > 2048) and time.monotonic() - started > MAX_SEARCH_SECONDS:
                 timed_out = True
                 break
 
@@ -439,10 +581,15 @@ class UnbloatVault:
                     lines_capped = True
                     break
                 ln_raw = UnbloatVault._display_line(lines[k])
-                m = pattern.search(ln_raw)
+                if len(ln_raw) > MAX_REGEX_LINE_CHARS:
+                    idx_pos = ln_raw.lower().find(query_lower)
+                    match_pos = idx_pos if idx_pos >= 0 else None
+                else:
+                    m = pattern.search(ln_raw)
+                    match_pos = m.start() if m else None
                 if len(ln_raw) > MAX_SEARCH_LINE_CHARS:
-                    if m:
-                        c0 = max(0, m.start() - MAX_SEARCH_LINE_CHARS // 2)
+                    if match_pos is not None:
+                        c0 = max(0, match_pos - MAX_SEARCH_LINE_CHARS // 2)
                         c1 = min(len(ln_raw), c0 + MAX_SEARCH_LINE_CHARS)
                         prefix = "..." if c0 > 0 else ""
                         suffix = "..." if c1 < len(ln_raw) else ""
@@ -684,24 +831,30 @@ class UnbloatVault:
                 count=1,
             )
 
-        if not dedup:
-            record: dict[str, Any] = {
-                "slot_id": slot_id,
-                "label": label,
-                "sha256": sha,
-                "content_type": digest.content_type,
-                "created_at": now,
-                "line_count": n_lines,
-                "raw_tokens": raw_tokens,
-                "has_trailing_newline": has_trailing_newline,
-                "lines": lines,
-            }
-            if minified_pretty:
-                record["minified_pretty"] = True
-                record["raw_content"] = content
-            if redacted_count:
-                record["redacted_secrets"] = redacted_count
-            self._atomic_write(slot_path, json.dumps(record, ensure_ascii=False))
+        with self._write_lock():
+            if not dedup or not slot_path.exists():
+                record: dict[str, Any] = {
+                    "slot_id": slot_id,
+                    "label": label,
+                    "sha256": sha,
+                    "content_type": digest.content_type,
+                    "created_at": now,
+                    "line_count": n_lines,
+                    "raw_tokens": raw_tokens,
+                    "has_trailing_newline": has_trailing_newline,
+                    "lines": lines,
+                }
+                if minified_pretty:
+                    record["minified_pretty"] = True
+                    record["raw_content"] = content
+                if redacted_count:
+                    record["redacted_secrets"] = redacted_count
+                self._atomic_write(slot_path, json.dumps(record, ensure_ascii=False))
+            else:
+                try:
+                    os.utime(slot_path, None)
+                except OSError:
+                    pass
 
         auto_pruned = 0
         if not dedup and self.max_vault_bytes > 0:
@@ -712,11 +865,15 @@ class UnbloatVault:
                 pr = self.prune(max_bytes=self.max_vault_bytes, exclude_slot_ids={slot_id})
                 auto_pruned = int(pr["slots_removed"])
 
+        is_cached_ref = bool(dedup and allow_cached_ref)
         self._remember_label(label, slot_id)
         with self._ledger_update() as ledger:
             ledger["last_turn_at"] = now
             ledger["folds_count"] += 1
-            ledger["raw_tokens_ingested"] += raw_tokens
+            if is_cached_ref:
+                ledger["cached_ref_folds"] = int(ledger.get("cached_ref_folds", 0)) + 1
+            else:
+                ledger["raw_tokens_ingested"] += raw_tokens
             ledger["folded_tokens_emitted"] += emitted_tokens
             if auto_pruned:
                 ledger["auto_pruned_slots"] = int(ledger.get("auto_pruned_slots", 0)) + auto_pruned
@@ -1069,7 +1226,7 @@ class UnbloatVault:
             added = sum(1 for ln in diff_lines if ln.startswith("+") and not ln.startswith("+++"))
             removed = sum(1 for ln in diff_lines if ln.startswith("-") and not ln.startswith("---"))
             delta_summary = f"+{added}/-{removed} lines vs v{version - 1}"
-            avoided_tokens = prev_tokens  # Superseded draft no longer needs to live in linear chat
+            avoided_tokens = 0 if content == prev_content else prev_tokens  # No savings on identical re-writes
             history = board.get("history", [])
             history.append(
                 {
@@ -1127,11 +1284,17 @@ class UnbloatVault:
             raise KeyError(f"Whiteboard '{slug}' not found.")
         board = json.loads(path.read_text(encoding="utf-8"))
         if since_version is not None:
-            return self._board_delta(slug, board, int(since_version))
-        return (
-            f"[UNBLOAT:BOARD {slug} v{board['version']} (latest) | {board['line_count']} lines]\n"
-            f"{board['current_content']}"
-        )
+            rendered = self._board_delta(slug, board, int(since_version))
+        else:
+            rendered = (
+                f"[UNBLOAT:BOARD {slug} v{board['version']} (latest) | {board['line_count']} lines]\n"
+                f"{board['current_content']}"
+            )
+        spent = count_tokens(rendered)
+        with self._ledger_update() as ledger:
+            ledger["last_turn_at"] = time.time()
+            ledger["board_tokens_spent"] = int(ledger.get("board_tokens_spent", 0)) + spent
+        return rendered
 
     def _board_delta(self, slug: str, board: dict[str, Any], since_version: int) -> str:
         """Return only what changed since v<since_version>, up to BOARD_SNAPSHOT_KEEP versions back.
@@ -1316,6 +1479,7 @@ class UnbloatVault:
                     ),
                 )
 
+        already_resolved = rec.get("status") == "resolved"
         rec["status"] = "resolved"
         rec["resolved_at"] = now
         rec["resolution"] = conclusion
@@ -1323,12 +1487,14 @@ class UnbloatVault:
         self._atomic_write(path, json.dumps(rec, indent=2, ensure_ascii=False))
 
         conclusion_tokens = count_tokens(conclusion)
-        quarantined_net = max(0, attempts_tokens - conclusion_tokens)
+        quarantined_net = 0 if already_resolved else max(0, attempts_tokens - conclusion_tokens)
 
         with self._ledger_update() as ledger:
             ledger["last_turn_at"] = now
-            ledger["branches_resolved"] += 1
-            ledger["branch_tokens_quarantined"] += quarantined_net
+            if not already_resolved:
+                ledger["branches_resolved"] += 1
+                ledger["branch_tokens_quarantined"] += quarantined_net
+                ledger["branch_tokens_spent"] = int(ledger.get("branch_tokens_spent", 0)) + conclusion_tokens
 
         ref_note = f" | raw attempts archived in `{archive_slot}`" if archive_slot else ""
         summary = (
@@ -1387,51 +1553,51 @@ class UnbloatVault:
         now = time.time()
         cutoff = now - max_age_days * 86400 if max_age_days is not None else None
 
-        # Slots a branch still points at are not garbage: prune used to delete the archive
-        # of a resolved branch, leaving list_branches() and the handoff capsule advertising
-        # a slot id that raises KeyError.
-        referenced: set[str] = set()
-        for branch_path in self.branches_dir.glob("*.json"):
-            try:
-                branch_id = json.loads(branch_path.read_text(encoding="utf-8")).get("archive_slot_id")
-            except Exception:
-                continue
-            if branch_id:
-                referenced.add(str(branch_id))
-        excluded = set(exclude_slot_ids or set()) | referenced
-
-        entries: list[tuple[float, Path, int]] = []
-        for path in self.slots_dir.glob("s_*.json"):
-            try:
-                st = path.stat()
-                entries.append((st.st_mtime, path, st.st_size))
-            except OSError:
-                continue
-        entries.sort(key=lambda e: e[0])
-
-        victims: list[tuple[float, Path, int]] = []
-        if keep_newest is not None and keep_newest >= 0 and len(entries) > keep_newest:
-            for entry in entries[: len(entries) - keep_newest]:
-                if entry[1].stem not in excluded:
-                    victims.append(entry)
-        if cutoff is not None:
-            for entry in entries:
-                if entry[0] < cutoff and entry not in victims and entry[1].stem not in excluded:
-                    victims.append(entry)
-        if max_bytes is not None and max_bytes >= 0:
-            remaining_bytes = sum(e[2] for e in entries if e not in victims)
-            for entry in entries:
-                if remaining_bytes <= max_bytes:
-                    break
-                if entry in victims or entry[1].stem in excluded:
+        with self._write_lock():
+            # Slots a branch still points at are not garbage: prune used to delete the archive
+            # of a resolved branch, leaving list_branches() and the handoff capsule advertising
+            # a slot id that raises KeyError.
+            referenced: set[str] = set()
+            for branch_path in self.branches_dir.glob("*.json"):
+                try:
+                    branch_id = json.loads(branch_path.read_text(encoding="utf-8")).get("archive_slot_id")
+                except Exception:
                     continue
-                victims.append(entry)
-                remaining_bytes -= entry[2]
+                if branch_id:
+                    referenced.add(str(branch_id))
+            excluded = set(exclude_slot_ids or set()) | referenced
 
-        freed = sum(v[2] for v in victims)
-        labels_pruned = 0
-        if not dry_run:
-            with self._write_lock():
+            entries: list[tuple[float, Path, int]] = []
+            for path in self.slots_dir.glob("s_*.json"):
+                try:
+                    st = path.stat()
+                    entries.append((st.st_mtime, path, st.st_size))
+                except OSError:
+                    continue
+            entries.sort(key=lambda e: e[0])
+
+            victims: list[tuple[float, Path, int]] = []
+            if keep_newest is not None and keep_newest >= 0 and len(entries) > keep_newest:
+                for entry in entries[: len(entries) - keep_newest]:
+                    if entry[1].stem not in excluded:
+                        victims.append(entry)
+            if cutoff is not None:
+                for entry in entries:
+                    if entry[0] < cutoff and entry not in victims and entry[1].stem not in excluded:
+                        victims.append(entry)
+            if max_bytes is not None and max_bytes >= 0:
+                remaining_bytes = sum(e[2] for e in entries if e not in victims)
+                for entry in entries:
+                    if remaining_bytes <= max_bytes:
+                        break
+                    if entry in victims or entry[1].stem in excluded:
+                        continue
+                    victims.append(entry)
+                    remaining_bytes -= entry[2]
+
+            freed = sum(v[2] for v in victims)
+            labels_pruned = 0
+            if not dry_run:
                 for _, victim_path, _ in victims:
                     try:
                         victim_path.unlink()
@@ -1483,12 +1649,14 @@ class UnbloatVault:
         unfold_spent = int(ledger["unfold_tokens_spent"])
         search_spent = int(ledger.get("search_tokens_spent", 0))
         board_avoided = int(ledger["board_tokens_avoided"])
+        board_spent = int(ledger.get("board_tokens_spent", 0))
         branch_quarantined = int(ledger["branch_tokens_quarantined"])
+        branch_spent = int(ledger.get("branch_tokens_spent", 0))
 
-        fold_net_saved = max(0, raw_in - (emitted + unfold_spent + search_spent))
-        total_baseline_equivalent = raw_in + board_avoided + branch_quarantined
-        total_unbloat_footprint = emitted + unfold_spent + search_spent
-        total_net_saved = fold_net_saved + board_avoided + branch_quarantined
+        fold_net_saved = raw_in - (emitted + unfold_spent + search_spent)
+        total_baseline_equivalent = raw_in + board_avoided + branch_quarantined + branch_spent
+        total_unbloat_footprint = emitted + unfold_spent + search_spent + board_spent + branch_spent
+        total_net_saved = fold_net_saved + board_avoided - board_spent + branch_quarantined
         pct_saved = (
             (total_net_saved / total_baseline_equivalent) * 100.0
             if total_baseline_equivalent > 0
@@ -1525,6 +1693,7 @@ class UnbloatVault:
             "active_boards": len(list(self.boards_dir.glob("*.json"))),
             "branches_tracked": len(list(self.branches_dir.glob("*.json"))),
             "folds_count": int(ledger["folds_count"]),
+            "cached_ref_folds": int(ledger.get("cached_ref_folds", 0)),
             "delta_folds_count": int(ledger.get("delta_folds_count", 0)),
             "unfolds_count": int(ledger["unfolds_count"]),
             "searches_count": int(ledger["searches_count"]),
@@ -1532,8 +1701,11 @@ class UnbloatVault:
             "folded_tokens_emitted": emitted,
             "unfold_tokens_spent": unfold_spent,
             "search_tokens_spent": search_spent,
+            "fold_net_saved": fold_net_saved,
             "board_tokens_avoided": board_avoided,
+            "board_tokens_spent": board_spent,
             "branch_tokens_quarantined": branch_quarantined,
+            "branch_tokens_spent": branch_spent,
             "total_baseline_equivalent_tokens": total_baseline_equivalent,
             "total_unbloat_footprint_tokens": total_unbloat_footprint,
             "total_net_tokens_saved": total_net_saved,

@@ -27,6 +27,7 @@ from __future__ import annotations
 import copy
 import gzip
 import hashlib
+import io
 import json
 import threading
 import time
@@ -335,6 +336,7 @@ class APIProxyState:
             key
             for key, seen_at in self._last_seen.items()
             if (now - seen_at) >= self.session_ttl_seconds
+            and not ((lk := self._session_locks.get(key)) is not None and lk.locked())
         ]
         for key in stale:
             self._last_seen.pop(key, None)
@@ -360,7 +362,12 @@ class APIProxyState:
             if entry is None:
                 entry = {}
                 while len(self._sticky_digests) >= self.max_sessions:
-                    candidates = [k for k in self._sticky_digests if k != session_key]
+                    candidates = [
+                        k
+                        for k in self._sticky_digests
+                        if k != session_key
+                        and not ((lk := self._session_locks.get(k)) is not None and lk.locked())
+                    ]
                     if not candidates:
                         break
                     oldest = min(candidates, key=lambda k: self._last_seen.get(k, 0.0))
@@ -462,10 +469,21 @@ def create_api_proxy_server(
                             if not trailer or trailer in (b"\r\n", b"\n"):
                                 break
                         break
-                    chunk = self.rfile.read(size)
-                    total_read += len(chunk)
-                    chunks.append(chunk)
-                    self.rfile.read(2)  # trailing CRLF
+                    buf = bytearray()
+                    remaining = size
+                    while remaining > 0:
+                        part = self.rfile.read(remaining)
+                        if not part:
+                            self.close_connection = True
+                            raise ValueError("premature EOF in chunked request body")
+                        buf.extend(part)
+                        remaining -= len(part)
+                    total_read += len(buf)
+                    chunks.append(bytes(buf))
+                    trailer_crlf = self.rfile.readline(4)
+                    if trailer_crlf not in (b"\r\n", b"\n"):
+                        self.close_connection = True
+                        raise ValueError("malformed chunked request body: missing chunk terminator")
                 return b"".join(chunks)
             body_len = 0
             try:
@@ -489,6 +507,20 @@ def create_api_proxy_server(
             self.wfile.write(raw)
 
         def _proxy(self, method: str) -> None:
+            raw_target = ""
+            raw_rl = getattr(self, "raw_requestline", b"")
+            if isinstance(raw_rl, bytes) and raw_rl:
+                parts = raw_rl.decode("iso-8859-1", errors="replace").split()
+                if len(parts) >= 2:
+                    raw_target = parts[1]
+            if (
+                not self.path.startswith("/")
+                or self.path.startswith("//")
+                or (raw_target and (not raw_target.startswith("/") or raw_target.startswith("//")))
+            ):
+                self.close_connection = True
+                self._send_json(400, {"error": "Bad Request: request path must start with a single '/'"})
+                return
             if method == "GET" and self.path == "/health":
                 self._send_json(200, {
                     "status": "ok",
@@ -517,10 +549,25 @@ def create_api_proxy_server(
                 encoding = (self.headers.get("Content-Encoding") or "").lower()
                 if "gzip" in encoding:
                     try:
-                        body = gzip.decompress(body)
-                        decompressed = True
+                        with gzip.GzipFile(fileobj=io.BytesIO(body)) as gz:
+                            inflated = gz.read(MAX_PROXY_BODY_BYTES + 1)
                     except Exception:
-                        pass
+                        inflated = None
+                    if inflated is not None:
+                        if len(inflated) > MAX_PROXY_BODY_BYTES:
+                            self.close_connection = True
+                            self._send_json(
+                                413,
+                                {
+                                    "error": (
+                                        "Unbloat upstream proxy error: decompressed request body "
+                                        f"above the {MAX_PROXY_BODY_BYTES} byte proxy ceiling"
+                                    )
+                                },
+                            )
+                            return
+                        body = inflated
+                        decompressed = True
 
             # Match on the PATH, never on the raw request target: Claude Code sends
             # `POST /v1/messages?beta=true`, so `.endswith("/messages")` was always false

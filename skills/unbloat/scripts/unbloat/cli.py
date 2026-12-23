@@ -27,7 +27,7 @@ from .hooks import (
 from .mcp_server import run_mcp_server
 from .proxy import DEFAULT_PROXY_THRESHOLD_TOKENS, run_mcp_proxy
 from .scheduler import CacheAwareScheduler, PRICING_PRESETS
-from .vault import UnbloatVault
+from .vault import UnbloatVault, resolve_vault_dir
 
 
 
@@ -89,6 +89,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--label", default=None, help="Optional label for command output.")
     p_run.add_argument("--focus", default=None, help="Regex/keyword to inline matching lines from command output.")
     p_run.add_argument("--redact", action="store_true", help="Mask common API keys/private keys before writing to vault.")
+    p_run.add_argument(
+        "--timeout",
+        type=float,
+        default=300.0,
+        help="Command timeout in seconds (default 300; <=0 disables).",
+    )
     p_run.add_argument("command", nargs=argparse.REMAINDER, help="Command to execute (prefix with --).")
 
     # unfold
@@ -312,7 +318,7 @@ def _run(argv: list[str] | None = None) -> int:
                     targets.append(p)
         else:
             targets = discover_default_transcripts(limit=args.limit)
-        vault_dir = Path(args.dir).expanduser() if args.dir else (Path.cwd() / ".unbloat")
+        vault_dir = resolve_vault_dir(args.dir)
         report = audit_transcripts(
             targets,
             provider=args.provider,
@@ -355,14 +361,40 @@ def _run(argv: list[str] | None = None) -> int:
         if not cmd_tokens:
             parser.error("Provide a command after `unbloat run -- <cmd>`")
         argv_list, shell_cmd = _prepare_run_command(cmd_tokens)
-        if shell_cmd is not None:
-            proc = subprocess.run(
-                shell_cmd, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace"
-            )
-        else:
-            proc = subprocess.run(
-                argv_list, shell=False, capture_output=True, text=True, encoding="utf-8", errors="replace"
-            )
+        timeout_val = args.timeout if (args.timeout is not None and args.timeout > 0) else None
+        try:
+            if shell_cmd is not None:
+                proc = subprocess.run(
+                    shell_cmd,
+                    shell=True,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout_val,
+                )
+            else:
+                proc = subprocess.run(
+                    argv_list,
+                    shell=False,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout_val,
+                )
+        except subprocess.TimeoutExpired as exc:
+            out_part = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            err_part = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            partial = out_part
+            if err_part:
+                partial = (partial + "\n" if partial else "") + err_part
+            print("[exit=124]")
+            print(f"[unbloat: command timed out after {args.timeout:g}s]")
+            if partial:
+                tail = "\n".join(partial.split("\n")[-200:])
+                print(tail)
+            return 124
         combined = proc.stdout
         if proc.stderr:
             combined = (combined + "\n" if combined else "") + proc.stderr

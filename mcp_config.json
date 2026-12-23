@@ -1,9 +1,10 @@
 {
   "mcpServers": {
     "unbloat": {
-      "command": "node",
+      "command": "python",
       "args": [
-        "./bin/unbloat.mjs",
+        "-m",
+        "unbloat.cli",
         "mcp"
       ]
     }

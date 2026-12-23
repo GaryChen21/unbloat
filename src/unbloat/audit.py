@@ -4,7 +4,7 @@ Reads local agent session transcripts completely offline and estimates:
   - Cumulative O(N^2) input tokens replayed across turns
   - Top "bloat bombs" ranked by cumulative replay (`tokens * remaining_turns`)
   - Hot-cache invalidation / thrash events (prefix drops within provider TTL)
-  - Estimated savings if Unbloat had folded bulky payloads (conservative 80% fold)
+  - Pre-recall upper-bound savings measured via Unbloat's real parser on bulky tool outputs
 
 Supported local transcript sources, auto-detected per record:
   - Claude Code JSONL (~/.claude/projects/**/*.jsonl)
@@ -31,6 +31,7 @@ from typing import Any
 from .parser import build_structural_digest
 from .scheduler import PRICING_PRESETS
 from .tokenizer import count_tokens, tokenizer_backend
+from .vault import resolve_vault_dir
 
 
 def _measure_real_fold_tokens(
@@ -207,12 +208,22 @@ def _claude_content_items(role: str, content: Any, tool_names: dict[str, str]) -
 
 
 def _normalize_claude_entry(
-    entry: dict[str, Any], tool_names: dict[str, str]
+    entry: dict[str, Any],
+    tool_names: dict[str, str],
+    seen_msg_ids: set[str] | None = None,
 ) -> tuple[str, list[tuple[str, str]], dict[str, Any] | None, str | None] | None:
+    if entry.get("isSidechain") is True:
+        return None
     msg = entry.get("message")
     if isinstance(msg, dict) and entry.get("type") in ("user", "assistant"):
         role = str(msg.get("role") or entry.get("type"))
         usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else None
+        msg_id = msg.get("id")
+        if usage is not None and isinstance(msg_id, str) and msg_id and seen_msg_ids is not None:
+            if msg_id in seen_msg_ids:
+                usage = None
+            else:
+                seen_msg_ids.add(msg_id)
         model = _clean_model_name(msg.get("model") or entry.get("model"))
         content = msg.get("content")
         if isinstance(content, list):
@@ -249,13 +260,15 @@ def _normalize_codex_entry(entry: dict[str, Any], tool_names: dict[str, str] | N
             return None
         total_in = _as_int(last.get("input_tokens"))
         cached = _as_int(last.get("cached_input_tokens"))
+        cache_write = _as_int(last.get("cache_write_input_tokens"))
         if total_in <= 0 and cached <= 0:
             return None
         usage = {
-            "input_tokens": max(total_in - cached, 0),
+            "input_tokens": max(total_in - cached - cache_write, 0),
             "cache_read_input_tokens": cached,
-            # Newer Codex builds report cache writes separately; older ones omit the field.
-            "cache_creation_input_tokens": _as_int(last.get("cache_write_input_tokens")),
+            # Newer Codex builds report cache writes separately; subtract from total_in so
+            # reported_prefix = input_tokens + cw + cr does not double-count cache writes.
+            "cache_creation_input_tokens": cache_write,
         }
         return _Record(role="assistant", ts=ts, usage=usage)
 
@@ -369,6 +382,7 @@ def _records_from_jsonl(path: Path) -> tuple[list[_Record], bool]:
     """Parse one JSONL file (any supported record shape). Returns (records, saw_antigravity)."""
     records: list[_Record] = []
     tool_names: dict[str, str] = {}
+    seen_msg_ids: set[str] = set()
     saw_antigravity = False
     codex_model: str | None = None
     with path.open("r", encoding="utf-8", errors="replace") as fh:
@@ -406,7 +420,7 @@ def _records_from_jsonl(path: Path) -> tuple[list[_Record], bool]:
                     records.append(codex)
                 continue
 
-            claude = _normalize_claude_entry(entry, tool_names)
+            claude = _normalize_claude_entry(entry, tool_names, seen_msg_ids)
             if claude is None:
                 continue
             role, items, usage, model = claude
@@ -613,9 +627,12 @@ def _build_turns(records: list[_Record], ttl_s: float) -> tuple[list[_Turn], int
     cache_writes = 0
     cache_reads = 0
     prev_ts: float | None = None
+    last_ts: float | None = None
     prev_input_est = 0
 
     for rec in records:
+        if rec.ts is not None:
+            last_ts = rec.ts
         reported_prefix = 0
         if rec.usage:
             cw = _as_int(rec.usage.get("cache_creation_input_tokens"))
@@ -630,8 +647,8 @@ def _build_turns(records: list[_Record], ttl_s: float) -> tuple[list[_Turn], int
                     thrash += 1
             if reported_prefix > 0:
                 prev_input_est = reported_prefix
-        if rec.ts is not None:
-            prev_ts = rec.ts
+            if rec.ts is not None:
+                prev_ts = rec.ts
 
         # Antigravity step: the accumulated material IS this request's prompt, and the
         # step's own output becomes prefix material for the next request.
@@ -664,6 +681,9 @@ def _build_turns(records: list[_Record], ttl_s: float) -> tuple[list[_Turn], int
         turns.append(_Turn(ts=rec.ts, items=merged, reported_prefix=max(reported_prefix, pending_prefix)))
         pending = []
         pending_prefix = 0
+
+    if pending or pending_prefix > 0:
+        turns.append(_Turn(ts=last_ts, items=pending, reported_prefix=pending_prefix))
 
     return turns, thrash, cache_writes, cache_reads
 
@@ -724,7 +744,7 @@ def discover_default_transcripts(limit: int = 25) -> list[Path]:
 
 def load_live_vault_stats(vault_dir: Path | str | None = None) -> dict[str, Any] | None:
     """Read live savings from `.unbloat/ledger.json` if it exists and has activity."""
-    vdir = Path(vault_dir).expanduser() if vault_dir is not None else (Path.cwd() / ".unbloat")
+    vdir = resolve_vault_dir(vault_dir)
     ledger_path = vdir / "ledger.json"
     if not ledger_path.is_file():
         return None
@@ -743,15 +763,17 @@ def load_live_vault_stats(vault_dir: Path | str | None = None) -> dict[str, Any]
     unfold_spent = _as_int(ledger.get("unfold_tokens_spent"))
     search_spent = _as_int(ledger.get("search_tokens_spent"))
     board_avoided = _as_int(ledger.get("board_tokens_avoided"))
+    board_spent = _as_int(ledger.get("board_tokens_spent"))
     branch_quarantined = _as_int(ledger.get("branch_tokens_quarantined"))
+    branch_spent = _as_int(ledger.get("branch_tokens_spent"))
 
     if folds == 0 and board_avoided == 0 and branch_quarantined == 0:
         return None
 
-    footprint = emitted + unfold_spent + search_spent
-    fold_net_saved = max(0, raw_in - footprint)
-    baseline = raw_in + board_avoided + branch_quarantined
-    net_saved = fold_net_saved + board_avoided + branch_quarantined
+    footprint = emitted + unfold_spent + search_spent + board_spent + branch_spent
+    fold_net_saved = raw_in - (emitted + unfold_spent + search_spent)
+    baseline = raw_in + board_avoided + branch_quarantined + branch_spent
+    net_saved = fold_net_saved + board_avoided - board_spent + branch_quarantined
     pct_saved = (net_saved / baseline) * 100.0 if baseline > 0 else 0.0
 
     return {
@@ -814,14 +836,22 @@ def audit_transcripts(
     total_foldable_replay = 0
     total_estimated_saved_replay = 0
     hot_cache_thrash_events = 0
+    any_antigravity_session = False
+    any_thrash_measurable_session = False
     reported_cache_writes = 0
     reported_cache_reads = 0
     all_bombs: list[BloatItem] = []
     fold_cache: dict[tuple[str, str], int] = {}
 
     for session_label, records, session_usage in loaded_sessions:
+        is_antigravity = any(rec.step_boundary for rec in records) or session_label.endswith(".antigravity")
         turns, thrash, cw, cr = _build_turns(records, ttl_s)
-        hot_cache_thrash_events += thrash
+        if is_antigravity:
+            any_antigravity_session = True
+        else:
+            if cw > 0 or cr > 0 or any(rec.usage for rec in records):
+                any_thrash_measurable_session = True
+            hot_cache_thrash_events += thrash
         if cw == 0 and cr == 0 and session_usage:
             cw = session_usage.get("cache_write_tokens", 0)
             cr = session_usage.get("cache_read_tokens", 0)
@@ -833,21 +863,38 @@ def audit_transcripts(
         sessions_audited += 1
         n_turns = len(turns)
         total_turns += n_turns
+
+        # Precompute compaction reset boundaries: when reported_prefix drops below 60%
+        # of the previous prefix, earlier items are no longer replayed past that turn.
+        counted_per_turn: list[list[tuple[str, str, int]]] = [
+            [(label, txt, count_tokens(txt)) for label, txt in turn.items]
+            for turn in turns
+        ]
+        compaction_indices: list[int] = []
+        scan_prefix = 0
+        for idx, turn in enumerate(turns):
+            turn_sum = sum(tok for _, _, tok in counted_per_turn[idx])
+            if turn.reported_prefix > 0:
+                if scan_prefix > 0 and turn.reported_prefix < scan_prefix * 0.6:
+                    compaction_indices.append(idx)
+                scan_prefix = turn.reported_prefix
+            else:
+                scan_prefix += turn_sum
+
         running_prefix = 0
         session_cumulative_replay = 0
         for idx, turn in enumerate(turns):
-            remaining = n_turns - idx
-            counted = [(label, txt, count_tokens(txt)) for label, txt in turn.items]
-            # The provider told us how big the prefix really was; trust it over our own
-            # token sum when it is larger (delta digests, system prompt, tool schemas).
-            # `reported_prefix` already includes THIS turn's content, so adding the items on
-            # top of it counted the turn twice (2006 instead of 2000 for two 1000-token turns).
+            next_compaction = next((c for c in compaction_indices if c > idx), None)
+            remaining = (next_compaction - idx) if next_compaction is not None else (n_turns - idx)
+            counted = counted_per_turn[idx]
             counted_sum = sum(tok for _, _, tok in counted)
-            if turn.reported_prefix:
-                running_prefix = max(running_prefix + counted_sum, turn.reported_prefix)
+            if turn.reported_prefix > 0:
+                running_prefix = turn.reported_prefix
             else:
                 running_prefix += counted_sum
             for label, txt, tok in counted:
+                if not label.startswith("tool_result:"):
+                    continue
                 if txt.lstrip().startswith("[UNBLOAT:"):
                     continue
                 if tok >= threshold_tokens:
@@ -924,7 +971,11 @@ def audit_transcripts(
         "estimated_cached_savings_usd": round(est_cached_saved, 4),
         "reported_cache_write_tokens": reported_cache_writes,
         "reported_cache_read_tokens": reported_cache_reads,
-        "hot_cache_thrash_events": hot_cache_thrash_events,
+        "hot_cache_thrash_events": (
+            None
+            if (any_antigravity_session and not any_thrash_measurable_session)
+            else hot_cache_thrash_events
+        ),
         "top_bloat_bombs": top_bombs,
         "cache_write_multiplier": write_mult,
         "cache_read_multiplier": read_mult,
@@ -985,7 +1036,7 @@ def format_audit_report(report: dict[str, Any]) -> str:
         f"  Raw Replay Tokens     : {raw_tok:,} (100.0%)",
         f"  With Unbloat (folded) : {with_unbloat_tok:,} ({rem_pct:.1f}%)",
         f"  Saved Replay Tokens   : {saved_tok:,} "
-        f"(-{red_pct:.1f}%, measured via Unbloat parser on items >= {report['threshold_tokens']} tok)",
+        f"(-{red_pct:.1f}%, pre-recall upper bound on tool outputs >= {report['threshold_tokens']} tok)",
     ]
     if show_pricing:
         lines.extend(
@@ -997,10 +1048,12 @@ def format_audit_report(report: dict[str, Any]) -> str:
             ]
         )
     if report["reported_cache_write_tokens"] or report["reported_cache_read_tokens"]:
+        thrash_val = report.get("hot_cache_thrash_events")
+        thrash_display = "n/a" if thrash_val is None else str(thrash_val)
         lines.append(
             f"  Reported Cache W / R  : {report['reported_cache_write_tokens']:,} / "
             f"{report['reported_cache_read_tokens']:,} tok "
-            f"(hot-cache thrash events: {report['hot_cache_thrash_events']})"
+            f"(hot-cache thrash events: {thrash_display})"
         )
     bombs = report.get("top_bloat_bombs") or []
     if bombs:

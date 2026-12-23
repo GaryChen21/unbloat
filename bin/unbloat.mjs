@@ -87,6 +87,14 @@ function installMultiAgent(scope = "global") {
         path.join(home, "AppData", "Local", "hermes", "skills"),
         path.join(home, "AppData", "Local", "hermes", "skills", "unbloat"),
       ],
+      [
+        path.join(home, ".hermes", "skills"),
+        path.join(home, ".hermes", "skills", "unbloat"),
+      ],
+      [
+        path.join(home, ".local", "share", "hermes", "skills"),
+        path.join(home, ".local", "share", "hermes", "skills", "unbloat"),
+      ],
     ];
     for (const [parentDir, destDir] of optionalParents) {
       if (fs.existsSync(parentDir)) targets.push(destDir);
