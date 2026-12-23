@@ -312,11 +312,13 @@ def _run(argv: list[str] | None = None) -> int:
                     targets.append(p)
         else:
             targets = discover_default_transcripts(limit=args.limit)
+        vault_dir = Path(args.dir).expanduser() if args.dir else (Path.cwd() / ".unbloat")
         report = audit_transcripts(
             targets,
             provider=args.provider,
             threshold_tokens=args.threshold,
             top_n=args.top,
+            vault_dir=vault_dir,
         )
         print(json.dumps(report, indent=2) if args.json else format_audit_report(report))
         return 0

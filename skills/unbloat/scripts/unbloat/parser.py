@@ -780,6 +780,7 @@ def _digest_json(text: str, lines: list[str], max_items: int) -> list[str]:
         for k, v in data.items():
             if isinstance(v, list) and len(v) >= 4:
                 out.extend(_json_records_outliers(k, v, lines, max_items))
+        out.extend(_json_tree_outline(data, lines, max_items))
         if len(data) > max_items:
             out.append(f"  ... (+{len(data) - max_items} more keys)")
     elif isinstance(data, list):
@@ -789,6 +790,7 @@ def _digest_json(text: str, lines: list[str], max_items: int) -> list[str]:
             if len(data) > 1:
                 out.append(f"  Item[{len(data) - 1}] shape: {_describe_json_value(data[-1])}")
             out.extend(_json_records_outliers("items", data, lines, max_items))
+            out.extend(_json_tree_outline(data, lines, max_items))
     else:
         out.append(f"JSON Scalar ({type(data).__name__}): {str(data)[:100]}")
 
@@ -896,27 +898,166 @@ def _json_records_outliers(
 
 def _find_json_key_lines(lines: list[str], keys: list[str]) -> dict[str, int]:
     wanted = set(keys)
-    found: dict[str, int] = {}
-    key_re = re.compile(r'^\s{0,6}"([^"]+)"\s*:')
+    found: dict[str, tuple[int, int]] = {}  # key -> (indent, line_no)
+    key_re = re.compile(r'^(\s{0,24})"([^"]+)"\s*:')
     for idx, ln in enumerate(lines, start=1):
         m = key_re.match(ln)
-        if m and m.group(1) in wanted and m.group(1) not in found:
-            found[m.group(1)] = idx
-    return found
+        if not m:
+            continue
+        k = m.group(2)
+        if k not in wanted:
+            continue
+        indent = len(m.group(1))
+        prev = found.get(k)
+        if prev is None or indent < prev[0]:
+            found[k] = (indent, idx)
+    return {k: line_no for k, (_, line_no) in found.items()}
 
 
-def _describe_json_value(v: Any) -> str:
+def _describe_json_value(v: Any, _depth: int = 0) -> str:
     if isinstance(v, dict):
+        if _depth >= 3:
+            return f"object({len(v)} keys)"
         sub = ", ".join(list(v.keys())[:6])
         more = f", +{len(v) - 6}" if len(v) > 6 else ""
         return f"object({len(v)} keys: {sub}{more})"
     if isinstance(v, list):
-        sample = _describe_json_value(v[0]) if v else "empty"
+        if _depth >= 3:
+            return f"array(len={len(v)})"
+        sample = _describe_json_value(v[0], _depth=_depth + 1) if v else "empty"
         return f"array(len={len(v)}, elem={sample})"
     if isinstance(v, str):
         snip = v.replace("\n", " ")[:55]
         return f'str("{snip}{"..." if len(v) > 55 else ""}")'
     return repr(v)[:60]
+
+
+_TREE_CHILD_KEYS = ("children", "nodes", "elements", "layers", "frames", "components", "items")
+
+
+def _extract_tree_children(node: dict[str, Any]) -> tuple[str | None, list[dict[str, Any]]]:
+    for ck in _TREE_CHILD_KEYS:
+        val = node.get(ck)
+        if isinstance(val, list) and val and isinstance(val[0], dict):
+            return ck, [c for c in val if isinstance(c, dict)]
+        if isinstance(val, dict) and ck == "nodes":
+            # Figma `/nodes` endpoint maps node_id -> {"document": {...}}
+            nested = [v.get("document") if isinstance(v, dict) and isinstance(v.get("document"), dict) else v for v in val.values() if isinstance(v, dict)]
+            if nested:
+                return ck, nested
+    return None, []
+
+
+def _json_tree_outline(data: Any, lines: list[str], max_items: int) -> list[str]:
+    """Emit a compact, line-anchored hierarchy for deeply-nested JSON trees (e.g. Figma MCP node trees)."""
+    roots: list[tuple[str, dict[str, Any]]] = []
+    if isinstance(data, dict):
+        if _extract_tree_children(data)[1]:
+            roots.append(("root", data))
+        else:
+            for k, v in data.items():
+                if isinstance(v, dict) and _extract_tree_children(v)[1]:
+                    roots.append((k, v))
+                elif isinstance(v, dict) and k == "nodes":
+                    for nk, nv in v.items():
+                        if isinstance(nv, dict) and isinstance(nv.get("document"), dict):
+                            roots.append((f"nodes.{nk}", nv["document"]))
+    elif isinstance(data, list):
+        for i, item in enumerate(data[:4]):
+            if isinstance(item, dict) and _extract_tree_children(item)[1]:
+                roots.append((f"[{i}]", item))
+
+    if not roots:
+        return []
+
+    out: list[str] = []
+    max_visit = 5000
+    max_outline = min(max(max_items, 6), 12)
+
+    for root_label, root_node in roots[:3]:
+        type_counts: Counter[str] = Counter()
+        total_nodes = 0
+        max_depth = 0
+        truncated = False
+        # First pass: full iterative count of nodes, max_depth, and node types
+        stack: list[tuple[dict[str, Any], int]] = [(root_node, 0)]
+        while stack:
+            node, depth = stack.pop()
+            total_nodes += 1
+            if depth > max_depth:
+                max_depth = depth
+            ntype = node.get("type") or node.get("kind") or node.get("tag")
+            if isinstance(ntype, str) and ntype:
+                type_counts[ntype] += 1
+            if total_nodes >= max_visit:
+                truncated = True
+                break
+            _, children = _extract_tree_children(node)
+            for child in reversed(children):
+                stack.append((child, depth + 1))
+
+        if total_nodes < 6 or max_depth < 2:
+            continue
+
+        # Second pass: compact structural outline (depth <= 3, sampling siblings when a parent has > 4)
+        outline_entries: list[tuple[int, dict[str, Any] | None, int, str]] = []
+        # (depth, node_or_None_for_ellipsis, child_count, note)
+        walk: list[tuple[dict[str, Any], int]] = [(root_node, 0)]
+        while walk and len(outline_entries) < max_outline:
+            node, depth = walk.pop()
+            _, children = _extract_tree_children(node)
+            outline_entries.append((depth, node, len(children), ""))
+            if depth >= 3 or not children:
+                continue
+            # At depth >= 2, cap children shown per parent to 2 so sibling sections stay visible
+            if depth >= 2 and len(children) > 3:
+                kept = children[:2]
+                omitted = len(children) - len(kept)
+                # Push ellipsis marker last (so it renders after the kept children)
+                walk.append(({"__ellipsis__": f"... (+{omitted} more sibling nodes)"}, depth + 1))
+                for child in reversed(kept):
+                    walk.append((child, depth + 1))
+            else:
+                for child in reversed(children[:6]):
+                    walk.append((child, depth + 1))
+
+        top_types = ", ".join(f"{t}: {c}" for t, c in type_counts.most_common(6))
+        types_part = f": types={{{top_types}}}" if top_types else ""
+        cap_note = "+" if truncated else ""
+        out.append(
+            f"  Tree Outline ({root_label}, {total_nodes}{cap_note} nodes, max_depth={max_depth}){types_part}"
+        )
+        shown_nodes = 0
+        for depth, node, n_children, _ in outline_entries:
+            indent = "    " + ("  " * depth)
+            if node is not None and "__ellipsis__" in node:
+                out.append(f"{indent}{node['__ellipsis__']}")
+                continue
+            assert node is not None
+            shown_nodes += 1
+            nid = node.get("id")
+            nname = node.get("name") or node.get("title") or node.get("label")
+            ntype = node.get("type") or node.get("kind") or node.get("tag")
+            anchor = None
+            if isinstance(nid, (str, int)) and not isinstance(nid, bool):
+                anchor = _find_json_value_line(lines, nid, "id")
+            if anchor is None and isinstance(nname, str) and nname:
+                anchor = _find_json_value_line(lines, nname, "name")
+            loc = f"[L{anchor}] " if anchor else ""
+            label = str(nname)[:48] if nname else (str(nid)[:32] if nid is not None else "(node)")
+            meta: list[str] = []
+            if isinstance(ntype, str) and ntype:
+                meta.append(ntype)
+            if isinstance(nid, (str, int)) and not isinstance(nid, bool) and str(nid) != label:
+                meta.append(f"id={nid}")
+            if n_children:
+                meta.append(f"{n_children} children")
+            meta_str = f" ({', '.join(meta)})" if meta else ""
+            out.append(f"{indent}{loc}{label}{meta_str}")
+        if total_nodes > shown_nodes:
+            out.append(f"    ... (+{total_nodes - shown_nodes}{cap_note} deeper/sibling nodes; use `search` or `unfold`)")
+
+    return out
 
 
 def _digest_document(lines: list[str], max_items: int) -> list[str]:
@@ -995,7 +1136,7 @@ def _json_collection_shape(
                 if isinstance(v, dict):
                     for kk, vv in v.items():
                         row[f"{k}.{kk}"] = vv
-                elif isinstance(v, (bool, int, float, str)) and not isinstance(v, bool) or isinstance(v, bool):
+                elif isinstance(v, (bool, int, float, str)):
                     row[k] = v
             flat.append(row)
 

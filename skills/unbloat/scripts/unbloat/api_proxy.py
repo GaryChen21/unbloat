@@ -138,14 +138,22 @@ def _first_user_text(msgs: list[Any]) -> Any:
 def derive_session_key(payload: dict[str, Any], header_session: str | None = None) -> str:
     """Derive a stable per-conversation session key without requiring custom client headers.
 
-    Anchored on the system prompt **and the first user turn** (not messages[0], which for
-    OpenAI requests is the shared system message — that made every conversation collide).
-    Volatile keys (`cache_control`) are stripped before hashing.
+    Anchored on the system prompt (Anthropic top-level `system` OR OpenAI `system`/`developer`
+    messages) **and the first user turn**, so separate conversations never collide even if they
+    start with the same user greeting. Volatile keys (`cache_control`) are stripped before hashing.
     """
     if header_session and header_session.strip():
         return header_session.strip()
     sys_part = _strip_volatile(payload.get("system"))
     msgs = payload.get("messages")
+    if sys_part is None and isinstance(msgs, list):
+        sys_msgs = [
+            _strip_volatile(m.get("content"))
+            for m in msgs
+            if isinstance(m, dict) and m.get("role") in ("system", "developer")
+        ]
+        if sys_msgs:
+            sys_part = sys_msgs
     first_user = _first_user_text(msgs) if isinstance(msgs, list) else None
     if first_user is None and isinstance(msgs, list) and msgs:
         first_user = _strip_volatile(msgs[0])
@@ -284,6 +292,8 @@ def rewrite_request_payload(
 class APIProxyState:
     """Thread-safe shared state for the HTTP reverse proxy."""
 
+    MAX_STICKY_SESSIONS = 128
+
     def __init__(
         self,
         upstream: str,
@@ -291,6 +301,8 @@ class APIProxyState:
         threshold_tokens: int = DEFAULT_API_PROXY_THRESHOLD,
         mode: str = "cache-safe",
         ttl_seconds: int = DEFAULT_API_PROXY_TTL,
+        max_sessions: int = MAX_STICKY_SESSIONS,
+        session_ttl_seconds: int | None = None,
     ) -> None:
         if not upstream.startswith(("http://", "https://")):
             raise ValueError(f"Upstream URL must start with http:// or https://, got: {upstream}")
@@ -301,36 +313,67 @@ class APIProxyState:
         self.threshold_tokens = max(60, int(threshold_tokens))
         self.mode = mode
         self.ttl_seconds = max(0, int(ttl_seconds))
+        self.max_sessions = max(1, int(max_sessions))
+        self.session_ttl_seconds = (
+            max(0, int(session_ttl_seconds))
+            if session_ttl_seconds is not None
+            else max(self.ttl_seconds * 4, 1800)
+        )
         self._lock = threading.Lock()
         self._last_seen: dict[str, float] = {}
         self._sticky_digests: dict[str, dict[str, str]] = {}
+        self._session_locks: dict[str, threading.Lock] = {}
         self.requests_proxied = 0
         self.messages_folded = 0
         self.tokens_saved = 0
 
-    MAX_STICKY_SESSIONS = 16
+    def _prune_stale_sessions_locked(self, now: float) -> int:
+        """Evict sessions idle past `session_ttl_seconds`. Caller must hold `self._lock`."""
+        if self.session_ttl_seconds <= 0:
+            return 0
+        stale = [
+            key
+            for key, seen_at in self._last_seen.items()
+            if (now - seen_at) >= self.session_ttl_seconds
+        ]
+        for key in stale:
+            self._last_seen.pop(key, None)
+            self._sticky_digests.pop(key, None)
+            self._session_locks.pop(key, None)
+        return len(stale)
 
-    def sticky_map_for(self, session_key: str) -> dict[str, str]:
-        """Per-session rewrite memory. Handlers run on threads, so evict under the lock.
-
-        The dict used to grow without bound in a long-lived proxy (every session key ever
-        seen kept its map forever).
-        """
+    def session_lock_for(self, session_key: str) -> threading.Lock:
+        """Return a per-session lock so concurrent turns of the same session never race."""
         with self._lock:
+            lock = self._session_locks.get(session_key)
+            if lock is None:
+                lock = threading.Lock()
+                self._session_locks[session_key] = lock
+            return lock
+
+    def sticky_map_for(self, session_key: str, now: float | None = None) -> dict[str, str]:
+        """Per-session rewrite memory with TTL sweep and bounded LRU eviction under lock."""
+        ts = now if now is not None else time.time()
+        with self._lock:
+            self._prune_stale_sessions_locked(ts)
             entry = self._sticky_digests.get(session_key)
             if entry is None:
                 entry = {}
-                if len(self._sticky_digests) >= self.MAX_STICKY_SESSIONS:
-                    oldest = min(self._last_seen, key=self._last_seen.get) if self._last_seen else None
-                    if oldest is not None and oldest != session_key:
-                        self._sticky_digests.pop(oldest, None)
-                        self._last_seen.pop(oldest, None)
+                while len(self._sticky_digests) >= self.max_sessions:
+                    candidates = [k for k in self._sticky_digests if k != session_key]
+                    if not candidates:
+                        break
+                    oldest = min(candidates, key=lambda k: self._last_seen.get(k, 0.0))
+                    self._sticky_digests.pop(oldest, None)
+                    self._last_seen.pop(oldest, None)
+                    self._session_locks.pop(oldest, None)
                 self._sticky_digests[session_key] = entry
             return entry
 
     def is_cache_hot_and_touch(self, session_key: str, now: float | None = None) -> bool:
         ts = now if now is not None else time.time()
         with self._lock:
+            self._prune_stale_sessions_locked(ts)
             prev = self._last_seen.get(session_key)
             self._last_seen[session_key] = ts
             if prev is None or self.ttl_seconds <= 0:
@@ -343,13 +386,16 @@ class APIProxyState:
             self.messages_folded += folded
             self.tokens_saved += saved
 
-    def stats(self) -> dict[str, Any]:
+    def stats(self, now: float | None = None) -> dict[str, Any]:
+        ts = now if now is not None else time.time()
         with self._lock:
+            self._prune_stale_sessions_locked(ts)
             proxy_info = {
                 "upstream": self.upstream,
                 "mode": self.mode,
                 "threshold_tokens": self.threshold_tokens,
                 "cache_ttl_seconds": self.ttl_seconds,
+                "session_ttl_seconds": self.session_ttl_seconds,
                 "requests_proxied": self.requests_proxied,
                 "messages_folded": self.messages_folded,
                 "tokens_saved_by_proxy": self.tokens_saved,
@@ -393,6 +439,7 @@ def create_api_proxy_server(
             te = (self.headers.get("Transfer-Encoding") or "").lower()
             if "chunked" in te:
                 chunks: list[bytes] = []
+                total_read = 0
                 while True:
                     size_line = self.rfile.readline(65537)
                     if not size_line:
@@ -406,13 +453,18 @@ def create_api_proxy_server(
                         # it as the next request line.
                         self.close_connection = True
                         raise ValueError("malformed chunked request body")
+                    if size < 0 or total_read + size > MAX_PROXY_BODY_BYTES:
+                        self.close_connection = True
+                        raise ValueError(f"chunked request body above the {MAX_PROXY_BODY_BYTES} byte proxy ceiling")
                     if size == 0:
                         while True:
                             trailer = self.rfile.readline(65537)
                             if not trailer or trailer in (b"\r\n", b"\n"):
                                 break
                         break
-                    chunks.append(self.rfile.read(size))
+                    chunk = self.rfile.read(size)
+                    total_read += len(chunk)
+                    chunks.append(chunk)
                     self.rfile.read(2)  # trailing CRLF
                 return b"".join(chunks)
             body_len = 0
@@ -420,6 +472,9 @@ def create_api_proxy_server(
                 content_len = int(self.headers.get("Content-Length") or "0")
             except ValueError:
                 content_len = 0
+            if content_len < 0:
+                self.close_connection = True
+                raise ValueError("invalid negative Content-Length")
             if content_len > MAX_PROXY_BODY_BYTES:
                 raise ValueError(f"request body above the {MAX_PROXY_BODY_BYTES} byte proxy ceiling")
             body_len = content_len
@@ -481,16 +536,17 @@ def create_api_proxy_server(
                     parsed = json.loads(body.decode("utf-8"))
                     if isinstance(parsed, dict):
                         sess = derive_session_key(parsed, self.headers.get("X-Unbloat-Session"))
-                        hot = state.is_cache_hot_and_touch(sess)
-                        sticky = state.sticky_map_for(sess)
-                        rewritten, folded_count, saved_tokens = rewrite_request_payload(
-                            parsed,
-                            vault=state.vault,
-                            threshold_tokens=state.threshold_tokens,
-                            mode=state.mode,
-                            cache_is_hot=hot,
-                            sticky_digests=sticky,
-                        )
+                        with state.session_lock_for(sess):
+                            hot = state.is_cache_hot_and_touch(sess)
+                            sticky = state.sticky_map_for(sess)
+                            rewritten, folded_count, saved_tokens = rewrite_request_payload(
+                                parsed,
+                                vault=state.vault,
+                                threshold_tokens=state.threshold_tokens,
+                                mode=state.mode,
+                                cache_is_hot=hot,
+                                sticky_digests=sticky,
+                            )
                         if rewritten is not parsed:
                             body = json.dumps(rewritten, ensure_ascii=False).encode("utf-8")
                 except Exception:

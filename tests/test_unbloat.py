@@ -1951,5 +1951,226 @@ class TestAuditMultiAgent(unittest.TestCase):
         self.assertIn("Est. Uncached Spend", txt_ov)
 
 
+class TestUnbloatV097Features(unittest.TestCase):
+    """Regression tests for v0.9.7 audit, nested JSON tree digest, and multi-session api-proxy."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_audit_skips_already_folded_unbloat_digests(self) -> None:
+        from unbloat.audit import audit_transcripts
+
+        # An already-folded digest that happens to be >= 400 tokens must NOT be re-counted as bloat.
+        fake_digest = "[UNBLOAT:s_abcdef012345 | label=big.py | type=python | 1000 lines | 9000 -> 500 tok]\n" + "\n".join(
+            f"  [L{i}-L{i+5}] def fn_{i}(arg_a, arg_b, arg_c) — detailed helper description {i}" for i in range(60)
+        )
+        tr = self.root / "folded_sess.jsonl"
+        tr.write_text(
+            "\n".join(
+                [
+                    json.dumps({"role": "user", "content": "audit the code", "timestamp": 100.0}),
+                    json.dumps({"role": "tool", "content": fake_digest, "timestamp": 101.0}),
+                    json.dumps({"role": "user", "content": "next step", "timestamp": 102.0}),
+                ]
+            ),
+            encoding="utf-8",
+        )
+        rep = audit_transcripts([tr], threshold_tokens=200)
+        self.assertEqual(rep["sessions_audited"], 1)
+        self.assertEqual(rep["foldable_replay_tokens"], 0)
+        self.assertEqual(rep["estimated_saved_replay_tokens"], 0)
+        self.assertEqual(rep["top_bloat_bombs"], [])
+
+    def test_audit_hermes_session_usage_no_double_count(self) -> None:
+        import sqlite3
+        from unbloat.audit import audit_transcripts
+
+        db = self.root / "hermes_usage.db"
+        con = sqlite3.connect(db)
+        con.execute(
+            "create table sessions (id text primary key, model text, input_tokens integer, cache_read_tokens integer, cache_write_tokens integer)"
+        )
+        con.execute(
+            "create table messages (id integer primary key, session_id text, role text, content text, timestamp real)"
+        )
+        # Case where cache_read_tokens > input_tokens (exclusive reporting) across 3 turns
+        con.execute("insert into sessions values ('sess_a', 'glm-5.3', 12000, 18000, 500)")
+        con.execute("insert into messages (session_id, role, content, timestamp) values ('sess_a', 'user', 'hi 1', 10.0)")
+        con.execute("insert into messages (session_id, role, content, timestamp) values ('sess_a', 'assistant', 'ok 1', 11.0)")
+        con.execute("insert into messages (session_id, role, content, timestamp) values ('sess_a', 'user', 'hi 2', 12.0)")
+        con.execute("insert into messages (session_id, role, content, timestamp) values ('sess_a', 'user', 'hi 3', 13.0)")
+        con.commit()
+        con.close()
+
+        rep = audit_transcripts([db])
+        self.assertEqual(rep["sessions_audited"], 1)
+        self.assertEqual(rep["total_turns"], 3)
+        # Reported once per session (not 3x), and cumulative replay uses max(local, input_tokens, cache_read_tokens)
+        self.assertEqual(rep["reported_cache_read_tokens"], 18000)
+        self.assertEqual(rep["reported_cache_write_tokens"], 500)
+        self.assertEqual(rep["cumulative_replay_tokens"], 18000)
+
+    def test_audit_live_vault_stats_block(self) -> None:
+        from unbloat.audit import audit_transcripts, format_audit_report
+
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+        big_log = "\n".join(f"2026-12-23T10:00:{i%60:02d}Z INFO worker step={i} payload=abcdef" for i in range(180))
+        res = vault.fold(content=big_log, label="worker.log")
+        self.assertTrue(res.folded)
+
+        tr = self.root / "sess.jsonl"
+        tr.write_text(
+            "\n".join(
+                [
+                    json.dumps({"role": "user", "content": "check logs", "timestamp": 1.0}),
+                    json.dumps({"role": "tool", "content": big_log, "timestamp": 2.0}),
+                    json.dumps({"role": "user", "content": "summarize", "timestamp": 3.0}),
+                ]
+            ),
+            encoding="utf-8",
+        )
+        rep = audit_transcripts([tr], vault_dir=vault.root)
+        self.assertIn("live_vault_stats", rep)
+        self.assertEqual(rep["live_vault_stats"]["folds_count"], 1)
+        rendered = format_audit_report(rep)
+        self.assertIn("Live Unbloat Vault Stats (actual):", rendered)
+        self.assertIn("Net Saved (actual)", rendered)
+        # Token-first: no dollar spend unless provider explicitly passed
+        self.assertNotIn("Est. Uncached Spend", rendered)
+
+    def test_audit_discovers_flat_antigravity_transcript(self) -> None:
+        import os
+        from unittest import mock
+        from unbloat.audit import discover_default_transcripts
+
+        fake_home = self.root / "home"
+        flat = fake_home / ".gemini" / "antigravity" / "brain" / "conv-1234" / ".system_generated" / "logs" / "transcript.jsonl"
+        flat.parent.mkdir(parents=True, exist_ok=True)
+        flat.write_text(json.dumps({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "hi"}) + "\n", encoding="utf-8")
+
+        with mock.patch("pathlib.Path.home", return_value=fake_home), mock.patch.dict(os.environ, {}, clear=False):
+            found = discover_default_transcripts(limit=10)
+        self.assertIn(flat, found)
+
+    def test_json_deeply_nested_figma_tree_outline_and_bounded_recursion(self) -> None:
+        # Build a Figma-like deeply nested node tree
+        buttons = [
+            {
+                "id": f"1:{100 + i}",
+                "name": f"CTA Button {i}",
+                "type": "INSTANCE",
+                "children": [
+                    {"id": f"1:{200 + i}", "name": f"Label {i}", "type": "TEXT", "characters": f"Click {i}"}
+                ],
+            }
+            for i in range(12)
+        ]
+        figma_doc = {
+            "name": "Marketing Site",
+            "lastModified": "2026-12-23T10:00:00Z",
+            "document": {
+                "id": "0:0",
+                "name": "Document",
+                "type": "DOCUMENT",
+                "children": [
+                    {
+                        "id": "0:1",
+                        "name": "Landing Page",
+                        "type": "CANVAS",
+                        "children": [
+                            {
+                                "id": "1:2",
+                                "name": "Hero Section",
+                                "type": "FRAME",
+                                "children": buttons,
+                            },
+                            {
+                                "id": "1:99",
+                                "name": "Footer",
+                                "type": "FRAME",
+                                "children": [
+                                    {"id": "1:300", "name": "Copyright", "type": "TEXT", "characters": "2026"}
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            },
+        }
+        pretty = json.dumps(figma_doc, indent=2)
+        digest = build_structural_digest(pretty, source_hint="figma_nodes.json")
+        summary = "\n".join(digest.summary_lines)
+        self.assertEqual(digest.content_type, "json")
+        self.assertIn("Tree Outline (document,", summary)
+        self.assertIn("Landing Page (CANVAS", summary)
+        self.assertIn("Hero Section (FRAME", summary)
+        self.assertIn("[L", summary)
+        self.assertLess(count_tokens(summary), count_tokens(pretty) // 3)
+
+        # Deeply nested list must not hit RecursionError in _describe_json_value
+        nested: object = "leaf"
+        for _ in range(120):
+            nested = [nested]
+        nested_json = json.dumps({"deep": nested})
+        nested_digest = build_structural_digest(nested_json, source_hint="deep.json")
+        self.assertEqual(nested_digest.content_type, "json")
+
+    def test_api_proxy_multisession_isolation_ttl_and_eviction(self) -> None:
+        from unbloat.api_proxy import APIProxyState, derive_session_key
+
+        # OpenAI requests with different system prompts but identical first user message must NOT collide
+        p1 = {
+            "model": "gpt-5",
+            "messages": [
+                {"role": "system", "content": "You are agent A."},
+                {"role": "user", "content": "start"},
+            ],
+        }
+        p2 = {
+            "model": "gpt-5",
+            "messages": [
+                {"role": "system", "content": "You are agent B."},
+                {"role": "user", "content": "start"},
+            ],
+        }
+        self.assertNotEqual(derive_session_key(p1), derive_session_key(p2))
+
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+        state = APIProxyState(
+            upstream="http://127.0.0.1:9999",
+            vault=vault,
+            ttl_seconds=60,
+            max_sessions=2,
+            session_ttl_seconds=120,
+        )
+        # Touch a non-sticky session first (e.g. observe/empty) then 3 sticky sessions
+        state.is_cache_hot_and_touch("s0", now=1000.0)
+        state.is_cache_hot_and_touch("s1", now=1001.0)
+        state.sticky_map_for("s1", now=1001.0)["k1"] = "v1"
+        state.is_cache_hot_and_touch("s2", now=1002.0)
+        state.sticky_map_for("s2", now=1002.0)["k2"] = "v2"
+        state.is_cache_hot_and_touch("s3", now=1003.0)
+        state.sticky_map_for("s3", now=1003.0)["k3"] = "v3"
+
+        # Eviction must strictly enforce max_sessions=2 on sticky_digests (evicting s1, not stuck on s0)
+        self.assertLessEqual(len(state._sticky_digests), 2)
+        self.assertNotIn("s1", state._sticky_digests)
+        self.assertIn("s2", state._sticky_digests)
+        self.assertIn("s3", state._sticky_digests)
+
+        # Per-session lock stability
+        self.assertIs(state.session_lock_for("s2"), state.session_lock_for("s2"))
+        self.assertIsNot(state.session_lock_for("s2"), state.session_lock_for("s3"))
+
+        # TTL sweep cleans up stale sessions
+        st_after_ttl = state.stats(now=2000.0)
+        self.assertEqual(st_after_ttl["proxy"]["active_sessions"], 0)
+        self.assertEqual(len(state._sticky_digests), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

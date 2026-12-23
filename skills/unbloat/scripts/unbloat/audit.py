@@ -426,8 +426,13 @@ def _is_sqlite_file(path: Path) -> bool:
         return False
 
 
-def _records_from_hermes_db(path: Path) -> list[tuple[str, list[_Record]]]:
-    """Read Hermes `state.db` (messages table) offline. Returns one record list per session."""
+def _records_from_hermes_db_with_usage(path: Path) -> list[tuple[str, list[_Record], dict[str, int]]]:
+    """Read Hermes `state.db` (messages + sessions tables) offline.
+
+    Returns `[(session_id, records, session_usage), ...]`. Session-level token counters
+    from `sessions` (`input_tokens`, `cache_read_tokens`, `cache_write_tokens`) are kept
+    separate from per-message records so they are never multiplied across turns.
+    """
     import sqlite3
 
     try:
@@ -442,13 +447,33 @@ def _records_from_hermes_db(path: Path) -> list[tuple[str, list[_Record]]]:
         if not {"session_id", "role", "content"} <= cols:
             return []
         session_models: dict[str, str] = {}
+        session_usages: dict[str, dict[str, int]] = {}
         if "sessions" in tables:
             scols = {row[1] for row in con.execute("pragma table_info(sessions)")}
-            if {"id", "model"} <= scols:
-                for sid_row, model_row in con.execute("select id, model from sessions"):
-                    cm = _clean_model_name(model_row)
-                    if sid_row is not None and cm:
-                        session_models[str(sid_row)] = cm
+            if "id" in scols:
+                s_wanted = [
+                    c
+                    for c in ("id", "model", "input_tokens", "cache_read_tokens", "cache_write_tokens")
+                    if c in scols
+                ]
+                for row in con.execute(f"select {', '.join(s_wanted)} from sessions"):
+                    sdata = dict(zip(s_wanted, row))
+                    sid_row = sdata.get("id")
+                    if sid_row is None:
+                        continue
+                    sid_str = str(sid_row)
+                    cm = _clean_model_name(sdata.get("model"))
+                    if cm:
+                        session_models[sid_str] = cm
+                    in_tok = _as_int(sdata.get("input_tokens"))
+                    cr_tok = _as_int(sdata.get("cache_read_tokens"))
+                    cw_tok = _as_int(sdata.get("cache_write_tokens"))
+                    if in_tok or cr_tok or cw_tok:
+                        session_usages[sid_str] = {
+                            "input_tokens": in_tok,
+                            "cache_read_tokens": cr_tok,
+                            "cache_write_tokens": cw_tok,
+                        }
 
         wanted = [c for c in ("session_id", "id", "role", "content", "tool_name", "tool_calls", "timestamp") if c in cols]
         order = "message_id" if "message_id" in cols else ("id" if "id" in cols else "rowid")
@@ -490,11 +515,16 @@ def _records_from_hermes_db(path: Path) -> list[tuple[str, list[_Record]]]:
             sessions.setdefault(sid, []).append(
                 _Record(role=role, items=items, ts=ts, model=session_models.get(sid))
             )
-        return list(sessions.items())
+        return [(sid, recs, session_usages.get(sid, {})) for sid, recs in sessions.items()]
     except sqlite3.Error:
         return []
     finally:
         con.close()
+
+
+def _records_from_hermes_db(path: Path) -> list[tuple[str, list[_Record]]]:
+    """Read Hermes `state.db` (messages table) offline. Returns one record list per session."""
+    return [(sid, recs) for sid, recs, _ in _records_from_hermes_db_with_usage(path)]
 
 
 def _antigravity_conversation_id(path: Path) -> tuple[str, str] | None:
@@ -514,8 +544,8 @@ def _antigravity_conversation_id(path: Path) -> tuple[str, str] | None:
     return None
 
 
-def _load_sessions(path: Path) -> list[tuple[str, list[_Record]]]:
-    """Return [(session_label, records), ...] for one file or directory source."""
+def _load_sessions_with_usage(path: Path) -> list[tuple[str, list[_Record], dict[str, int]]]:
+    """Return [(session_label, records, session_usage), ...] for one file or directory source."""
     if path.is_dir():
         # transcript_full mirrors the same steps as transcript; reading both double counts.
         files = sorted(
@@ -523,7 +553,7 @@ def _load_sessions(path: Path) -> list[tuple[str, list[_Record]]]:
         )
         if not files:
             return []
-        out: list[tuple[str, list[_Record]]] = []
+        out: list[tuple[str, list[_Record], dict[str, int]]] = []
         # Antigravity stores one conversation as numbered chunk files in one directory, so
         # files sharing a conversation id are merged into one session. When both layouts exist
         # for the same conversation the chunk files win; the flat file is the same steps again.
@@ -543,15 +573,19 @@ def _load_sessions(path: Path) -> list[tuple[str, list[_Record]]]:
                 got, _ = _records_from_jsonl(f)
                 recs.extend(got)
             if recs:
-                out.append((f"{conv_id[:8]}.antigravity", recs))
+                out.append((f"{conv_id[:8]}.antigravity", recs, {}))
         for f in rest:
             recs, _ = _records_from_jsonl(f)
             if recs:
-                out.append((f.name, recs))
+                out.append((f.name, recs, {}))
         return out
 
     if _is_sqlite_file(path):
-        return [(f"{sid[:8]}.hermes", recs) for sid, recs in _records_from_hermes_db(path) if recs]
+        return [
+            (f"{sid[:8]}.hermes", recs, usage)
+            for sid, recs, usage in _records_from_hermes_db_with_usage(path)
+            if recs
+        ]
 
     recs, saw_antigravity = _records_from_jsonl(path)
     if not recs:
@@ -559,7 +593,12 @@ def _load_sessions(path: Path) -> list[tuple[str, list[_Record]]]:
     ident = _antigravity_conversation_id(path) if saw_antigravity else None
     conv_id = ident[1] if ident else None
     label = f"{conv_id[:8]}.antigravity" if conv_id else path.name
-    return [(label, recs)]
+    return [(label, recs, {})]
+
+
+def _load_sessions(path: Path) -> list[tuple[str, list[_Record]]]:
+    """Return [(session_label, records), ...] for one file or directory source."""
+    return [(label, recs) for label, recs, _ in _load_sessions_with_usage(path)]
 
 
 def _build_turns(records: list[_Record], ttl_s: float) -> tuple[list[_Turn], int, int, int]:
@@ -645,8 +684,11 @@ def discover_default_transcripts(limit: int = 25) -> list[Path]:
             continue
         for conv in conversations:
             transcript = conv / ".system_generated" / "logs" / "chunks" / "transcript"
+            flat_transcript = conv / ".system_generated" / "logs" / "transcript.jsonl"
             if transcript.is_dir() and any(transcript.glob("*.jsonl")):
                 found.append(transcript)
+            elif flat_transcript.is_file():
+                found.append(flat_transcript)
 
     codex_home = Path(os.environ.get("CODEX_HOME") or (home / ".codex"))
     for sub in ("sessions", "archived_sessions"):
@@ -680,11 +722,60 @@ def discover_default_transcripts(limit: int = 25) -> list[Path]:
     return found[:limit]
 
 
+def load_live_vault_stats(vault_dir: Path | str | None = None) -> dict[str, Any] | None:
+    """Read live savings from `.unbloat/ledger.json` if it exists and has activity."""
+    vdir = Path(vault_dir).expanduser() if vault_dir is not None else (Path.cwd() / ".unbloat")
+    ledger_path = vdir / "ledger.json"
+    if not ledger_path.is_file():
+        return None
+    try:
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(ledger, dict):
+        return None
+
+    folds = _as_int(ledger.get("folds_count"))
+    unfolds = _as_int(ledger.get("unfolds_count"))
+    searches = _as_int(ledger.get("searches_count"))
+    raw_in = _as_int(ledger.get("raw_tokens_ingested"))
+    emitted = _as_int(ledger.get("folded_tokens_emitted"))
+    unfold_spent = _as_int(ledger.get("unfold_tokens_spent"))
+    search_spent = _as_int(ledger.get("search_tokens_spent"))
+    board_avoided = _as_int(ledger.get("board_tokens_avoided"))
+    branch_quarantined = _as_int(ledger.get("branch_tokens_quarantined"))
+
+    if folds == 0 and board_avoided == 0 and branch_quarantined == 0:
+        return None
+
+    footprint = emitted + unfold_spent + search_spent
+    fold_net_saved = max(0, raw_in - footprint)
+    baseline = raw_in + board_avoided + branch_quarantined
+    net_saved = fold_net_saved + board_avoided + branch_quarantined
+    pct_saved = (net_saved / baseline) * 100.0 if baseline > 0 else 0.0
+
+    return {
+        "vault_dir": str(vdir),
+        "folds_count": folds,
+        "unfolds_count": unfolds,
+        "searches_count": searches,
+        "raw_tokens_ingested": raw_in,
+        "folded_tokens_emitted": emitted,
+        "unfold_tokens_spent": unfold_spent,
+        "search_tokens_spent": search_spent,
+        "total_baseline_equivalent_tokens": baseline,
+        "total_unbloat_footprint_tokens": footprint,
+        "total_net_tokens_saved": net_saved,
+        "net_reduction_pct": round(pct_saved, 2),
+    }
+
+
 def audit_transcripts(
     paths: list[Path],
     provider: str = "auto",
     threshold_tokens: int = 400,
     top_n: int = 5,
+    vault_dir: Path | str | None = None,
 ) -> dict[str, Any]:
     """Audit transcript files, directories or Hermes state.db files; return bloat metrics."""
     if provider != "auto" and provider not in PRICING_PRESETS:
@@ -692,13 +783,13 @@ def audit_transcripts(
 
     paths = [Path(p) for p in paths]  # accept str paths from CLI/tests without an AttributeError
 
-    loaded_sessions: list[tuple[str, list[_Record]]] = []
+    loaded_sessions: list[tuple[str, list[_Record], dict[str, int]]] = []
     model_counts: Counter[str] = Counter()
     for path in paths:
         if not path.exists():
             continue
-        for session_label, records in _load_sessions(path):
-            loaded_sessions.append((session_label, records))
+        for session_label, records, session_usage in _load_sessions_with_usage(path):
+            loaded_sessions.append((session_label, records, session_usage))
             for rec in records:
                 if rec.model:
                     model_counts[rec.model] += 1
@@ -728,9 +819,12 @@ def audit_transcripts(
     all_bombs: list[BloatItem] = []
     fold_cache: dict[tuple[str, str], int] = {}
 
-    for session_label, records in loaded_sessions:
+    for session_label, records, session_usage in loaded_sessions:
         turns, thrash, cw, cr = _build_turns(records, ttl_s)
         hot_cache_thrash_events += thrash
+        if cw == 0 and cr == 0 and session_usage:
+            cw = session_usage.get("cache_write_tokens", 0)
+            cr = session_usage.get("cache_read_tokens", 0)
         reported_cache_writes += cw
         reported_cache_reads += cr
         if not turns:
@@ -740,6 +834,7 @@ def audit_transcripts(
         n_turns = len(turns)
         total_turns += n_turns
         running_prefix = 0
+        session_cumulative_replay = 0
         for idx, turn in enumerate(turns):
             remaining = n_turns - idx
             counted = [(label, txt, count_tokens(txt)) for label, txt in turn.items]
@@ -753,6 +848,8 @@ def audit_transcripts(
             else:
                 running_prefix += counted_sum
             for label, txt, tok in counted:
+                if txt.lstrip().startswith("[UNBLOAT:"):
+                    continue
                 if tok >= threshold_tokens:
                     replay = tok * remaining
                     folded_tok = _measure_real_fold_tokens(txt, label, tok, fold_cache)
@@ -768,7 +865,18 @@ def audit_transcripts(
                             replay_tokens=replay,
                         )
                     )
-            total_cumulative_replay += running_prefix
+            session_cumulative_replay += running_prefix
+        if session_usage:
+            # Hermes stores cumulative session totals in `sessions.input_tokens` and
+            # `sessions.cache_read_tokens` (providers differ on whether input_tokens includes
+            # cache_read_tokens). Taking max() at the session level is a conservative lower
+            # bound that never double-counts across turns or providers.
+            session_cumulative_replay = max(
+                session_cumulative_replay,
+                session_usage.get("input_tokens", 0),
+                session_usage.get("cache_read_tokens", 0),
+            )
+        total_cumulative_replay += session_cumulative_replay
 
     all_bombs.sort(key=lambda b: b.replay_tokens, reverse=True)
     top_bombs = [
@@ -794,7 +902,7 @@ def audit_transcripts(
     )
     remaining_pct = round(100.0 - round(reduction_pct, 1), 1) if total_cumulative_replay else 0.0
 
-    return {
+    result: dict[str, Any] = {
         "provider": resolved_provider,
         "show_pricing": provider != "auto",
         "measurement_mode": "real_parser",
@@ -821,16 +929,38 @@ def audit_transcripts(
         "cache_write_multiplier": write_mult,
         "cache_read_multiplier": read_mult,
     }
+    if vault_dir is not None:
+        live_stats = load_live_vault_stats(vault_dir)
+        if live_stats is not None:
+            result["live_vault_stats"] = live_stats
+    return result
+
+
+def _format_live_vault_block(live: dict[str, Any]) -> list[str]:
+    return [
+        "",
+        "Live Unbloat Vault Stats (actual):",
+        f"  Vault                 : {live['vault_dir']}",
+        f"  Folds / Unfolds / Srch: {live['folds_count']} / {live['unfolds_count']} / {live['searches_count']}",
+        f"  Raw Ingested          : {live['raw_tokens_ingested']:,} tok",
+        f"  Unbloat Footprint     : {live['total_unbloat_footprint_tokens']:,} tok "
+        f"(digest {live['folded_tokens_emitted']:,} + unfold {live['unfold_tokens_spent']:,} + search {live['search_tokens_spent']:,})",
+        f"  Net Saved (actual)    : {live['total_net_tokens_saved']:,} tok (-{live['net_reduction_pct']:.1f}%)",
+    ]
 
 
 def format_audit_report(report: dict[str, Any]) -> str:
     """Render a crisp, shareable terminal audit report (no raw content exposed)."""
+    live = report.get("live_vault_stats")
     if report["sessions_audited"] == 0:
-        return (
+        base = (
             "Unbloat Audit: no readable JSONL/SQLite transcripts found.\n"
             "Pass one or more files/directories explicitly, e.g.: `unbloat audit ~/.claude/projects`\n"
             "Supported: Claude Code, Antigravity, Codex CLI, Hermes state.db, generic {role, content} JSONL"
         )
+        if isinstance(live, dict):
+            return base + "\n" + "\n".join(_format_live_vault_block(live))
+        return base
 
     show_pricing = bool(report.get("show_pricing", False))
     detected = report.get("detected_models") or ([] if not report.get("model") else [report["model"]])
@@ -880,4 +1010,6 @@ def format_audit_report(report: dict[str, Any]) -> str:
                 f"    {i}. {b['label']} ({b['session']}): "
                 f"{b['tokens']:,} tok x {b['remaining_turns']} turns = {b['cumulative_replay_tokens']:,} replay tok"
             )
+    if isinstance(live, dict):
+        lines.extend(_format_live_vault_block(live))
     return "\n".join(lines)

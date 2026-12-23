@@ -20,8 +20,8 @@ tool hooks. Nothing in the library branches on a model name or a provider.
 
 Works with any MCP-capable agent and any OpenAI- or Anthropic-compatible endpoint. Setups in
 use today include **Claude Code, Google Antigravity, Cursor, Codex, Gemini CLI, Claude Desktop,
-Windsurf, VS Code Copilot, Cline, Aider, and Hermes**, and the bundled runner needs no MCP host
-at all.
+Windsurf, VS Code Copilot, Cline, OpenCode, Kilo Code, Kiro, Aider, and Hermes**, and the bundled
+runner needs no MCP host at all.
 
 ![A 340-line incident log folded into a 21-line digest that keeps line anchors](https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/03_terminal_fold_focus.png)
 
@@ -490,9 +490,15 @@ flowchart LR
 | From source | `pip install -e ".[exact]"` |
 
 The Agent Skill route installs a self-contained skill plus a zero-dependency Python runner into
-any skills-aware agent (Claude Code, Cursor, Antigravity, Codex, Windsurf, Cline, Gemini CLI).
-The MCP server is one interface among several; `mcp_config.json` in the repo is a ready-made
-stdio entry for hosts that take a JSON config.
+any skills-aware agent (Claude Code, Cursor, Antigravity, Codex, Windsurf, Cline, OpenCode,
+Kilo Code, Kiro, Gemini CLI). The MCP server is one interface among several; `mcp_config.json` in
+the repo is a ready-made stdio entry for hosts that take a JSON config.
+
+**Quick MCP setup for OpenCode, Kilo Code, and Kiro**
+
+- **OpenCode** (`opencode.json` in your project or `~/.config/opencode/opencode.json`): add `"unbloat": {"type": "local", "command": ["python", "-m", "unbloat.cli", "mcp"]}` under `"mcp"`.
+- **Kilo Code** (MCP Settings -> `mcp_settings.json` or `.kilocode/mcp.json`): add `"unbloat": {"command": "python", "args": ["-m", "unbloat.cli", "mcp"]}` under `"mcpServers"`.
+- **Kiro** (`.kiro/settings/mcp.json` or `~/.kiro/settings/mcp.json`): add `"unbloat": {"command": "python", "args": ["-m", "unbloat.cli", "mcp"]}` under `"mcpServers"`.
 
 ## CLI and MCP usage
 
@@ -521,9 +527,9 @@ never prints raw content and never opens a socket.*
 | Agent | What it reads | Prefix size |
 | :--- | :--- | :--- |
 | Claude Code | `~/.claude/projects/**/*.jsonl` | `message.usage` on assistant entries |
-| Google Antigravity | `~/.gemini/antigravity*/brain/*/.system_generated/logs/chunks/transcript/*.jsonl` | real `input_tokens` / `cache_read_tokens` per model step |
+| Google Antigravity | `~/.gemini/antigravity*/brain/*/.system_generated/logs/{chunks/transcript/*.jsonl,transcript.jsonl}` | real `input_tokens` / `cache_read_tokens` per model step |
 | Codex CLI | `~/.codex/sessions/**/rollout-*.jsonl` | `token_count` events (last-turn usage) |
-| Hermes | `state.db` (SQLite `messages` table) | counted locally, no usage column |
+| Hermes | `state.db` (`messages` + `sessions` tables) | local count with session-level `input_tokens` / `cache_read_tokens` floor |
 | Anything else | any JSONL with `{role, content, timestamp}`, or `unbloat audit <dir>` | counted locally |
 
 Antigravity is the most precise of the four: it records the prompt size of every model step,
@@ -593,6 +599,14 @@ python benchmarks/generate_assets.py                    # re-render the four REA
 ```
 
 ## What's new
+
+**0.9.7** hardens `unbloat audit`, deeply-nested JSON digests, and multi-session `api-proxy`:
+`unbloat audit` now skips already-folded `[UNBLOAT:` digests (no double-count), discovers flat
+Antigravity `transcript.jsonl` files, reads Hermes `sessions.input_tokens` / `cache_read_tokens`
+conservatively at the session level, and appends a live `.unbloat/ledger.json` actual-savings block
+when active. `_digest_json` adds a line-anchored `Tree Outline` for deeply-nested node trees (such
+as Figma MCP payloads) with bounded recursion, and `api-proxy` adds per-session locking, TTL
+session cleanup, OpenAI system-message session isolation, and chunked body ceilings.
 
 **0.9.2** makes `unbloat audit` read four agents instead of one: Claude Code, Google Antigravity
 (real per-step token counts), Codex CLI rollouts, and Hermes `state.db`, auto-detected per record
