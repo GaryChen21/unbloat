@@ -95,6 +95,17 @@ class _Record:
     # True when this record marks an API request boundary (Antigravity model steps).
     step_boundary: bool = False
     model: str | None = None
+    compaction_boundary: bool = False
+
+
+_COMPACTION_MARKERS = ("<context_summary>", "</context_summary>", "[context_summary]", "compact_boundary")
+
+
+def _has_compaction_marker(text: str) -> bool:
+    if not text:
+        return False
+    low = text.lower()
+    return any(m in low for m in _COMPACTION_MARKERS)
 
 
 def _clean_model_name(raw: Any) -> str | None:
@@ -131,6 +142,7 @@ class _Turn:
     ts: float | None
     items: list[tuple[str, str]]
     reported_prefix: int
+    compaction_boundary: bool = False
 
 
 def _as_int(value: Any) -> int:
@@ -173,7 +185,8 @@ def _claude_content_items(role: str, content: Any, tool_names: dict[str, str]) -
     items: list[tuple[str, str]] = []
     if isinstance(content, str):
         if content:
-            items.append((f"{role}:message", content))
+            label = "tool_result:tool" if role == "tool" else f"{role}:message"
+            items.append((label, content))
         return items
     if not isinstance(content, list):
         return items
@@ -420,14 +433,33 @@ def _records_from_jsonl(path: Path) -> tuple[list[_Record], bool]:
                     records.append(codex)
                 continue
 
+            if entry.get("type") in ("summary", "compact_boundary") or entry.get("subtype") == "compact_boundary":
+                records.append(
+                    _Record(
+                        role="system",
+                        items=[],
+                        ts=_parse_timestamp(entry.get("timestamp") or entry.get("created_at")),
+                        compaction_boundary=True,
+                    )
+                )
+                continue
+
             claude = _normalize_claude_entry(entry, tool_names, seen_msg_ids)
             if claude is None:
                 continue
             role, items, usage, model = claude
             if not items and not usage:
                 continue
+            is_compact = any(_has_compaction_marker(txt) for _, txt in items)
             records.append(
-                _Record(role=role, items=items, ts=_parse_timestamp(entry.get("timestamp")), usage=usage, model=model)
+                _Record(
+                    role=role,
+                    items=items,
+                    ts=_parse_timestamp(entry.get("timestamp")),
+                    usage=usage,
+                    model=model,
+                    compaction_boundary=is_compact,
+                )
             )
     return records, saw_antigravity
 
@@ -526,8 +558,15 @@ def _records_from_hermes_db_with_usage(path: Path) -> list[tuple[str, list[_Reco
                             items.append((f"tool_use:{name}", _stringify(args)))
             if not items:
                 continue
+            is_compact = any(_has_compaction_marker(txt) for _, txt in items)
             sessions.setdefault(sid, []).append(
-                _Record(role=role, items=items, ts=ts, model=session_models.get(sid))
+                _Record(
+                    role=role,
+                    items=items,
+                    ts=ts,
+                    model=session_models.get(sid),
+                    compaction_boundary=is_compact,
+                )
             )
         return [(sid, recs, session_usages.get(sid, {})) for sid, recs in sessions.items()]
     except sqlite3.Error:
@@ -620,6 +659,7 @@ def _build_turns(records: list[_Record], ttl_s: float) -> tuple[list[_Turn], int
     turns: list[_Turn] = []
     pending: list[tuple[str, str]] = []
     pending_prefix = 0
+    pending_compaction = False
     # Sessions that expose API step boundaries (Antigravity) close a turn per request;
     # user-message formats (Claude Code, Codex, Hermes) close a turn per new user input.
     step_mode = any(rec.step_boundary for rec in records)
@@ -650,12 +690,23 @@ def _build_turns(records: list[_Record], ttl_s: float) -> tuple[list[_Turn], int
             if rec.ts is not None:
                 prev_ts = rec.ts
 
+        if rec.compaction_boundary:
+            pending_compaction = True
+
         # Antigravity step: the accumulated material IS this request's prompt, and the
         # step's own output becomes prefix material for the next request.
         if rec.step_boundary and reported_prefix > 0:
-            turns.append(_Turn(ts=rec.ts, items=pending, reported_prefix=reported_prefix))
+            turns.append(
+                _Turn(
+                    ts=rec.ts,
+                    items=pending,
+                    reported_prefix=reported_prefix,
+                    compaction_boundary=pending_compaction,
+                )
+            )
             pending = list(rec.items)
             pending_prefix = 0
+            pending_compaction = False
             continue
 
         if step_mode and not rec.step_boundary:
@@ -678,12 +729,27 @@ def _build_turns(records: list[_Record], ttl_s: float) -> tuple[list[_Turn], int
         merged = pending + rec.items
         if not merged and not rec.usage:
             continue
-        turns.append(_Turn(ts=rec.ts, items=merged, reported_prefix=max(reported_prefix, pending_prefix)))
+        turns.append(
+            _Turn(
+                ts=rec.ts,
+                items=merged,
+                reported_prefix=max(reported_prefix, pending_prefix),
+                compaction_boundary=pending_compaction,
+            )
+        )
         pending = []
         pending_prefix = 0
+        pending_compaction = False
 
     if pending or pending_prefix > 0:
-        turns.append(_Turn(ts=last_ts, items=pending, reported_prefix=pending_prefix))
+        turns.append(
+            _Turn(
+                ts=last_ts,
+                items=pending,
+                reported_prefix=pending_prefix,
+                compaction_boundary=pending_compaction,
+            )
+        )
 
     return turns, thrash, cache_writes, cache_reads
 
@@ -874,13 +940,17 @@ def audit_transcripts(
         scan_prefix = 0
         for idx, turn in enumerate(turns):
             turn_sum = sum(tok for _, _, tok in counted_per_turn[idx])
-            if turn.reported_prefix > 0:
+            if turn.compaction_boundary and idx > 0:
+                compaction_indices.append(idx)
+                scan_prefix = turn.reported_prefix if turn.reported_prefix > 0 else turn_sum
+            elif turn.reported_prefix > 0:
                 if scan_prefix > 0 and turn.reported_prefix < scan_prefix * 0.6:
                     compaction_indices.append(idx)
                 scan_prefix = turn.reported_prefix
             else:
                 scan_prefix += turn_sum
 
+        compaction_set = set(compaction_indices)
         running_prefix = 0
         session_cumulative_replay = 0
         for idx, turn in enumerate(turns):
@@ -890,6 +960,8 @@ def audit_transcripts(
             counted_sum = sum(tok for _, _, tok in counted)
             if turn.reported_prefix > 0:
                 running_prefix = turn.reported_prefix
+            elif idx in compaction_set:
+                running_prefix = counted_sum
             else:
                 running_prefix += counted_sum
             for label, txt, tok in counted:

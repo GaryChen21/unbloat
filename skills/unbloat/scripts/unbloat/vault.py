@@ -38,12 +38,7 @@ DEFAULT_FOCUS_MAX_LINES = 40          # bounded inline snippet for single-shot f
 _PROJECT_MARKERS = (".git", ".unbloat", "pyproject.toml", "package.json", "Cargo.toml", "go.mod")
 
 
-def _is_system_or_install_dir(path: Path) -> bool:
-    """Return True if `path` is a filesystem root or OS/program/IDE install directory."""
-    try:
-        resolved = path.resolve()
-    except OSError:
-        return True
+def _path_is_system_or_install(resolved: Path) -> bool:
     if resolved == Path(resolved.anchor):
         return True
     norm = str(resolved).replace("\\", "/")
@@ -64,6 +59,16 @@ def _is_system_or_install_dir(path: Path) -> bool:
         if low == posix_root or low.startswith(posix_root + "/"):
             return True
     return False
+
+
+def _is_system_or_install_dir(path: Path) -> bool:
+    """Return True if `path` (or its symlink/junction target) is a root or OS/program/IDE dir."""
+    try:
+        logical = Path(os.path.abspath(path))
+        real = Path(os.path.realpath(path))
+    except OSError:
+        return True
+    return _path_is_system_or_install(logical) or _path_is_system_or_install(real)
 
 
 def _default_user_vault_dir() -> Path:
@@ -252,7 +257,9 @@ class UnbloatVault:
             except OSError:
                 pass
         if not self.ledger_path.exists():
-            self._save_ledger(self._default_ledger())
+            with self._write_lock():
+                if not self.ledger_path.exists():
+                    self._save_ledger(self._default_ledger())
 
     # ------------------------------------------------------------------
     # Crash- and concurrency-safety primitives

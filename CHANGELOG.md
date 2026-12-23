@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.9.9
+
+- **OpenAI Responses API (`/v1/responses`) support in `api-proxy`.** Intercepts `/responses` alongside `/messages` and `/chat/completions`, folds bulky `function_call_output` items inside `input` while preserving `type`, `call_id`, and sticky prompt-cache digests, and anchors `derive_session_key()` on `instructions` plus the first user item.
+- **Stricter SSRF and path-traversal validation in `api-proxy`.** Rejects backslashes (`\`), `@` authority confusion in paths, control characters, and raw or percent-encoded `..` traversal segments (`%2e%2e`, `%252e%252e`) with `400 Bad Request`.
+- **Compaction marker fallback in `unbloat audit`.** Detects explicit compaction records (`summary`, `compact_boundary`) and `<CONTEXT_SUMMARY>` tags so transcripts without per-turn `reported_prefix` (such as Hermes and generic JSONL) also bound `remaining_turns` at compaction boundaries.
+- **Symlink escape and Windows junction guards.** `_validate_mcp_file_path()` resolves symlinks via `os.path.realpath` and blocks credential directory escapes (`~/.ssh`, `~/.aws`, `~/.gnupg`) even under broad parent `UNBLOAT_ALLOWED_ROOTS`; `_is_system_or_install_dir()` checks both logical and resolved paths so Windows junctions pointing into system/IDE directories fall back safely.
+- **Multi-process vault init race fix and stress test.** Guards initial `ledger.json` creation inside `_ensure_dirs()` with double-checked `_write_lock()` so concurrent cold-start workers cannot overwrite each other's first fold, and adds a real 4-worker parallel `fold` + `unfold` + `prune` integration test verifying zero `ledger.json` corruption and zero deadlocks across Windows and POSIX.
+
+## 0.9.8
+
+- **Security hardening across `api-proxy`, `vault`, and MCP.**
+  - `api-proxy` rejects non-root request targets (`400`) to prevent SSRF and API key exfiltration, stream-caps `gzip` decompression (`413`) to block gzip bombs, verifies chunked request framing against premature EOF, and never evicts a session whose per-session lock is currently held.
+  - `vault` upgrades regex ReDoS defense to a `re._parser` / `sre_parse` AST check for nested quantifiers with a 64 KiB per-line literal search fallback, adds `resolve_vault_dir()` with safe fallback away from system or IDE install directories, retries atomic file replaces on Windows `PermissionError`, and locks slot writes and `prune()` scans.
+  - MCP `unbloat_fold(path=...)` adds `UNBLOAT_ALLOWED_ROOTS` allowlisting and blocks `~/.ssh`, `~/.aws`, and `~/.gnupg` by default.
+- **Audit and vault accounting honesty.**
+  - `unbloat audit` folds only `tool_result:*` items, deduplicates repeated Claude Code `message.id` usage entries, detects compaction prefix resets so pre-compaction items are not counted past compaction, and labels savings explicitly as a pre-recall upper bound.
+  - `vault` fixes `fold`, `board`, and `branch` ledger accounting honesty.
+- **CLI, hooks, and MCP proxy resilience.** `hooks` and `cli` skip wrapping streaming or watch flags, `unbloat run` adds `--timeout`, and `MCPFoldingProxy` caps pending in-flight requests.
+
+## 0.9.7
+
+- **`unbloat audit` accuracy and live vault stats.**
+  - Skips already-folded `[UNBLOAT:` digests so sessions already using Unbloat are not double-counted as foldable bloat.
+  - Auto-discovers flat Antigravity `.system_generated/logs/transcript.jsonl` files in addition to `chunks/transcript/` directories.
+  - Reads Hermes `sessions.input_tokens`, `cache_read_tokens`, and `cache_write_tokens` conservatively at the session level (once per session, no per-turn multiplication).
+  - Appends a compact `Live Unbloat Vault Stats (actual):` block below `unbloat audit` output whenever `.unbloat/ledger.json` exists and has recorded activity.
+- **Deeply-nested JSON tree digests.** `_digest_json` adds an iterative, line-anchored `Tree Outline` with sibling collapsing for deeply-nested node trees (such as Figma MCP payloads), caps recursion depth in `_describe_json_value`, and widens `_find_json_key_lines` indentation matching up to 24 spaces.
+- **Multi-session `api-proxy` hardening.** Adds per-session locking, TTL-based cleanup of idle sessions, strict LRU eviction on `_sticky_digests` (`max_sessions=128`), OpenAI `system`/`developer` message isolation in `derive_session_key()`, chunked body byte ceilings, and negative `Content-Length` rejection.
+- **Docs.** Added concise MCP setup instructions for OpenCode, Kilo Code, and Kiro in `README.md`.
+
+## 0.9.6
+
+- **Real Unbloat parser measurement in `unbloat audit`.** Replaced the fixed 80% savings heuristic with `_measure_real_fold_tokens()`, running the actual structural digest parser in memory (no disk writes) on each eligible payload and counting real token reductions.
+
+## 0.9.5
+
+- **Token-first `unbloat audit` output.** Default audit reports lead with raw replay tokens, folded replay tokens, and saved percentage without printing dollar estimates unless `--provider` is explicitly specified.
+
+## 0.9.4
+
+- **Auto-detected model and pricing in `unbloat audit`.** Extracts model names across Claude Code, Antigravity, Codex CLI, and Hermes transcripts (`--provider auto` by default) to infer provider pricing presets and cache TTLs automatically.
+
 ## 0.9.3
 
 - **Antigravity `transcript_full` mirrors are skipped for real.** The filter compared the bare

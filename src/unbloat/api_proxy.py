@@ -34,7 +34,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from typing import Any
 
 from . import __version__
@@ -77,11 +77,44 @@ _HOP_BY_HOP = frozenset({
 })
 
 
+def _is_safe_request_target(target: str) -> bool:
+    """Validate an HTTP request target against SSRF, authority confusion, and path traversal."""
+    if not target or not target.startswith("/") or target.startswith("//"):
+        return False
+    if "\\" in target or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in target):
+        return False
+    path_part = urlsplit(target).path
+    if "@" in path_part or "\\" in path_part:
+        return False
+    decoded = path_part
+    for _ in range(2):
+        if "\\" in decoded or "@" in decoded or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in decoded):
+            return False
+        if any(seg == ".." for seg in decoded.split("/")):
+            return False
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    if "\\" in decoded or "@" in decoded or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in decoded):
+        return False
+    if any(seg == ".." for seg in decoded.split("/")):
+        return False
+    return True
+
+
 def _extract_tool_names(messages: list[dict[str, Any]]) -> dict[str, str]:
-    """Map tool_use_id / tool_call_id -> tool name for clean slot labels."""
+    """Map tool_use_id / tool_call_id / call_id -> tool name for clean slot labels."""
     mapping: dict[str, str] = {}
     for msg in messages:
         if not isinstance(msg, dict):
+            continue
+        # OpenAI Responses API: {"type": "function_call", "call_id": "...", "name": "..."}
+        if msg.get("type") == "function_call":
+            cid = str(msg.get("call_id") or msg.get("id") or "")
+            name = str(msg.get("name") or "")
+            if cid and name:
+                mapping[cid] = name
             continue
         # Anthropic tool_use blocks
         content = msg.get("content")
@@ -107,7 +140,10 @@ def _extract_tool_names(messages: list[dict[str, Any]]) -> dict[str, str]:
 
 def _last_assistant_index(messages: list[dict[str, Any]]) -> int:
     for i in range(len(messages) - 1, -1, -1):
-        if isinstance(messages[i], dict) and messages[i].get("role") == "assistant":
+        m = messages[i]
+        if isinstance(m, dict) and (
+            m.get("role") == "assistant" or m.get("type") in ("function_call", "reasoning")
+        ):
             return i
     return -1
 
@@ -139,25 +175,33 @@ def _first_user_text(msgs: list[Any]) -> Any:
 def derive_session_key(payload: dict[str, Any], header_session: str | None = None) -> str:
     """Derive a stable per-conversation session key without requiring custom client headers.
 
-    Anchored on the system prompt (Anthropic top-level `system` OR OpenAI `system`/`developer`
-    messages) **and the first user turn**, so separate conversations never collide even if they
-    start with the same user greeting. Volatile keys (`cache_control`) are stripped before hashing.
+    Anchored on the system prompt (Anthropic top-level `system`, OpenAI Chat Completions
+    `system`/`developer` messages, or OpenAI Responses API `instructions`) **and the first user
+    turn**, so separate conversations never collide even if they start with the same user greeting.
+    Volatile keys (`cache_control`) are stripped before hashing.
     """
     if header_session and header_session.strip():
         return header_session.strip()
     sys_part = _strip_volatile(payload.get("system"))
+    if sys_part is None and payload.get("instructions") is not None:
+        sys_part = _strip_volatile(payload.get("instructions"))
     msgs = payload.get("messages")
-    if sys_part is None and isinstance(msgs, list):
+    inp = payload.get("input")
+    seq = msgs if isinstance(msgs, list) else (inp if isinstance(inp, list) else None)
+    if sys_part is None and isinstance(seq, list):
         sys_msgs = [
             _strip_volatile(m.get("content"))
-            for m in msgs
+            for m in seq
             if isinstance(m, dict) and m.get("role") in ("system", "developer")
         ]
         if sys_msgs:
             sys_part = sys_msgs
-    first_user = _first_user_text(msgs) if isinstance(msgs, list) else None
-    if first_user is None and isinstance(msgs, list) and msgs:
-        first_user = _strip_volatile(msgs[0])
+    first_user = _first_user_text(seq) if isinstance(seq, list) else None
+    if first_user is None:
+        if isinstance(inp, str):
+            first_user = inp
+        elif isinstance(seq, list) and seq:
+            first_user = _strip_volatile(seq[0])
     raw = json.dumps(
         {"system": sys_part, "first_user": _strip_volatile(first_user)},
         sort_keys=True,
@@ -188,8 +232,13 @@ def rewrite_request_payload(
 
     Returns `(updated_payload, folded_count, saved_tokens)`.
     """
-    messages = payload.get("messages")
-    if not isinstance(messages, list) or not messages:
+    if isinstance(payload.get("messages"), list) and payload["messages"]:
+        container_key = "messages"
+        messages = payload["messages"]
+    elif isinstance(payload.get("input"), list) and payload["input"]:
+        container_key = "input"
+        messages = payload["input"]
+    else:
         return payload, 0, 0
     if mode not in ("cache-safe", "aggressive", "observe"):
         raise ValueError(f"Unsupported mode '{mode}'. Choose cache-safe, aggressive, or observe.")
@@ -208,7 +257,7 @@ def rewrite_request_payload(
         nonlocal updated
         if updated is None:
             updated = copy.deepcopy(payload)
-        return updated["messages"]
+        return updated[container_key]
 
     def resolve_rewrite(idx: int, tid: str, label: str, text: str) -> tuple[str | None, int]:
         """Return `(replacement_text, saved_tokens)` or `(None, 0)` if untouched."""
@@ -240,6 +289,37 @@ def rewrite_request_payload(
         if not isinstance(msg, dict):
             continue
         role = str(msg.get("role", ""))
+
+        # OpenAI Responses API format: {"type": "function_call_output", "call_id": "...", "output": "..."}
+        if container_key == "input" and msg.get("type") == "function_call_output":
+            out_val = msg.get("output")
+            if isinstance(out_val, str):
+                text = out_val
+                is_list = False
+            elif isinstance(out_val, list):
+                text_parts = [
+                    c.get("text", "")
+                    for c in out_val
+                    if isinstance(c, dict)
+                    and c.get("type") in ("input_text", "output_text", "text")
+                    and isinstance(c.get("text"), str)
+                ]
+                if not text_parts or len(text_parts) != len(out_val):
+                    continue
+                text = "\n".join(text_parts)
+                is_list = True
+            else:
+                continue
+            tid = str(msg.get("call_id") or "")
+            label = f"api:{tool_names.get(tid) or 'function_call_output'}"
+            repl, saved = resolve_rewrite(idx, tid, label, text)
+            if repl is not None:
+                if mode != "observe":
+                    target_item = ensure_copy()[idx]
+                    target_item["output"] = [{"type": "input_text", "text": repl}] if is_list else repl
+                folded_count += 1
+                saved_tokens += saved
+            continue
 
         # OpenAI format: {"role": "tool", "tool_call_id": "...", "content": "..."}
         if role == "tool" and isinstance(msg.get("content"), str):
@@ -513,13 +593,9 @@ def create_api_proxy_server(
                 parts = raw_rl.decode("iso-8859-1", errors="replace").split()
                 if len(parts) >= 2:
                     raw_target = parts[1]
-            if (
-                not self.path.startswith("/")
-                or self.path.startswith("//")
-                or (raw_target and (not raw_target.startswith("/") or raw_target.startswith("//")))
-            ):
+            if not _is_safe_request_target(self.path) or (raw_target and not _is_safe_request_target(raw_target)):
                 self.close_connection = True
-                self._send_json(400, {"error": "Bad Request: request path must start with a single '/'"})
+                self._send_json(400, {"error": "Bad Request: invalid or unsafe request target"})
                 return
             if method == "GET" and self.path == "/health":
                 self._send_json(200, {
@@ -577,6 +653,7 @@ def create_api_proxy_server(
             is_chat_post = method == "POST" and "application/json" in ctype and (
                 req_path.rstrip("/").endswith("/messages")
                 or req_path.rstrip("/").endswith("/chat/completions")
+                or req_path.rstrip("/").endswith("/responses")
             )
             if is_chat_post and body:
                 try:

@@ -18,24 +18,44 @@ from .vault import UnbloatVault, resolve_vault_dir
 
 
 def _validate_mcp_file_path(raw_path: str) -> Path:
-    """Enforce optional `UNBLOAT_ALLOWED_ROOTS` allowlist and block sensitive credential dirs by default."""
-    target = Path(raw_path).expanduser().resolve()
+    """Enforce optional `UNBLOAT_ALLOWED_ROOTS` allowlist and block sensitive credential dirs by default.
+
+    Resolves symlinks and Windows junctions via `os.path.realpath` so a symlink inside an allowed
+    root cannot escape outside the root or into `~/.ssh`, `~/.aws`, or `~/.gnupg`.
+    """
+    expanded = Path(raw_path).expanduser()
+    target = Path(os.path.realpath(expanded))
+    home = Path(os.path.realpath(Path.home()))
+    sensitive_dirs = (
+        Path(os.path.realpath(home / ".ssh")),
+        Path(os.path.realpath(home / ".aws")),
+        Path(os.path.realpath(home / ".gnupg")),
+    )
+
     env_roots = os.environ.get("UNBLOAT_ALLOWED_ROOTS", "").strip()
     if env_roots:
         allowed = [
-            Path(part.strip()).expanduser().resolve()
+            Path(os.path.realpath(Path(part.strip()).expanduser()))
             for part in env_roots.split(os.pathsep)
             if part.strip()
         ]
         if allowed:
-            if any(target == root or target.is_relative_to(root) for root in allowed):
-                return target
-            raise PermissionError(
-                f"Access denied for path '{raw_path}': outside UNBLOAT_ALLOWED_ROOTS."
-            )
+            if not any(target == root or target.is_relative_to(root) for root in allowed):
+                raise PermissionError(
+                    f"Access denied for path '{raw_path}': outside UNBLOAT_ALLOWED_ROOTS."
+                )
+            for sensitive in sensitive_dirs:
+                if target == sensitive or target.is_relative_to(sensitive):
+                    explicitly_allowed = any(
+                        root == sensitive or root.is_relative_to(sensitive) for root in allowed
+                    )
+                    if not explicitly_allowed:
+                        raise PermissionError(
+                            f"Access denied for sensitive path '{raw_path}' via symlink or parent root."
+                        )
+            return target
 
-    home = Path.home().resolve()
-    for sensitive in (home / ".ssh", home / ".aws", home / ".gnupg"):
+    for sensitive in sensitive_dirs:
         if target == sensitive or target.is_relative_to(sensitive):
             raise PermissionError(
                 f"Access denied for sensitive path '{raw_path}'. "

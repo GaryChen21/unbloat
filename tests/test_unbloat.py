@@ -2580,5 +2580,282 @@ class TestUnbloatV098HardeningAndHonesty(unittest.TestCase):
         self.assertLess(st_neg["fold_net_saved"], 0)
 
 
+class TestUnbloatV099Features(unittest.TestCase):
+    """Regression and stress tests for v0.9.9 pre-1.0 hardening."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_api_proxy_responses_api_folding_and_session_key(self) -> None:
+        import http.client
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from unbloat.api_proxy import create_api_proxy_server, derive_session_key, rewrite_request_payload
+
+        # 1. derive_session_key isolates Responses API sessions via `instructions` + first user item
+        r_a = {
+            "model": "gpt-5-codex",
+            "instructions": "You are repo auditor A.",
+            "input": [{"type": "message", "role": "user", "content": "check tests"}],
+        }
+        r_b = {
+            "model": "gpt-5-codex",
+            "instructions": "You are repo auditor B.",
+            "input": [{"type": "message", "role": "user", "content": "check tests"}],
+        }
+        self.assertNotEqual(derive_session_key(r_a), derive_session_key(r_b))
+
+        # 2. rewrite_request_payload folds bulky function_call_output and keeps type, call_id, sticky digest
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+        big_out = "\n".join(f"2026-12-23T12:00:{i%60:02d}Z INFO worker step={i} status=ok" for i in range(160))
+        payload = {
+            "model": "gpt-5-codex",
+            "instructions": "Be thorough.",
+            "input": [
+                {"type": "message", "role": "user", "content": "run tests"},
+                {"type": "function_call", "call_id": "call_1", "name": "run_shell", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "call_1", "output": big_out},
+            ],
+        }
+        sticky: dict[str, str] = {}
+        rewritten, n_folded, saved = rewrite_request_payload(
+            payload, vault=vault, threshold_tokens=100, mode="cache-safe", cache_is_hot=False, sticky_digests=sticky
+        )
+        self.assertEqual(n_folded, 1)
+        self.assertGreater(saved, 200)
+        item = rewritten["input"][2]
+        self.assertEqual(item["type"], "function_call_output")
+        self.assertEqual(item["call_id"], "call_1")
+        self.assertTrue(item["output"].startswith("[UNBLOAT:"))
+        self.assertIn("api:run_shell", item["output"])
+
+        # Sticky replay on subsequent hot-cache turn preserves byte-identical digest
+        payload_turn2 = {
+            "model": "gpt-5-codex",
+            "instructions": "Be thorough.",
+            "input": [
+                *payload["input"],
+                {"type": "message", "role": "assistant", "content": "checking"},
+                {"type": "message", "role": "user", "content": "continue"},
+            ],
+        }
+        rewritten2, n_folded2, _ = rewrite_request_payload(
+            payload_turn2, vault=vault, threshold_tokens=100, mode="cache-safe", cache_is_hot=True, sticky_digests=sticky
+        )
+        self.assertEqual(n_folded2, 1)
+        self.assertEqual(rewritten2["input"][2]["output"], item["output"])
+
+        # 3. End-to-end HTTP POST /v1/responses through api-proxy
+        received: list[dict] = []
+
+        class Upstream(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length)
+                received.append(json.loads(raw.decode("utf-8")))
+                resp = json.dumps({"id": "resp_1", "output": []}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+        up_srv = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        up_thread = threading.Thread(target=up_srv.serve_forever, daemon=True)
+        up_thread.start()
+        proxy_srv = create_api_proxy_server(
+            host="127.0.0.1",
+            port=0,
+            upstream=f"http://127.0.0.1:{up_srv.server_address[1]}",
+            vault=vault,
+            threshold_tokens=100,
+        )
+        proxy_thread = threading.Thread(target=proxy_srv.serve_forever, daemon=True)
+        proxy_thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", proxy_srv.server_address[1], timeout=5)
+            body = json.dumps(payload).encode("utf-8")
+            conn.request("POST", "/v1/responses", body=body, headers={"Content-Type": "application/json"})
+            res = conn.getresponse()
+            res.read()
+            self.assertEqual(res.status, 200)
+            conn.close()
+        finally:
+            proxy_srv.shutdown()
+            proxy_srv.server_close()
+            up_srv.shutdown()
+            up_srv.server_close()
+        self.assertEqual(len(received), 1)
+        self.assertTrue(received[0]["input"][2]["output"].startswith("[UNBLOAT:"))
+
+    def test_api_proxy_ssrf_and_traversal_hardening(self) -> None:
+        import socket
+        import threading
+        from unbloat.api_proxy import _is_safe_request_target, create_api_proxy_server
+
+        bad_targets = [
+            "/\\evil.com/v1/messages",
+            "/@evil.com/v1/messages",
+            "/v1/../admin",
+            "/v1/%2e%2e/admin",
+            "/v1/%252e%252e/admin",
+            "/v1/%5cevil.com",
+            "/v1/messages\x00evil",
+            "//evil.com/v1/messages",
+            "http://evil.com/v1/messages",
+        ]
+        for target in bad_targets:
+            self.assertFalse(_is_safe_request_target(target), f"Expected unsafe target to be rejected: {target!r}")
+        self.assertTrue(_is_safe_request_target("/v1/messages?beta=true"))
+        self.assertTrue(_is_safe_request_target("/v1/responses"))
+
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+        proxy_srv = create_api_proxy_server(
+            host="127.0.0.1",
+            port=0,
+            upstream="http://127.0.0.1:9",
+            vault=vault,
+        )
+        t = threading.Thread(target=proxy_srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            for raw_path in ("/\\evil.com", "/@evil.com/v1/messages", "/v1/%2e%2e/secret"):
+                with socket.create_connection(("127.0.0.1", proxy_srv.server_address[1]), timeout=5) as sock:
+                    sock.sendall(f"GET {raw_path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode("ascii"))
+                    resp = sock.recv(1024).decode("iso-8859-1", errors="replace")
+                self.assertIn("400", resp.splitlines()[0], f"Expected 400 for {raw_path}, got: {resp!r}")
+        finally:
+            proxy_srv.shutdown()
+            proxy_srv.server_close()
+
+    def test_audit_compaction_marker_without_reported_prefix(self) -> None:
+        from unbloat.audit import audit_transcripts
+
+        big_tool = "\n".join(f"2026-12-23T10:00:{i%60:02d}Z INFO job={i} status=ok" for i in range(140))
+        # 5 user turns total, no reported_prefix on any turn; explicit compaction marker before turn 3
+        tr = self.root / "compact_no_usage.jsonl"
+        tr.write_text(
+            "\n".join(
+                [
+                    json.dumps({"role": "user", "content": "turn 1", "timestamp": 1.0}),
+                    json.dumps({"role": "tool", "content": big_tool, "timestamp": 2.0}),
+                    json.dumps({"role": "user", "content": "turn 2", "timestamp": 3.0}),
+                    json.dumps({"type": "compact_boundary", "timestamp": 4.0}),
+                    json.dumps({"role": "system", "content": "<CONTEXT_SUMMARY>summary</CONTEXT_SUMMARY>", "timestamp": 4.5}),
+                    json.dumps({"role": "user", "content": "turn 3 after compact", "timestamp": 5.0}),
+                    json.dumps({"role": "user", "content": "turn 4 after compact", "timestamp": 6.0}),
+                    json.dumps({"role": "user", "content": "turn 5 after compact", "timestamp": 7.0}),
+                ]
+            ),
+            encoding="utf-8",
+        )
+        rep = audit_transcripts([tr], threshold_tokens=100)
+        self.assertEqual(rep["sessions_audited"], 1)
+        self.assertEqual(rep["total_turns"], 5)
+        self.assertEqual(len(rep["top_bloat_bombs"]), 1)
+        # Tool result sits in turn idx=1; compaction is at turn idx=2, so remaining_turns must be 1 (not 4!)
+        self.assertEqual(rep["top_bloat_bombs"][0]["remaining_turns"], 1)
+
+    def test_mcp_symlink_escape_and_junction_vault_guard(self) -> None:
+        import os
+        from unittest import mock
+        from unbloat.mcp_server import _validate_mcp_file_path
+        from unbloat.vault import _is_system_or_install_dir, resolve_vault_dir
+
+        allowed_dir = self.root / "workspace"
+        outside_dir = self.root / "outside"
+        fake_home = self.root / "fake_home"
+        fake_ssh = fake_home / ".ssh"
+        allowed_dir.mkdir()
+        outside_dir.mkdir()
+        fake_ssh.mkdir(parents=True)
+        secret_outside = outside_dir / "secret.txt"
+        secret_outside.write_text("top secret", encoding="utf-8")
+        ssh_key = fake_ssh / "id_rsa"
+        ssh_key.write_text("PRIVATE KEY", encoding="utf-8")
+
+        # 1. Symlink inside allowed_dir pointing outside must be rejected via realpath
+        link_out = allowed_dir / "escape.txt"
+        with mock.patch("os.path.realpath", side_effect=lambda p: str(secret_outside) if Path(p).name == "escape.txt" else os.path.abspath(p)):
+            with mock.patch.dict(os.environ, {"UNBLOAT_ALLOWED_ROOTS": str(allowed_dir)}):
+                with self.assertRaises(PermissionError):
+                    _validate_mcp_file_path(str(link_out))
+
+        # 2. Symlink inside allowed parent (even if UNBLOAT_ALLOWED_ROOTS=home) pointing into ~/.ssh must be rejected
+        link_ssh = fake_home / "innocent_link.txt"
+        with (
+            mock.patch("pathlib.Path.home", return_value=fake_home),
+            mock.patch("os.path.realpath", side_effect=lambda p: str(ssh_key) if Path(p).name == "innocent_link.txt" else os.path.abspath(p)),
+            mock.patch.dict(os.environ, {"UNBLOAT_ALLOWED_ROOTS": str(fake_home)}),
+        ):
+            with self.assertRaises(PermissionError):
+                _validate_mcp_file_path(str(link_ssh))
+
+        # 3. Windows junction/symlink pointing into Program Files must be flagged by _is_system_or_install_dir
+        fake_cwd = self.root / "ide_junction"
+        fake_cwd.mkdir()
+        real_realpath = os.path.realpath
+
+        def _fake_realpath(p: object, **kwargs: object) -> str:
+            if Path(str(p)).name == "ide_junction":
+                return r"C:\Program Files\SomeIDE\resources"
+            return real_realpath(str(p), **kwargs)
+
+        with mock.patch("os.path.realpath", side_effect=_fake_realpath):
+            self.assertTrue(_is_system_or_install_dir(fake_cwd))
+            with mock.patch("pathlib.Path.cwd", return_value=fake_cwd), mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("UNBLOAT_DIR", None)
+                resolved = resolve_vault_dir()
+                self.assertNotEqual(resolved, (fake_cwd / ".unbloat").resolve())
+
+    def test_vault_multiprocess_stress_fold_unfold_prune(self) -> None:
+        import os
+
+        vault_dir = self.root / ".unbloat_mp"
+        worker_script = (
+            "import sys\n"
+            "from unbloat.vault import UnbloatVault\n"
+            "v = UnbloatVault(root_dir=sys.argv[1], min_fold_tokens=30)\n"
+            "wid = int(sys.argv[2])\n"
+            "for i in range(6):\n"
+            "    body = '\\n'.join(f'worker={wid} iter={i} line={j} payload=ok' for j in range(60))\n"
+            "    res = v.fold(body, label=f'w{wid}_{i}.log')\n"
+            "    assert res.folded\n"
+            "    out = v.unfold(res.slot_id, 1, 5)\n"
+            "    assert f'worker={wid}' in out\n"
+            "    if i % 3 == 0:\n"
+            "        v.prune(max_age_days=365)\n"
+        )
+        env = dict(os.environ)
+        src_path = str(ROOT / "src")
+        env["PYTHONPATH"] = src_path + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+
+        procs = [
+            subprocess.Popen(
+                [sys.executable, "-c", worker_script, str(vault_dir), str(wid)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+            for wid in range(4)
+        ]
+        for proc in procs:
+            out, err = proc.communicate(timeout=45)
+            self.assertEqual(proc.returncode, 0, f"Worker failed (rc={proc.returncode}): {err}\n{out}")
+
+        # Verify ledger.json is valid JSON and recorded every single fold/unfold without lost updates
+        ledger = json.loads((vault_dir / "ledger.json").read_text(encoding="utf-8"))
+        self.assertEqual(ledger["folds_count"], 24)
+        self.assertEqual(ledger["unfolds_count"], 24)
+
+
 if __name__ == "__main__":
     unittest.main()

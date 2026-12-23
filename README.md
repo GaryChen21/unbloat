@@ -597,6 +597,13 @@ python benchmarks/generate_assets.py                    # re-render the four REA
 
 ## What's new
 
+**0.9.9** adds OpenAI Responses API (`/v1/responses`) folding in `api-proxy` (folding bulky
+`function_call_output` items with sticky digests and `instructions`-aware session keys), tightens
+SSRF and path-traversal guards (blocking `\`, `@`, control chars, and raw/encoded `..` with `400`),
+adds explicit compaction marker fallback (`summary`/`compact_boundary`/`<CONTEXT_SUMMARY>`) in
+`unbloat audit`, hardens MCP symlink escape and Windows junction vault guards, and adds a real
+4-worker multi-process vault stress test.
+
 **0.9.8** is a security, concurrency, and accounting honesty release: `api-proxy` rejects non-root
 request targets (`400`) to prevent SSRF/key exfiltration, stream-caps gzip decompression (`413`),
 verifies chunked body framing, and never evicts locked sessions; `vault` upgrades regex ReDoS
