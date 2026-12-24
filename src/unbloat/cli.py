@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
+from typing import IO
 
 from . import __version__
 from .api_proxy import (
@@ -27,8 +32,7 @@ from .hooks import (
 from .mcp_server import run_mcp_server
 from .proxy import DEFAULT_PROXY_THRESHOLD_TOKENS, run_mcp_proxy
 from .scheduler import CacheAwareScheduler, PRICING_PRESETS
-from .vault import UnbloatVault, resolve_vault_dir
-
+from .vault import UnbloatVault, dumps_utf8_safe, redact_secrets_text, resolve_vault_dir
 
 
 
@@ -54,6 +58,98 @@ def _prepare_run_command(tokens: list[str]) -> tuple[list[str], str | None]:
         if resolved and resolved.lower().endswith((".cmd", ".bat")):
             return ["cmd", "/c", *tokens], None
     return tokens, None
+
+
+def _read_stdin_text() -> str:
+    """Read stdin without newline translation, which silently dropped every CR of a CRLF payload."""
+    buffer = getattr(sys.stdin, "buffer", None)
+    if buffer is None:
+        return sys.stdin.read()
+    return buffer.read().decode("utf-8", errors="replace")
+
+
+def _emit(text: str) -> None:
+    """Print text whose CRLF line ends survived ingestion.
+
+    A Windows console stream writes CRLF for every LF, so an existing CRLF would become CR CR LF.
+    """
+    print(text.replace("\r\n", "\n") if os.linesep == "\r\n" else text)
+
+
+def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
+    """Kill a command and everything it started.
+
+    Killing only the direct child leaves the real work running behind `cmd /c`, a `.cmd` shim or
+    `sh -c`, and its open pipe kept `unbloat run --timeout` waiting until it finished by itself.
+    """
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # start_new_session made the child a group leader
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _run_captured(command: list[str] | str, timeout: float | None) -> tuple[int, bytes, bytes, bool]:
+    """Run a command and return `(returncode, stdout, stderr, timed_out)` as raw bytes."""
+    proc = subprocess.Popen(
+        command,
+        shell=isinstance(command, str),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=sys.platform != "win32",
+    )
+    chunks: tuple[list[bytes], list[bytes]] = ([], [])
+
+    def drain(stream: IO[bytes], sink: list[bytes]) -> None:
+        try:
+            while data := stream.read1(65536):  # type: ignore[attr-defined]
+                sink.append(data)
+        except (OSError, ValueError):
+            pass
+
+    readers = [
+        threading.Thread(target=drain, args=(stream, sink), daemon=True)
+        for stream, sink in zip((proc.stdout, proc.stderr), chunks)
+    ]
+    for reader in readers:
+        reader.start()
+    deadline = None if timeout is None else time.monotonic() + timeout
+    timed_out = False
+    try:
+        for reader in readers:
+            # Short waits keep Ctrl+C responsive on Windows, where a blocking join ignores it.
+            while reader.is_alive() and (deadline is None or time.monotonic() < deadline):
+                reader.join(0.2 if deadline is None else max(0.0, min(0.2, deadline - time.monotonic())))
+            timed_out = timed_out or reader.is_alive()
+        if not timed_out:
+            try:
+                proc.wait(None if deadline is None else max(0.05, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+    except BaseException:
+        _kill_process_tree(proc)
+        raise
+    if timed_out:
+        _kill_process_tree(proc)
+        for reader in readers:
+            reader.join(1.0)
+        try:
+            proc.wait(1.0)
+        except subprocess.TimeoutExpired:
+            pass
+    return proc.returncode or 0, b"".join(chunks[0]), b"".join(chunks[1]), timed_out
 
 
 def _parse_range(spec: str) -> tuple[int, int | None]:
@@ -241,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
                 pass
     try:
         return _run(argv)
-    except (ValueError, KeyError, FileNotFoundError, IsADirectoryError, TimeoutError, subprocess.SubprocessError) as exc:
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
         # Usage and environment errors are not crashes: print one line, exit 2.
         detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         print(f"unbloat: error: {detail}", file=sys.stderr)
@@ -333,7 +429,7 @@ def _run(argv: list[str] | None = None) -> int:
 
     if args.cmd == "fold":
         if args.file == "-":
-            content = sys.stdin.read()
+            content = _read_stdin_text()
             res = vault.fold(
                 content=content,
                 label=args.label or "stdin",
@@ -351,7 +447,7 @@ def _run(argv: list[str] | None = None) -> int:
                 focus_context=args.focus_context,
                 redact_secrets=True if args.redact else None,
             )
-        print(res.rendered)
+        _emit(res.rendered)
         return 0
 
     if args.cmd == "run":
@@ -362,44 +458,23 @@ def _run(argv: list[str] | None = None) -> int:
             parser.error("Provide a command after `unbloat run -- <cmd>`")
         argv_list, shell_cmd = _prepare_run_command(cmd_tokens)
         timeout_val = args.timeout if (args.timeout is not None and args.timeout > 0) else None
-        try:
-            if shell_cmd is not None:
-                proc = subprocess.run(
-                    shell_cmd,
-                    shell=True,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=timeout_val,
-                )
-            else:
-                proc = subprocess.run(
-                    argv_list,
-                    shell=False,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=timeout_val,
-                )
-        except subprocess.TimeoutExpired as exc:
-            out_part = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            err_part = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-            partial = out_part
-            if err_part:
-                partial = (partial + "\n" if partial else "") + err_part
+        code, out_bytes, err_bytes, timed_out = _run_captured(
+            shell_cmd if shell_cmd is not None else argv_list, timeout_val
+        )
+        combined = out_bytes.decode("utf-8", errors="replace")
+        if err_bytes:
+            combined = (combined + "\n" if combined else "") + err_bytes.decode("utf-8", errors="replace")
+        if args.redact or vault.redact_secrets:
+            # Before any branch below: the timeout and too-large paths print output directly.
+            combined, _ = redact_secrets_text(combined)
+        if timed_out:
             print("[exit=124]")
             print(f"[unbloat: command timed out after {args.timeout:g}s]")
-            if partial:
-                tail = "\n".join(partial.split("\n")[-200:])
-                print(tail)
+            if combined:
+                _emit("\n".join(combined.split("\n")[-200:]))
             return 124
-        combined = proc.stdout
-        if proc.stderr:
-            combined = (combined + "\n" if combined else "") + proc.stderr
         label = args.label or f"cmd:{cmd_tokens[0]}"
-        print(f"[exit={proc.returncode}]")
+        print(f"[exit={code}]")
         try:
             res = vault.fold(content=combined, label=label, focus=args.focus, redact_secrets=True if args.redact else None)
         except ValueError as exc:
@@ -408,11 +483,11 @@ def _run(argv: list[str] | None = None) -> int:
             tail = "\n".join(combined.split("\n")[-200:])
             print(f"[unbloat: not folded ({exc}); showing last 200 lines verbatim]")
             if tail:
-                print(tail)
-            return proc.returncode
+                _emit(tail)
+            return code
         if res.rendered:
-            print(res.rendered)
-        return proc.returncode
+            _emit(res.rendered)
+        return code
 
     if args.cmd == "unfold":
         cs = ce = None
@@ -440,12 +515,13 @@ def _run(argv: list[str] | None = None) -> int:
 
     if args.cmd == "restore":
         restored = vault.restore(args.slot_id)
+        raw = restored.encode("utf-8", errors="surrogatepass")
         if args.output:
-            Path(args.output).write_bytes(restored.encode("utf-8"))
+            Path(args.output).write_bytes(raw)
         else:
             buf = getattr(sys.stdout, "buffer", None)
             if buf is not None:
-                buf.write(restored.encode("utf-8"))
+                buf.write(raw)
                 buf.flush()
             else:
                 sys.stdout.write(restored)
@@ -453,10 +529,10 @@ def _run(argv: list[str] | None = None) -> int:
 
     if args.cmd == "board":
         if args.board_cmd == "list":
-            print(json.dumps(vault.list_boards(), indent=2))
+            print(dumps_utf8_safe(vault.list_boards(), indent=2))
             return 0
         if args.board_cmd == "get":
-            print(vault.board_get(args.name, since_version=args.since_version))
+            _emit(vault.board_get(args.name, since_version=args.since_version))
             return 0
         if args.board_cmd == "patch":
             info = vault.board_patch(
@@ -472,16 +548,16 @@ def _run(argv: list[str] | None = None) -> int:
             if args.text is not None:
                 txt = args.text
             elif args.file == "-":
-                txt = sys.stdin.read()
+                txt = _read_stdin_text()
             else:
-                txt = Path(args.file).read_text(encoding="utf-8", errors="replace")
+                txt = Path(args.file).read_bytes().decode("utf-8", errors="replace")
             info = vault.board_set(args.name, content=txt, note=args.note)
             print(info["receipt"])
             return 0
 
     if args.cmd == "branch":
         if args.branch_cmd == "list":
-            print(json.dumps(vault.list_branches(), indent=2))
+            print(dumps_utf8_safe(vault.list_branches(), indent=2))
             return 0
         if args.branch_cmd == "start":
             print(vault.branch_start(args.name, goal=args.goal))

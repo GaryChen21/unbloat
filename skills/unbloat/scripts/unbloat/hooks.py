@@ -8,6 +8,7 @@ outputs via `updatedMCPToolOutput`) handlers, plus ready-to-paste config snippet
 from __future__ import annotations
 
 import json
+import math
 import re
 import shlex
 from typing import Any
@@ -97,7 +98,37 @@ def _is_unbloat_tool(tool_name: str) -> bool:
     )
 
 
-_STREAMING_OR_INTERACTIVE_FLAGS = frozenset({"-f", "--follow", "--watch", "--pdb"})
+_STREAMING_OR_INTERACTIVE_FLAGS = frozenset({
+    "-f", "--follow", "--watch", "--watchall", "--watch-all", "--looponfail", "--pdb", "--trace",
+})
+# `unbloat run` stops a command after this many seconds unless told otherwise.
+_RUN_DEFAULT_TIMEOUT_SECONDS = 300
+
+
+def _is_streaming_or_interactive(tokens: list[str]) -> bool:
+    """True when the command waits for changes or input instead of ending by itself."""
+    program = tokens[0] if tokens else ""
+    for tok in tokens[1:]:
+        flag, _, value = tok.partition("=")
+        if flag in _STREAMING_OR_INTERACTIVE_FLAGS and value not in ("false", "0"):
+            return True
+        # `-w` means watch for tsc, vitest, ruff and most npm scripts, but ignore-whitespace for
+        # git and max-workers for jest.
+        if tok == "-w" and program not in ("git", "jest"):
+            return True
+        # Combined short flags: `docker logs -ft app`.
+        if program in ("docker", "kubectl") and re.fullmatch(r"-[a-z]*f[a-z]*", tok):
+            return True
+    return False
+
+
+def _host_timeout_seconds(tool_input: dict[str, Any]) -> int:
+    """The agent's own limit for this call in seconds (hosts send milliseconds), or 0."""
+    for key in ("timeout", "timeout_ms"):
+        value = tool_input.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return math.ceil(value / 1000)
+    return 0
 
 
 def handle_pre_tool_bash(
@@ -129,12 +160,10 @@ def handle_pre_tool_bash(
     except ValueError:
         tokens = cmd.split()
     lower_tokens = [t.lower() for t in tokens]
-    if any(
-        tok in _STREAMING_OR_INTERACTIVE_FLAGS
-        or tok.startswith("--watch=")
-        or tok.startswith("--follow=")
-        for tok in lower_tokens[1:]
-    ):
+    if _is_streaming_or_interactive(lower_tokens):
+        return None
+    if tool_input.get("run_in_background") is True:
+        # The agent polls a background command while it runs; a wrapped one prints only at the end.
         return None
     if lower_tokens and lower_tokens[0] == "vitest":
         rest = set(lower_tokens[1:])
@@ -142,7 +171,10 @@ def handle_pre_tool_bash(
             return None
 
     updated = dict(tool_input)
-    updated["command"] = f"{runner} run -- {cmd}"
+    limit = _host_timeout_seconds(tool_input)
+    # Never stop a command earlier than the agent asked for.
+    timeout_flag = f"--timeout {limit} " if limit > _RUN_DEFAULT_TIMEOUT_SECONDS else ""
+    updated["command"] = f"{runner} run {timeout_flag}-- {cmd}"
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",

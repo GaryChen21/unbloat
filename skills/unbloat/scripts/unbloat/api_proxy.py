@@ -39,7 +39,7 @@ from typing import Any
 
 from . import __version__
 from .tokenizer import count_tokens
-from .vault import UnbloatVault
+from .vault import UnbloatVault, dumps_utf8_safe
 
 DEFAULT_API_PROXY_HOST = "127.0.0.1"
 DEFAULT_API_PROXY_PORT = 8787
@@ -587,6 +587,9 @@ def create_api_proxy_server(
             self.wfile.write(raw)
 
         def _proxy(self, method: str) -> None:
+            # One handler instance serves every request of a keep-alive connection, so a value left
+            # over from the previous response made an upstream failure close the socket silently.
+            self._headers_sent = False
             raw_target = ""
             raw_rl = getattr(self, "raw_requestline", b"")
             if isinstance(raw_rl, bytes) and raw_rl:
@@ -672,7 +675,7 @@ def create_api_proxy_server(
                                 sticky_digests=sticky,
                             )
                         if rewritten is not parsed:
-                            body = json.dumps(rewritten, ensure_ascii=False).encode("utf-8")
+                            body = dumps_utf8_safe(rewritten).encode("utf-8")
                 except Exception:
                     pass
 
@@ -740,8 +743,8 @@ def create_api_proxy_server(
             if is_sse:
                 self.send_header("Connection", "close")
                 self.send_header("Cache-Control", "no-cache")
-                self.end_headers()
                 self._headers_sent = True
+                self.end_headers()
                 # `read()` on a streaming response blocks until it has 4096 BYTES, which
                 # stalls real-time token streaming. `read1()` returns whatever arrived.
                 reader = getattr(resp, "read1", None)
@@ -754,8 +757,8 @@ def create_api_proxy_server(
                 self.close_connection = True
             else:
                 self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
                 self._headers_sent = True
+                self.end_headers()
                 if data:
                     self.wfile.write(data)
 
