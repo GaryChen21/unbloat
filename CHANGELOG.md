@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+Bug fixes only. Regression tests are in `tests/test_bug_sweep.py`.
+
+- **Vault**
+  - `search` and `fold(focus=...)` no longer crash on a line above 64 KiB (`UnboundLocalError`), and `$` matches at the end of a CRLF line.
+  - The 2 s search budget also stops a regex that is stuck inside one long line. Costly patterns run in a separate process that can be killed; matches found before the deadline are still returned.
+  - Folding a large output again under the same label no longer takes quadratic time. The delta digest also says how many changed spans it left out.
+  - Board and branch names keep their non-ASCII letters. Names such as `迁移计划` and `回滚计划` used to share one file and overwrite each other. Content saved under such a name by an older version is still in the board `default` or the branch `exp`.
+  - Board deltas count and show lines that start with `--` or `++`, and `board patch` matches a multi-line snippet on a CRLF board.
+  - Re-indented minified JSON keeps numbers (`19.90`, `1E5`) and repeated keys as written.
+  - Lone surrogates no longer break `fold`, boards, or the ledger. The handoff capsule lists the newest slots and says how many it left out.
+- **Redaction** covers bearer tokens in quoted and escaped JSON headers, the full token character set, slot labels, board notes, branch goals, and the partial output `unbloat run` prints on a timeout.
+- **Digests**
+  - A pytest collection error is no longer reported as a pass.
+  - Lower-case and structured severities (`level=error`, `"level":"error"`, `error[E0382]`, `error TS2304`) get line anchors.
+  - JSON outlier anchors point into the array they describe.
+  - Rust `pub` items, Go methods, and Java/C#/Kotlin members appear in the outline.
+- **MCP server** answers JSON-RPC batches and returns an error for frames that are not objects instead of exiting. The credential-directory guard also covers `\\?\`, `\\.\`, `\\localhost\C$`, volume GUID, and other-case spellings of the same path.
+- **MCP proxy**
+  - Stray JSON on the server's stdout (`8080`, `null`), batches, and lone surrogates no longer end the bridge or skip folding.
+  - If the server exits, open requests get an error reply and the proxy exits. It used to hang.
+  - A server request that reuses a client id no longer cancels folding, and paginated `tools/list` replies add the unbloat tools once.
+- **API proxy** returns `502` when the upstream fails on a reused connection. It used to close the socket without a reply.
+- **CLI**
+  - `fold` from stdin, `run`, and `board set` keep carriage returns.
+  - `run --timeout` stops the whole process tree and returns on time.
+  - File-system errors print one line instead of a traceback.
+- **Hooks** leave `tsc -w`, `--watchAll`, `docker logs -ft`, `--trace`, and background commands unwrapped, and pass on an agent timeout above 300 s.
+- **Audit** counts one turn per API request. Parallel tool calls were counted several times and Codex tool loops once, so earlier `unbloat audit` figures can differ. Text that only mentions a compaction marker is no longer treated as a compaction.
+- **Tokenizer fallback** (without `tiktoken`) no longer counts upper-case words letter by letter.
+- **npm launcher** skips Python installs that do not run or are older than 3.10, prefers the newest version numerically, and exits non-zero when Python cannot start.
+- **Benchmarks**: `run_all.py` also runs Study 3, as the README says.
+
 ## 0.9.9
 
 - **OpenAI Responses API (`/v1/responses`) support in `api-proxy`.** Intercepts `/responses` alongside `/messages` and `/chat/completions`, folds bulky `function_call_output` items inside `input` while preserving `type`, `call_id`, and sticky prompt-cache digests, and anchors `derive_session_key()` on `instructions` plus the first user item.

@@ -8,34 +8,84 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .scheduler import CacheAwareScheduler, PRICING_PRESETS
-from .vault import UnbloatVault, resolve_vault_dir
+from .vault import UnbloatVault, dumps_utf8_safe, resolve_vault_dir
+
+
+_LOCAL_HOST_NAMES = {"localhost", "127.0.0.1", "::1", "0--1.ipv6-literal.net", "."}
+
+
+def _canonical_windows_path(path: Path) -> Path:
+    """Rewrite the other spellings of a local Windows path to plain `C:\\...` form.
+
+    `\\\\?\\C:\\x` and `\\\\localhost\\C$\\x` open the same file as `C:\\x` but do not compare equal to it.
+    """
+    text = str(path)
+    if text.startswith(("\\\\?\\", "\\\\.\\")):
+        rest = text[4:]
+        if rest[:4].upper() == "UNC\\":
+            text = "\\\\" + rest[4:]
+        elif rest[1:3] == ":\\":
+            text = rest
+    share = re.match(r"^\\\\([^\\]+)\\([A-Za-z])\$(?:\\|$)(.*)", text, re.DOTALL)
+    if share and share.group(1).lower() in _LOCAL_HOST_NAMES | {os.environ.get("COMPUTERNAME", "").lower()}:
+        text = f"{share.group(2)}:\\{share.group(3)}"
+    return Path(text)
+
+
+def _resolve_real_path(path: Path) -> Path:
+    """Resolve symlinks and junctions, then normalise Windows path spellings."""
+    if sys.platform != "win32":
+        return Path(os.path.realpath(path))
+    # Twice: the first pass can turn a UNC spelling into a drive path that still holds a link.
+    return _canonical_windows_path(Path(os.path.realpath(_canonical_windows_path(Path(os.path.realpath(path))))))
+
+
+def _is_inside(target: Path, directory: Path) -> bool:
+    """True when `target` is `directory` or below it, by name or by file identity.
+
+    Identity (device + inode) also covers what no name check can list: mapped drives, volume GUID
+    paths, and a different letter case on a case-insensitive macOS disk.
+    """
+    if target == directory or target.is_relative_to(directory):
+        return True
+    try:
+        wanted = os.stat(directory)
+    except OSError:
+        return False
+    if not wanted.st_ino:
+        return False
+    for candidate in (target, *target.parents):
+        try:
+            st = os.stat(candidate)
+        except (OSError, ValueError):
+            continue
+        if (st.st_dev, st.st_ino) == (wanted.st_dev, wanted.st_ino):
+            return True
+    return False
 
 
 def _validate_mcp_file_path(raw_path: str) -> Path:
     """Enforce optional `UNBLOAT_ALLOWED_ROOTS` allowlist and block sensitive credential dirs by default.
 
-    Resolves symlinks and Windows junctions via `os.path.realpath` so a symlink inside an allowed
-    root cannot escape outside the root or into `~/.ssh`, `~/.aws`, or `~/.gnupg`.
+    Resolves symlinks and Windows junctions so a symlink inside an allowed root cannot escape
+    outside the root or into `~/.ssh`, `~/.aws`, or `~/.gnupg`.
     """
     expanded = Path(raw_path).expanduser()
-    target = Path(os.path.realpath(expanded))
-    home = Path(os.path.realpath(Path.home()))
-    sensitive_dirs = (
-        Path(os.path.realpath(home / ".ssh")),
-        Path(os.path.realpath(home / ".aws")),
-        Path(os.path.realpath(home / ".gnupg")),
-    )
+    target = _resolve_real_path(expanded)
+    home = _resolve_real_path(Path.home())
+    sensitive_dirs = tuple(_resolve_real_path(home / name) for name in (".ssh", ".aws", ".gnupg"))
 
     env_roots = os.environ.get("UNBLOAT_ALLOWED_ROOTS", "").strip()
     if env_roots:
         allowed = [
-            Path(os.path.realpath(Path(part.strip()).expanduser()))
+            _resolve_real_path(Path(part.strip()).expanduser())
             for part in env_roots.split(os.pathsep)
             if part.strip()
         ]
@@ -45,23 +95,30 @@ def _validate_mcp_file_path(raw_path: str) -> Path:
                     f"Access denied for path '{raw_path}': outside UNBLOAT_ALLOWED_ROOTS."
                 )
             for sensitive in sensitive_dirs:
-                if target == sensitive or target.is_relative_to(sensitive):
-                    explicitly_allowed = any(
-                        root == sensitive or root.is_relative_to(sensitive) for root in allowed
-                    )
+                if _is_inside(target, sensitive):
+                    explicitly_allowed = any(_is_inside(root, sensitive) for root in allowed)
                     if not explicitly_allowed:
                         raise PermissionError(
                             f"Access denied for sensitive path '{raw_path}' via symlink or parent root."
                         )
             return target
 
+    if str(target).startswith(("\\\\?\\", "\\\\.\\")):
+        # A raw device path (a shadow copy, for instance) that has no drive-letter form.
+        raise PermissionError(f"Access denied for device path '{raw_path}'. Use a normal drive path.")
     for sensitive in sensitive_dirs:
-        if target == sensitive or target.is_relative_to(sensitive):
+        if _is_inside(target, sensitive):
             raise PermissionError(
                 f"Access denied for sensitive path '{raw_path}'. "
                 "Set UNBLOAT_ALLOWED_ROOTS to explicitly allow reading credential directories."
             )
     return target
+
+
+def encode_jsonrpc(message: Any) -> bytes:
+    """Encode one JSON-RPC frame; never fails on a lone surrogate inside a tool result."""
+    return dumps_utf8_safe(message).encode("utf-8")
+
 
 TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
@@ -207,6 +264,22 @@ class UnbloatMCPServer:
     def __init__(self, vault: UnbloatVault | None = None) -> None:
         self.vault = vault or UnbloatVault()
 
+    def handle_message(self, message: Any) -> dict[str, Any] | list[dict[str, Any]] | None:
+        """Handle one decoded frame: a request, a batch, or something that is neither.
+
+        The 2025-03-26 revision requires servers to accept JSON-RPC batches. Anything that is not
+        an object gets an Invalid Request error, so a stray `42` cannot end the server.
+        """
+        if isinstance(message, list) and message:
+            replies = [reply for item in message if (reply := self._handle_single(item)) is not None]
+            return replies or None
+        return self._handle_single(message)
+
+    def _handle_single(self, message: Any) -> dict[str, Any] | None:
+        if not isinstance(message, dict):
+            return self._err(None, -32600, "Invalid Request: expected a JSON object")
+        return self.handle_request(message)
+
     def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
         method = req.get("method", "")
         req_id = req.get("id")
@@ -328,7 +401,7 @@ class UnbloatMCPServer:
         if name == "unbloat_board":
             action = str(args.get("action", "list"))
             if action == "list":
-                return json.dumps(self.vault.list_boards(), indent=2)
+                return dumps_utf8_safe(self.vault.list_boards(), indent=2)
             bname = str(args.get("name", "default"))
             if action == "get":
                 since = args.get("since_version")
@@ -365,7 +438,7 @@ class UnbloatMCPServer:
         if name == "unbloat_branch":
             action = str(args.get("action", "list"))
             if action == "list":
-                return json.dumps(self.vault.list_branches(), indent=2)
+                return dumps_utf8_safe(self.vault.list_branches(), indent=2)
             br_name = str(args.get("name", "exp"))
             txt = str(args.get("text", ""))
             if action == "start":
@@ -479,14 +552,17 @@ class UnbloatMCPServer:
             except json.JSONDecodeError:
                 continue
 
-            resp = self.handle_request(req)
+            resp = self.handle_message(req)
             if resp is None:
                 continue
-            encoded = json.dumps(resp, ensure_ascii=False).encode("utf-8")
-            if use_content_length:
-                write(b"Content-Length: " + str(len(encoded)).encode("ascii") + b"\r\n\r\n" + encoded)
-            else:
-                write(encoded + b"\n")
+            encoded = encode_jsonrpc(resp)
+            try:
+                if use_content_length:
+                    write(b"Content-Length: " + str(len(encoded)).encode("ascii") + b"\r\n\r\n" + encoded)
+                else:
+                    write(encoded + b"\n")
+            except OSError:
+                break  # the client closed the pipe; nobody is left to answer
 
 
 def run_mcp_server(root_dir: str | None = None) -> None:

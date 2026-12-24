@@ -10,8 +10,10 @@ from __future__ import annotations
 import ast
 import json
 import re
+from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass
+from json import decoder as _json_decoder, scanner as _json_scanner
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +27,14 @@ _LOG_LINE_RE = re.compile(
     r"|(?i:\bHTTP/\d\.\d\"\s+[45]\d{2}\b))"
 )
 _SEVERE_LOG_RE = re.compile(
+    # Bare level words count only in upper case, because "error" and "failed" are common in
+    # prose. In lower case they need a shape that marks them as a level: `level=error`,
+    # `"severity": "critical"`, `[error]`, `12:00:01 error`, `error:`, `error[E0382]`, `error TS2304`.
     r"(\b(?:ERROR|CRITICAL|FATAL|FAIL|FAILED|PANIC)\b"
+    r"|(?i:\b(?:log_?)?(?:level|lvl|levelname|severity)\\?[\"']?\s*[=:]\s*\\?[\"']?(?:error|err|critical|crit|fatal|panic|alert|emerg|severe)\b)"
+    r"|(?i:\[(?:error|critical|crit|fatal|panic)\])"
+    r"|(?i:\d{2}:\d{2}:\d{2}\S*\s+(?:error|critical|fatal|panic)\b)"
+    r"|(?i:(?:^|:\d+:|\)?:)\s*(?:fatal error|error|fatal|panic)(?:\[\w+\]|\s+[A-Z]+\d+)?:)"
     r"|Traceback \(most recent call last\)"
     r"|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception|Fault):?"
     r"|\bstatus[=:\s]+[45]\d{2}\b"
@@ -37,11 +46,28 @@ _SYSLOG_LINE_RE = re.compile(
     r"^(?:[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})\s+\S+\s+([A-Za-z0-9_./-]+)(?:\[\d+\])?:"
 )
 
+_DEF_MODIFIERS = (
+    r"public|private|protected|internal|static|final|abstract|sealed|open|override|virtual|partial"
+    r"|readonly|inline|suspend|synchronized|native|unsafe|async|extern"
+)
 _CODE_DEF_RE = re.compile(
-    r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
-    r"(?:(class|interface|type|enum|struct|trait|impl)\s+([A-Za-z_][A-Za-z0-9_]*)"
-    r"|(def|function|fn|func)\s+([A-Za-z_][A-Za-z0-9_]*)"
+    r"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?"
+    # Rust visibility, then any run of Java/C#/Kotlin/Swift/PHP/TypeScript modifiers.
+    r"(?:pub(?:\([^)]*\))?\s+)?(?:const\s+(?=(?:unsafe\s+|async\s+)*fn\b))?"
+    r"(?:(?:" + _DEF_MODIFIERS + r")\s+(?:\"[^\"]*\"\s+)?)*(?:(?:data|case)\s+(?=class\b))?"
+    r"(?:(class|interface|type|enum|struct|trait|impl)(?:<[^>]*>)?\s+([A-Za-z_][A-Za-z0-9_]*)"
+    # These keywords are ordinary English words, so the rest of the line has to look like code.
+    r"|(record|object|mod|union)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:[({<;:]|extends\b|$)"
+    r"|(fun)\s+(?:<[^>]*>\s*)?(?:[\w<>?]+\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\("
+    # `func (r *Repo) Load(` is a Go method: the receiver sits before the name.
+    r"|(def|function|fn|func)\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)"
     r"|(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)\s*=>)"
+)
+# Java/C# methods and constructors have no keyword. Requiring a modifier keeps calls such as
+# `return load(x)` and declarations such as `private final Foo foo = new Foo()` out.
+_MODIFIED_METHOD_RE = re.compile(
+    r"^\s*(?:(?:" + _DEF_MODIFIERS + r")\s+)+(?:<[^()=;{}]*>\s+)?"
+    r"(?:[A-Za-z_][\w.]*(?:<[^()=;{}]*>)?(?:\[\])*\??\s+)?[A-Za-z_]\w*\("
 )
 _MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _NUMBERED_SEC_RE = re.compile(r"^(\d+(?:\.\d+){0,3})[.)]\s+([A-Z][^\n]{3,90})$")
@@ -210,6 +236,46 @@ def _rstrip_cr(line: str) -> str:
     return line[:-1] if line.endswith("\r") else line
 
 
+_JSON_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]:,]|[^\s{}\[\]:,"]+')
+
+
+def pretty_json_verbatim(text: str) -> str:
+    """Indent JSON like `json.dumps(indent=2)` without changing any value.
+
+    Going through `json.loads` rewrote what `unfold` calls verbatim: `19.90` became `19.9`,
+    `1E5` became `100000.0`, and a repeated key disappeared. Escapes such as `\\u00e9` are still
+    decoded so the text stays readable and searchable. Raises ValueError on invalid JSON.
+    """
+    json.loads(text)
+    out: list[str] = []
+    depth = 0
+    opened = False  # the previous token opened a container that is still empty
+    for match in _JSON_TOKEN_RE.finditer(text):
+        tok = match.group()
+        if tok in "}]":
+            depth -= 1
+            out.append(tok if opened else "\n" + "  " * depth + tok)
+            opened = False
+            continue
+        if opened:
+            out.append("\n" + "  " * depth)
+            opened = False
+        if tok in "{[":
+            depth += 1
+            opened = True
+            out.append(tok)
+        elif tok == ",":
+            out.append(",\n" + "  " * depth)
+        elif tok == ":":
+            out.append(": ")
+        elif tok[0] == '"' and "\\" in tok:
+            decoded = json.dumps(json.loads(tok), ensure_ascii=False)
+            out.append(tok if re.search("[\ud800-\udfff]", decoded) else decoded)
+        else:
+            out.append(tok)
+    return "".join(out)
+
+
 def _looks_like_json(stripped: str) -> bool:
     # Bound by the fold ceiling, not an arbitrary 2 MB: a 5 MB minified API dump saved as
     # `.txt` was classified as a document and outlined as prose.
@@ -241,11 +307,15 @@ def _log_density(text: str) -> float:
     return hits / len(sample)
 
 
+def _is_code_definition(line: str) -> bool:
+    return bool(_CODE_DEF_RE.match(line) or _MODIFIED_METHOD_RE.match(line))
+
+
 def _code_density(text: str) -> float:
     sample = text.splitlines()[:200]
     if not sample:
         return 0.0
-    hits = sum(1 for ln in sample if _CODE_DEF_RE.match(ln))
+    hits = sum(1 for ln in sample if _is_code_definition(ln))
     return hits / len(sample)
 
 
@@ -483,8 +553,7 @@ def _digest_generic_code(lines: list[str], max_items: int) -> list[str]:
         if stripped.startswith(("import ", "from ", "#include ", "use ", "require(")):
             imports_count += 1
             continue
-        m = _CODE_DEF_RE.match(line)
-        if m:
+        if _is_code_definition(line):
             sig = stripped.rstrip("{").strip()[:92]
             defs.append((idx, sig))
 
@@ -513,6 +582,8 @@ def _digest_log(lines: list[str], max_items: int) -> list[str]:
     level_counts: Counter[str] = Counter()
     severe_groups: dict[str, list[int]] = {}
     severe_samples: dict[str, str] = {}
+    mention_groups: dict[str, list[int]] = {}
+    mention_samples: dict[str, str] = {}
     warn_groups: dict[str, list[int]] = {}
     warn_samples: dict[str, str] = {}
     subsys_spans: dict[str, list[int]] = {}
@@ -531,7 +602,8 @@ def _digest_log(lines: list[str], max_items: int) -> list[str]:
             subsys_samples.setdefault(fac, line.strip()[:95])
 
         up = line.upper()
-        if "ERROR" in up or "FATAL" in up or "CRITICAL" in up or "FAIL" in up or "EXCEPTION" in up:
+        mentions_error = "ERROR" in up or "FATAL" in up or "CRITICAL" in up or "FAIL" in up or "EXCEPTION" in up
+        if mentions_error:
             level_counts["ERROR/FAIL"] += 1
         elif "WARN" in up:
             level_counts["WARN"] += 1
@@ -548,6 +620,10 @@ def _digest_log(lines: list[str], max_items: int) -> list[str]:
             norm = _normalize_log_signature(line)
             warn_groups.setdefault(norm, []).append(idx)
             warn_samples.setdefault(norm, _sample_line(line, 105))
+        elif mentions_error:
+            norm = _normalize_log_signature(line)
+            mention_groups.setdefault(norm, []).append(idx)
+            mention_samples.setdefault(norm, _sample_line(line, 105))
 
     counts_str = ", ".join(f"{k}={v}" for k, v in level_counts.most_common()) or "unstructured output"
     out.append(f"Log Telemetry ({len(lines)} lines): {counts_str}")
@@ -560,6 +636,14 @@ def _digest_log(lines: list[str], max_items: int) -> list[str]:
             out.append(f"  {loc_str} {severe_samples[sig]}")
         if len(severe_groups) > budget:
             out.append(f"  ... (+{len(severe_groups) - budget} more unique error patterns)")
+    elif mention_groups:
+        # The telemetry line counts these as ERROR/FAIL, so say where they are.
+        out.append("Lines mentioning errors (no severity tag recognised):")
+        budget = max(3, max_items // 3)
+        for sig, locs in list(mention_groups.items())[:budget]:
+            out.append(f"  {_format_line_locs(locs)} {mention_samples[sig]}")
+        if len(mention_groups) > budget:
+            out.append(f"  ... (+{len(mention_groups) - budget} more unique lines)")
 
     if warn_groups and len(out) < max_items:
         out.append("Warning / Anomaly Hotspots:")
@@ -685,7 +769,11 @@ def _digest_testreport(lines: list[str], max_items: int) -> list[str]:
         s = ln.strip()
         if re.match(r"^(?:FAILED|FAIL|✕)\s+\S+", s) or re.match(r"^--- FAIL: \S+", s):
             failed_names.append((idx, s[:100]))
-        elif re.match(r"^_+\s+\S+\s+_+$", s):
+        elif re.match(r"^ERROR\s+(?:\S+::\S+|\S+\.\w+)(?:\s+-\s.*)?$", s):
+            # pytest collection/setup errors. Captured log records (`ERROR    root:app.py:12 msg`)
+            # start with the same word but carry a message after the location.
+            failed_names.append((idx, s[:100]))
+        elif re.match(r"^_+\s+(?:\S+|ERROR (?:collecting|at \w+ of) .+?)\s+_+$", s):
             failed_names.append((idx, s.strip("_ ")[:100]))
         elif re.match(r"^E\s+\S", s) or s.startswith(("panic:", "AssertionError", "Error:")):
             detail_lines.append((idx, s[:115]))
@@ -694,7 +782,7 @@ def _digest_testreport(lines: list[str], max_items: int) -> list[str]:
 
     verdict = ""
     for ln in reversed(lines):
-        if re.search(r"(?:\d+ (?:failed|passed)|^FAIL|^ok )", ln.strip()):
+        if re.search(r"(?:\d+ (?:failed|passed|errors?\b)|^FAIL|^ok\s)", ln.strip()):
             verdict = ln.strip()[:110]
             break
 
@@ -714,12 +802,14 @@ def _digest_testreport(lines: list[str], max_items: int) -> list[str]:
     if verdict:
         out.append(f"Final Verdict: {verdict}")
     if not failed_names and not detail_lines:
-        if re.search(r"\b[1-9]\d* (?:failed|error)", verdict, re.IGNORECASE):
+        if re.search(r"\b[1-9]\d* (?:failed|error)|^FAIL", verdict, re.IGNORECASE):
             out.append(
                 "Verdict reports failures but no detail lines were parseable — unfold the tail of the report."
             )
-        else:
+        elif re.search(r"\b[1-9]\d* passed|^ok\s|test result: ok", verdict):
             out.append("No failure markers found and the verdict reports a pass; tail verdict above.")
+        else:
+            out.append("No failure markers and no pass verdict found — unfold the tail before calling this run green.")
     return out
 
 
@@ -764,8 +854,9 @@ def _format_line_locs(locs: list[int]) -> str:
 
 def _digest_json(text: str, lines: list[str], max_items: int) -> list[str]:
     out: list[str] = []
+    locator = _JsonLocator(text)
     try:
-        data = json.loads(text)
+        data = locator.load()
     except Exception:
         return _digest_document(lines, max_items)
 
@@ -776,11 +867,11 @@ def _digest_json(text: str, lines: list[str], max_items: int) -> list[str]:
             v = data[k]
             l_tag = f"[L{key_anchors[k]}] " if k in key_anchors else ""
             out.append(f"  {l_tag}{k}: {_describe_json_value(v)}")
-        out.extend(_json_collection_shape(data, lines, key_anchors, max_items))
+        out.extend(_json_collection_shape(data, lines, locator, max_items))
         for k, v in data.items():
             if isinstance(v, list) and len(v) >= 4:
-                out.extend(_json_records_outliers(k, v, lines, max_items))
-        out.extend(_json_tree_outline(data, lines, max_items))
+                out.extend(_json_records_outliers(k, v, lines, locator))
+        out.extend(_json_tree_outline(data, lines, locator, max_items))
         if len(data) > max_items:
             out.append(f"  ... (+{len(data) - max_items} more keys)")
     elif isinstance(data, list):
@@ -789,8 +880,8 @@ def _digest_json(text: str, lines: list[str], max_items: int) -> list[str]:
             out.append(f"  Item[0] shape: {_describe_json_value(data[0])}")
             if len(data) > 1:
                 out.append(f"  Item[{len(data) - 1}] shape: {_describe_json_value(data[-1])}")
-            out.extend(_json_records_outliers("items", data, lines, max_items))
-            out.extend(_json_tree_outline(data, lines, max_items))
+            out.extend(_json_records_outliers("items", data, lines, locator))
+            out.extend(_json_tree_outline(data, lines, locator, max_items))
     else:
         out.append(f"JSON Scalar ({type(data).__name__}): {str(data)[:100]}")
 
@@ -798,6 +889,57 @@ def _digest_json(text: str, lines: list[str], max_items: int) -> list[str]:
 
 
 _IDENTIFIER_KEYS = ("name", "id", "service", "key", "host", "file", "path", "test", "node")
+
+
+class _JsonLocator:
+    """Parse JSON and remember which lines each object came from.
+
+    Anchors used to be found by searching the document for the identifier, so the odd record
+    `{"id": 17}` in `orders` was reported at the line of `{"id": 17}` in `users`. Search only
+    inside the record's own lines instead.
+    """
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._offsets: dict[int, tuple[int, int]] = {}
+        self._newlines: list[int] | None = None
+
+    def load(self) -> Any:
+        spans: dict[int, tuple[int, int]] = {}
+        dec = json.JSONDecoder()
+
+        def parse_object(s_and_end: Any, strict: Any, scan_once: Any, *rest: Any) -> Any:
+            obj, end = _json_decoder.JSONObject(s_and_end, strict, scan_once, *rest)
+            spans[id(obj)] = (s_and_end[1] - 1, end)
+            return obj, end
+
+        dec.parse_object = parse_object
+        dec.scan_once = _json_scanner.py_make_scanner(dec)
+        try:
+            data = dec.decode(self._text)
+        except RecursionError:
+            return json.loads(self._text)  # nested too deep to track; anchors are omitted
+        self._offsets = spans  # `data` keeps every surviving object alive, so its id stays valid
+        return data
+
+    def line_span(self, obj: Any) -> tuple[int, int] | None:
+        """Return the 1-based `(first_line, last_line)` of a parsed object."""
+        span = self._offsets.get(id(obj))
+        if span is None:
+            return None
+        if self._newlines is None:
+            self._newlines = [m.start() for m in re.finditer("\n", self._text)]
+        return bisect_right(self._newlines, span[0]) + 1, bisect_right(self._newlines, span[1] - 1) + 1
+
+
+def _json_record_line(lines: list[str], locator: _JsonLocator, record: dict[str, Any], key: str | None) -> int | None:
+    """Line of `record[key]`, or of the record itself when it has no identifier."""
+    span = locator.line_span(record)
+    if span is None:
+        return None
+    first, last = span
+    found = _find_json_value_line(lines[first - 1 : last], record.get(key), key) if key else None
+    return first if found is None else first + found - 1
 
 
 def _find_json_value_line(
@@ -825,7 +967,7 @@ def _find_json_value_line(
 
 
 def _json_records_outliers(
-    parent: str, records: list[Any], lines: list[str], max_items: int
+    parent: str, records: list[Any], lines: list[str], locator: _JsonLocator
 ) -> list[str]:
     """Find the odd record(s) in a JSON array of homogeneous objects.
 
@@ -886,7 +1028,7 @@ def _json_records_outliers(
             None,
         )
         ident = rec.get(ident_key) if ident_key else None
-        anchor = _find_json_value_line(lines, ident, ident_key) if ident is not None else None
+        anchor = _json_record_line(lines, locator, rec, ident_key)
         loc = f"[L{anchor}] " if anchor else ""
         diffs = [f"{f}={v}" for f, v in sig if (f, v) not in common_sig]
         label = str(ident) if ident is not None else "(record)"
@@ -948,7 +1090,7 @@ def _extract_tree_children(node: dict[str, Any]) -> tuple[str | None, list[dict[
     return None, []
 
 
-def _json_tree_outline(data: Any, lines: list[str], max_items: int) -> list[str]:
+def _json_tree_outline(data: Any, lines: list[str], locator: _JsonLocator, max_items: int) -> list[str]:
     """Emit a compact, line-anchored hierarchy for deeply-nested JSON trees (e.g. Figma MCP node trees)."""
     roots: list[tuple[str, dict[str, Any]]] = []
     if isinstance(data, dict):
@@ -1038,11 +1180,8 @@ def _json_tree_outline(data: Any, lines: list[str], max_items: int) -> list[str]
             nid = node.get("id")
             nname = node.get("name") or node.get("title") or node.get("label")
             ntype = node.get("type") or node.get("kind") or node.get("tag")
-            anchor = None
-            if isinstance(nid, (str, int)) and not isinstance(nid, bool):
-                anchor = _find_json_value_line(lines, nid, "id")
-            if anchor is None and isinstance(nname, str) and nname:
-                anchor = _find_json_value_line(lines, nname, "name")
+            has_id = isinstance(nid, (str, int)) and not isinstance(nid, bool)
+            anchor = _json_record_line(lines, locator, node, "id" if has_id else "name")
             loc = f"[L{anchor}] " if anchor else ""
             label = str(nname)[:48] if nname else (str(nid)[:32] if nid is not None else "(node)")
             meta: list[str] = []
@@ -1111,7 +1250,7 @@ def _head_tail_anchors(lines: list[str]) -> list[str]:
 
 
 def _json_collection_shape(
-    data: dict[str, Any], lines: list[str], anchors: dict[str, int], max_items: int
+    data: dict[str, Any], lines: list[str], locator: _JsonLocator, max_items: int
 ) -> list[str]:
     """Surface the odd one out in a homogeneous collection.
 
@@ -1164,7 +1303,7 @@ def _json_collection_shape(
         )
         for sig, kids in rare[: min(4, len(rare))]:
             child = kids[0]
-            child_line = _find_json_key_lines(lines, [child]).get(child)
+            child_line = _json_record_line(lines, locator, value[child], None)
             loc = f"[L{child_line}] " if child_line else ""
             diffs = [f"{f}={v}" for f, v in sig if (f, v) not in common_sig]
             out.append(f"    OUTLIER {loc}{child}: " + ", ".join(diffs[:6]))

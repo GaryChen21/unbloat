@@ -530,9 +530,10 @@ never prints raw content and never opens a socket.*
 | Anything else | any JSONL with `{role, content, timestamp}`, or `unbloat audit <dir>` | counted locally |
 
 Antigravity is the most precise of the four: it records the prompt size of every model step,
-so the audit uses the provider's own number instead of a tokenizer estimate. Sessions that
-store usage attach it to the request that produced it, and the next request inherits it as a
-floor, so the cumulative replay is anchored to a real number rather than a guess.
+so the audit uses the provider's own number instead of a tokenizer estimate. One turn is one API
+request. Where the agent records token usage (Claude Code, Codex CLI, Antigravity), every usage
+report closes a turn, so parallel tool calls count once and each step of a tool loop counts.
+Sessions without usage count one request per user message and one per round of tool results.
 
 ## Model portability
 

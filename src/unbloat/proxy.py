@@ -13,13 +13,14 @@ Codex, Zed, and VS Code Copilot. Zero external dependencies.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
 import threading
 from typing import Any, BinaryIO
 
-from .mcp_server import TOOLS_SCHEMA, UnbloatMCPServer
+from .mcp_server import TOOLS_SCHEMA, UnbloatMCPServer, encode_jsonrpc
 from .tokenizer import count_tokens
 from .vault import UnbloatVault
 
@@ -27,8 +28,25 @@ DEFAULT_PROXY_THRESHOLD_TOKENS = 400
 LOCAL_TOOL_NAMES = {"unbloat_unfold", "unbloat_search", "unbloat_stats"}
 
 
-def read_jsonrpc_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, bool]:
-    """Read one JSON-RPC message from a binary stream.
+Message = dict[str, Any]
+Frame = Message | list[Any]  # a single message or a JSON-RPC batch
+
+
+def _decode_frame(raw: bytes) -> Frame | None:
+    """Decode one frame, or return None for text that is not a JSON-RPC message.
+
+    A server that prints `8080` or `null` to stdout emits valid JSON that is not a message. It is
+    skipped like any other log line; `null` in particular must not look like end of file.
+    """
+    try:
+        frame = json.loads(raw.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+    return frame if isinstance(frame, (dict, list)) else None
+
+
+def read_jsonrpc_message(stream: BinaryIO) -> tuple[Frame | None, bool]:
+    """Read one JSON-RPC message or batch from a binary stream.
 
     Returns `(message, use_content_length)`. Returns `(None, False)` on EOF.
     Supports both LSP-style `Content-Length` framing and newline-delimited JSON.
@@ -56,20 +74,19 @@ def read_jsonrpc_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, bool]
                 if not chunk:
                     return None, True
                 body += chunk
-            try:
-                return json.loads(body.decode("utf-8", errors="replace")), True
-            except json.JSONDecodeError:
-                continue
-
-        try:
-            return json.loads(stripped.decode("utf-8", errors="replace")), False
-        except json.JSONDecodeError:
+            frame = _decode_frame(body)
+            if frame is not None:
+                return frame, True
             continue
 
+        frame = _decode_frame(stripped)
+        if frame is not None:
+            return frame, False
 
-def write_jsonrpc_message(stream: BinaryIO, message: dict[str, Any], use_content_length: bool) -> None:
-    """Write one JSON-RPC message to a binary stream in the requested framing."""
-    encoded = json.dumps(message, ensure_ascii=False).encode("utf-8")
+
+def write_jsonrpc_message(stream: BinaryIO, message: Frame, use_content_length: bool) -> None:
+    """Write one JSON-RPC message or batch to a binary stream in the requested framing."""
+    encoded = encode_jsonrpc(message)
     if use_content_length:
         header = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii")
         stream.write(header + encoded)
@@ -95,10 +112,14 @@ class MCPFoldingProxy:
         self.passthrough_tools = set(passthrough_tools or ())
         self.server_label = server_label
         self.tool_prefix = tool_prefix
+        self.client_still_open = False  # set by `serve`: the client's stdin was still open on return
 
         self._lock = threading.Lock()
         self._pending: dict[Any, tuple[str, str]] = {}
         self._max_pending = 1024
+        # Every request forwarded downstream and not answered yet, so each one can be failed
+        # explicitly if the server exits. `None` once the server is gone.
+        self._inflight: dict[Any, None] | None = {}
         self._output_schemas: dict[str, Any] = {}
 
         # Map exposed local tool name -> canonical Unbloat tool name.
@@ -142,10 +163,11 @@ class MCPFoldingProxy:
             return None, msg
 
         if method == "tools/list" and hashable_id:
+            cursor = params.get("cursor") if isinstance(params, dict) else None
             with self._lock:
                 if len(self._pending) >= self._max_pending and req_id not in self._pending:
                     self._pending.pop(next(iter(self._pending)), None)
-                self._pending[req_id] = ("tools/list", "")
+                self._pending[req_id] = ("tools/list", "" if cursor is None else "next-page")
 
         return None, msg
 
@@ -153,6 +175,10 @@ class MCPFoldingProxy:
         """Process a message from the downstream MCP server before sending to the host client."""
         req_id = msg.get("id")
         if req_id is None or not isinstance(req_id, (str, int, float)):
+            return msg
+        if "method" in msg:
+            # The server's own request (`roots/list`, `sampling/createMessage`). Both sides number
+            # their requests independently, so it may share an id with a pending client call.
             return msg
 
         # Pop BEFORE the error check: a downstream `{"error": ...}` never carried a
@@ -173,6 +199,8 @@ class MCPFoldingProxy:
                 for tool in tools:
                     if isinstance(tool, dict) and isinstance(tool.get("name"), str):
                         self._output_schemas[tool["name"]] = tool.get("outputSchema")
+            if tool_name == "next-page":
+                return msg  # page one already listed the unbloat tools
             existing_names = {t.get("name") for t in tools if isinstance(t, dict)}
             for schema in self._local_schemas:
                 if schema["name"] not in existing_names:
@@ -185,6 +213,63 @@ class MCPFoldingProxy:
             return self._maybe_fold_tool_result(msg, result, tool_name)
 
         return msg
+
+    def handle_client_frame(self, frame: Frame) -> tuple[Frame | None, Frame | None]:
+        """`handle_client_message` for a message or a batch.
+
+        Local tools and the downstream server answer separately, so a batch that mixes both gets
+        two reply frames. Clients match replies by id.
+        """
+        if isinstance(frame, dict):
+            return self.handle_client_message(frame)
+        replies: list[Any] = []
+        forwards: list[Any] = []
+        for item in frame:
+            reply, forward = self.handle_client_message(item) if isinstance(item, dict) else (None, item)
+            if reply is not None:
+                replies.append(reply)
+            if forward is not None:
+                forwards.append(forward)
+        return replies or None, forwards or None
+
+    def handle_server_frame(self, frame: Frame) -> Frame:
+        """`handle_server_message` for a message or a batch."""
+        if isinstance(frame, dict):
+            return self.handle_server_message(frame)
+        return [self.handle_server_message(item) if isinstance(item, dict) else item for item in frame]
+
+    def _track_inflight(self, frame: Frame) -> list[Message]:
+        """Register the requests in a frame about to be forwarded.
+
+        Returns error replies instead when the downstream server has already exited.
+        """
+        ids = [
+            item["id"]
+            for item in (frame if isinstance(frame, list) else [frame])
+            if isinstance(item, dict) and "method" in item and isinstance(item.get("id"), (str, int, float))
+        ]
+        with self._lock:
+            if self._inflight is None:
+                return [_server_gone_error(req_id) for req_id in ids]
+            for req_id in ids:
+                if len(self._inflight) >= self._max_pending:
+                    self._inflight.pop(next(iter(self._inflight)))
+                self._inflight[req_id] = None
+        return []
+
+    def _settle_inflight(self, frame: Frame) -> None:
+        with self._lock:
+            for item in frame if isinstance(frame, list) else [frame]:
+                if self._inflight and isinstance(item, dict) and "method" not in item:
+                    if isinstance(item.get("id"), (str, int, float)):
+                        self._inflight.pop(item["id"], None)
+
+    def _fail_inflight(self) -> list[Message]:
+        """Mark the server as gone and return one error reply per unanswered request."""
+        with self._lock:
+            waiting = list(self._inflight or ())
+            self._inflight = None
+        return [_server_gone_error(req_id) for req_id in waiting]
 
     def _maybe_fold_tool_result(
         self, msg: dict[str, Any], result: dict[str, Any], tool_name: str
@@ -274,70 +359,113 @@ class MCPFoldingProxy:
         )
         assert proc.stdin is not None and proc.stdout is not None
 
-        def send_client(payload: dict[str, Any]) -> None:
+        def send_client(payload: Frame) -> None:
             with out_lock:
                 try:
                     write_jsonrpc_message(cout, payload, client_framing["content_length"])
-                except BrokenPipeError:
-                    pass
+                except (OSError, ValueError):
+                    pass  # client closed the pipe (Windows raises OSError, not BrokenPipeError)
+
+        finished = threading.Event()
 
         def pump_server() -> None:
             assert proc.stdout is not None
             try:
                 while True:
-                    msg, server_cl = read_jsonrpc_message(proc.stdout)
+                    try:
+                        msg, server_cl = read_jsonrpc_message(proc.stdout)
+                    except (OSError, ValueError) as exc:
+                        print(f"unbloat proxy: downstream read failed: {exc}", file=sys.stderr)
+                        break
                     if msg is None:
                         break
                     if server_cl:
                         server_framing["content_length"] = True
-                    transformed = self.handle_server_message(msg)
-                    send_client(transformed)
-            except Exception as exc:  # a malformed downstream frame must not kill the bridge
-                print(f"unbloat proxy: downstream read failed: {exc}", file=sys.stderr)
+                    self._settle_inflight(msg)
+                    try:
+                        msg = self.handle_server_frame(msg)
+                    except Exception as exc:
+                        # Folding is optional, the reply is not: relay it unchanged.
+                        print(f"unbloat proxy: relaying a message unmodified: {exc}", file=sys.stderr)
+                    send_client(msg)
             finally:
-                try:
-                    proc.stdout.close()
-                except Exception:
-                    pass
+                for error in self._fail_inflight():
+                    send_client(error)
+                finished.set()
 
-        server_thread = threading.Thread(target=pump_server, daemon=True)
-        server_thread.start()
-
-        try:
-            while True:
-                msg, use_cl = read_jsonrpc_message(cin)
-                if msg is None:
-                    break
-                if not framing_set["done"]:
-                    client_framing["content_length"] = use_cl
-                    framing_set["done"] = True
-                try:
-                    direct_reply, forward = self.handle_client_message(msg)
-                except Exception as exc:
-                    # A single unparseable client frame used to escape the loop and end the
-                    # bridge with a traceback; answer and keep serving instead.
-                    print(f"unbloat proxy: client message failed: {exc}", file=sys.stderr)
-                    continue
-                if direct_reply is not None:
-                    send_client(direct_reply)
-                if forward is not None:
+        def pump_client() -> None:
+            assert proc.stdin is not None
+            try:
+                while True:
+                    try:
+                        msg, use_cl = read_jsonrpc_message(cin)
+                    except (OSError, ValueError):
+                        break
+                    if msg is None:
+                        break
+                    if not framing_set["done"]:
+                        client_framing["content_length"] = use_cl
+                        framing_set["done"] = True
+                    try:
+                        direct_reply, forward = self.handle_client_frame(msg)
+                    except Exception as exc:
+                        # A single unparseable client frame used to escape the loop and end the
+                        # bridge with a traceback; forward it untouched and keep serving instead.
+                        print(f"unbloat proxy: forwarding a message unmodified: {exc}", file=sys.stderr)
+                        direct_reply, forward = None, msg
+                    if direct_reply is not None:
+                        send_client(direct_reply)
+                    if forward is None:
+                        continue
+                    errors = self._track_inflight(forward)
+                    for error in errors:
+                        send_client(error)
+                    if errors:
+                        continue
                     try:
                         write_jsonrpc_message(proc.stdin, forward, server_framing["content_length"])
-                    except BrokenPipeError:
-                        break
+                    except (OSError, ValueError):
+                        break  # the server stopped reading; pump_server answers what is left
+            finally:
+                try:
+                    proc.stdin.close()
+                except (OSError, ValueError):
+                    pass
+                # Let the server finish the requests it already has before shutting down.
+                server_thread.join(timeout=2.0)
+                finished.set()
+
+        # Either side can end the session. Reading the client on the main thread left the proxy
+        # blocked on stdin after the server had died, with the client waiting for a reply.
+        server_thread = threading.Thread(target=pump_server, daemon=True)
+        client_thread = threading.Thread(target=pump_client, daemon=True)
+        server_thread.start()
+        client_thread.start()
+        try:
+            while not finished.wait(0.5):
+                pass  # a wait without a timeout ignores Ctrl+C on Windows
         finally:
             try:
-                proc.stdin.close()
-            except Exception:
-                pass
-            server_thread.join(timeout=2.0)
-            if proc.poll() is None:
+                proc.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
                 proc.terminate()
                 try:
                     proc.wait(timeout=3.0)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    proc.wait()
+            server_thread.join(timeout=2.0)
+            client_thread.join(timeout=0.2)
+        self.client_still_open = client_thread.is_alive()
         return int(proc.returncode or 0)
+
+
+def _server_gone_error(req_id: Any) -> Message:
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {"code": -32000, "message": "The MCP server behind `unbloat proxy` exited before answering."},
+    }
 
 
 def _resolve_command(command: list[str]) -> list[str]:
@@ -366,4 +494,14 @@ def run_mcp_proxy(
         server_label=server_label,
         tool_prefix=tool_prefix,
     )
-    return proxy.serve(command)
+    code = proxy.serve(command)
+    if proxy.client_still_open:
+        # The server died first and a daemon thread is still blocked on stdin. A normal interpreter
+        # shutdown can abort on that thread's buffer lock, so leave directly. Vault writes are done.
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except (OSError, ValueError):
+                pass
+        os._exit(code)
+    return code

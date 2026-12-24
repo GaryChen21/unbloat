@@ -24,6 +24,11 @@ def main() -> int:
     if rc1 != 0:
         return rc1
 
+    print("\n>>> Running Study 3: Head-to-Head Strategy Comparison...")
+    rc3 = subprocess.call([sys.executable, str(HERE / "compare_strategies.py")])
+    if rc3 != 0:
+        return rc3
+
     if args.live:
         print("\n>>> Running Study 2: Live Reasoning LLM Multi-Turn Blind Evaluation...")
         rc2 = subprocess.call([sys.executable, str(HERE / "run_live_llm_eval.py")])

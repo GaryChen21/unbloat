@@ -20,6 +20,18 @@ const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.jso
 const SKILL_SRC = path.join(REPO_ROOT, "skills", "unbloat");
 const RUNNER_PY = path.join(SKILL_SRC, "scripts", "unbloat_run.py");
 
+/** Version check by running it: a leftover or broken python.exe must not end the search. */
+function isSupportedPython(cmd) {
+  const check = "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)";
+  return spawnSync(cmd, ["-c", check], { stdio: "ignore", windowsHide: true }).status === 0;
+}
+
+/** "Python313-arm64" -> 13. Sorting the names as text put Python39 above Python313. */
+function pythonMinor(dirName) {
+  const m = /^python3(\d+)/i.exec(dirName);
+  return m ? Number(m[1]) : -1;
+}
+
 function resolvePython() {
   const isWin = process.platform === "win32";
   if (isWin) {
@@ -29,11 +41,10 @@ function resolvePython() {
       const dirs = fs
         .readdirSync(pyPrograms)
         .filter((d) => d.toLowerCase().startsWith("python3"))
-        .sort()
-        .reverse();
+        .sort((a, b) => pythonMinor(b) - pythonMinor(a));
       for (const d of dirs) {
         const candidate = path.join(pyPrograms, d, "python.exe");
-        if (fs.existsSync(candidate)) return candidate;
+        if (fs.existsSync(candidate) && isSupportedPython(candidate)) return candidate;
       }
     }
     const pathEntries = (process.env.PATH || "")
@@ -41,13 +52,12 @@ function resolvePython() {
       .filter((p) => p && !p.toLowerCase().includes("windowsapps"));
     for (const dir of pathEntries) {
       const candidate = path.join(dir, "python.exe");
-      if (fs.existsSync(candidate)) return candidate;
+      if (fs.existsSync(candidate) && isSupportedPython(candidate)) return candidate;
     }
   }
 
   for (const cmd of ["python3", "python"]) {
-    const probe = spawnSync(cmd, ["--version"], { stdio: "ignore" });
-    if (probe.status === 0) return cmd;
+    if (isSupportedPython(cmd)) return cmd;
   }
   console.error("Unbloat requires Python >= 3.10 on PATH.");
   process.exit(1);
@@ -124,4 +134,6 @@ if (args[0] === "install") {
 
 const py = resolvePython();
 const res = spawnSync(py, [RUNNER_PY, ...args], { stdio: "inherit" });
-process.exit(res.status ?? 0);
+if (res.error) console.error(`unbloat: could not run ${py}: ${res.error.message}`);
+// `status` is null when Python never started or was killed by a signal. Neither is a success.
+process.exit(res.status ?? 1);

@@ -28,7 +28,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from .parser import build_structural_digest
+from .parser import build_structural_digest, pretty_json_verbatim
 from .scheduler import PRICING_PRESETS
 from .tokenizer import count_tokens, tokenizer_backend
 from .vault import resolve_vault_dir
@@ -52,8 +52,7 @@ def _measure_real_fold_tokens(
     n_lines = len(raw_lines)
     if n_lines <= 3 and content.lstrip().startswith(("{", "[")):
         try:
-            parsed_json = json.loads(content)
-            pretty = json.dumps(parsed_json, indent=2, ensure_ascii=False)
+            pretty = pretty_json_verbatim(content)
             pretty_lines = pretty.split("\n")
             if len(pretty_lines) > n_lines:
                 digest_text = pretty
@@ -92,20 +91,25 @@ class _Record:
     items: list[tuple[str, str]] = field(default_factory=list)
     ts: float | None = None
     usage: dict[str, Any] | None = None
-    # True when this record marks an API request boundary (Antigravity model steps).
-    step_boundary: bool = False
+    # True for Antigravity model steps, which report no cache writes (thrash is not measurable).
+    antigravity: bool = False
     model: str | None = None
     compaction_boundary: bool = False
 
 
-_COMPACTION_MARKERS = ("<context_summary>", "</context_summary>", "[context_summary]", "compact_boundary")
+_COMPACTION_MARKERS = ("<context_summary>", "[context_summary]")
 
 
-def _has_compaction_marker(text: str) -> bool:
-    if not text:
-        return False
-    low = text.lower()
-    return any(m in low for m in _COMPACTION_MARKERS)
+def _has_compaction_marker(items: list[tuple[str, str]]) -> bool:
+    """True when a record IS a compaction summary, not when it merely mentions one.
+
+    Reading a file or log that contains the marker used to reset the replay count. A summary is
+    written into the conversation as a message that starts with the tag.
+    """
+    return any(
+        not label.startswith(("tool_result:", "tool_use:")) and txt.lstrip().lower().startswith(_COMPACTION_MARKERS)
+        for label, txt in items
+    )
 
 
 def _clean_model_name(raw: Any) -> str | None:
@@ -366,7 +370,7 @@ def _normalize_antigravity_entry(entry: dict[str, Any]) -> _Record | None:
             "cache_creation_input_tokens": 0,
         }
         model = _clean_model_name(entry.get("model") or entry.get("model_id"))
-        return _Record(role="assistant", items=items, ts=ts, usage=usage, step_boundary=True, model=model)
+        return _Record(role="assistant", items=items, ts=ts, usage=usage, antigravity=True, model=model)
 
     if source == "USER_EXPLICIT" or etype == "USER_INPUT":
         content = entry.get("content")
@@ -398,6 +402,7 @@ def _records_from_jsonl(path: Path) -> tuple[list[_Record], bool]:
     seen_msg_ids: set[str] = set()
     saw_antigravity = False
     codex_model: str | None = None
+    codex_total: Any = None
     with path.open("r", encoding="utf-8", errors="replace") as fh:
         for raw_line in fh:
             raw_line = raw_line.strip()
@@ -426,6 +431,12 @@ def _records_from_jsonl(path: Path) -> tuple[list[_Record], bool]:
                     codex_model = cm
                 continue
             if isinstance(codex_payload, dict) and entry.get("type") in ("response_item", "event_msg"):
+                info = codex_payload.get("info")
+                total = info.get("total_token_usage") if isinstance(info, dict) else None
+                if total is not None:
+                    if total == codex_total:
+                        continue  # Codex repeats the event on rate-limit updates; no new request
+                    codex_total = total
                 codex = _normalize_codex_entry(entry, tool_names)
                 if codex is not None:
                     if codex.model is None and codex_model:
@@ -450,7 +461,7 @@ def _records_from_jsonl(path: Path) -> tuple[list[_Record], bool]:
             role, items, usage, model = claude
             if not items and not usage:
                 continue
-            is_compact = any(_has_compaction_marker(txt) for _, txt in items)
+            is_compact = _has_compaction_marker(items)
             records.append(
                 _Record(
                     role=role,
@@ -558,7 +569,7 @@ def _records_from_hermes_db_with_usage(path: Path) -> list[tuple[str, list[_Reco
                             items.append((f"tool_use:{name}", _stringify(args)))
             if not items:
                 continue
-            is_compact = any(_has_compaction_marker(txt) for _, txt in items)
+            is_compact = _has_compaction_marker(items)
             sessions.setdefault(sid, []).append(
                 _Record(
                     role=role,
@@ -654,15 +665,34 @@ def _load_sessions(path: Path) -> list[tuple[str, list[_Record]]]:
     return [(label, recs) for label, recs, _ in _load_sessions_with_usage(path)]
 
 
+def _reported_prefix(rec: _Record) -> int:
+    """Server-reported prompt size of the request behind this record, or 0."""
+    if not rec.usage:
+        return 0
+    return sum(
+        _as_int(rec.usage.get(key))
+        for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    )
+
+
 def _build_turns(records: list[_Record], ttl_s: float) -> tuple[list[_Turn], int, int, int]:
-    """Fold normalized records into API-request turns plus cache accounting."""
+    """Fold normalized records into one turn per API request, plus cache accounting.
+
+    A transcript line is not an API request. Counting each `tool_result` line as one billed a
+    request with four parallel tool calls four times; counting only user messages billed a
+    30-step agent loop once. Two rules cover every format:
+
+    * The assistant reported token usage (Claude Code, Codex, Antigravity): each report is one
+      request, and everything collected since the previous report is what it added to the prompt.
+    * No usage (Hermes, generic JSONL): a user message is a request, and so is every assistant
+      record that follows tool results, because those had to be sent back to the model first.
+    """
     turns: list[_Turn] = []
     pending: list[tuple[str, str]] = []
-    pending_prefix = 0
+    pending_tools = False  # `pending` holds tool results no request has carried yet
+    pending_user = False  # ... or a user message
     pending_compaction = False
-    # Sessions that expose API step boundaries (Antigravity) close a turn per request;
-    # user-message formats (Claude Code, Codex, Hermes) close a turn per new user input.
-    step_mode = any(rec.step_boundary for rec in records)
+    has_usage = any(rec.role == "assistant" and _reported_prefix(rec) > 0 for rec in records)
     thrash = 0
     cache_writes = 0
     cache_reads = 0
@@ -670,86 +700,53 @@ def _build_turns(records: list[_Record], ttl_s: float) -> tuple[list[_Turn], int
     last_ts: float | None = None
     prev_input_est = 0
 
+    def close_turn(ts: float | None, prefix: int) -> None:
+        nonlocal pending, pending_tools, pending_user, pending_compaction
+        turns.append(_Turn(ts=ts, items=pending, reported_prefix=prefix, compaction_boundary=pending_compaction))
+        pending = []
+        pending_tools = pending_user = pending_compaction = False
+
     for rec in records:
         if rec.ts is not None:
             last_ts = rec.ts
-        reported_prefix = 0
+        prefix = _reported_prefix(rec)
         if rec.usage:
             cw = _as_int(rec.usage.get("cache_creation_input_tokens"))
             cr = _as_int(rec.usage.get("cache_read_input_tokens"))
             cache_writes += cw
             cache_reads += cr
-            # Server-reported prompt size for THIS request: the only non-guessed
-            # number for "how big was the prefix". Used as the billing baseline.
-            reported_prefix = _as_int(rec.usage.get("input_tokens")) + cw + cr
             if prev_ts is not None and rec.ts is not None and (rec.ts - prev_ts) < ttl_s:
                 if prev_input_est > 2000 and cw > 1500 and cr < prev_input_est * 0.5:
                     thrash += 1
-            if reported_prefix > 0:
-                prev_input_est = reported_prefix
+            if prefix > 0:
+                prev_input_est = prefix
             if rec.ts is not None:
                 prev_ts = rec.ts
 
         if rec.compaction_boundary:
             pending_compaction = True
 
-        # Antigravity step: the accumulated material IS this request's prompt, and the
-        # step's own output becomes prefix material for the next request.
-        if rec.step_boundary and reported_prefix > 0:
-            turns.append(
-                _Turn(
-                    ts=rec.ts,
-                    items=pending,
-                    reported_prefix=reported_prefix,
-                    compaction_boundary=pending_compaction,
-                )
-            )
-            pending = list(rec.items)
-            pending_prefix = 0
-            pending_compaction = False
-            continue
-
-        if step_mode and not rec.step_boundary:
-            pending.extend(rec.items)
-            pending_prefix = max(pending_prefix, reported_prefix)
-            continue
-
-        if rec.role in ("assistant", "system"):
-            pending.extend(rec.items)
-            # Claude Code puts usage on the assistant entry, so its provider-reported
-            # prefix has to travel to the next user turn; dropping it made the
-            # "trust the reported prefix" branch never fire for that format.
-            pending_prefix = max(pending_prefix, reported_prefix)
-            continue
-        if rec.role == "tool":
+        if rec.role == "assistant":
+            # What was collected so far is this request's prompt. The assistant's own output is
+            # sent back only with the next one.
+            if prefix > 0 or (not has_usage and pending_tools):
+                close_turn(rec.ts, prefix)
             pending.extend(rec.items)
             continue
 
-        # role == "user": a transcript line is not an API request, this one is.
-        merged = pending + rec.items
-        if not merged and not rec.usage:
-            continue
-        turns.append(
-            _Turn(
-                ts=rec.ts,
-                items=merged,
-                reported_prefix=max(reported_prefix, pending_prefix),
-                compaction_boundary=pending_compaction,
-            )
-        )
-        pending = []
-        pending_prefix = 0
-        pending_compaction = False
+        pending.extend(rec.items)
+        if rec.role == "tool" or (rec.items and all(lb.startswith("tool_result:") for lb, _ in rec.items)):
+            pending_tools = True
+        elif rec.role == "user":
+            pending_user = True
+        # Formats that attach usage to the user record, or have none at all.
+        if rec.role == "user" and (prefix > 0 or (pending_user and not has_usage)):
+            close_turn(rec.ts, prefix)
 
-    if pending or pending_prefix > 0:
-        turns.append(
-            _Turn(
-                ts=last_ts,
-                items=pending,
-                reported_prefix=pending_prefix,
-                compaction_boundary=pending_compaction,
-            )
-        )
+    # A last question or tool result without a recorded answer was still sent. A final assistant
+    # message was not: nothing followed it.
+    if pending_tools or pending_user:
+        close_turn(last_ts, 0)
 
     return turns, thrash, cache_writes, cache_reads
 
@@ -910,7 +907,7 @@ def audit_transcripts(
     fold_cache: dict[tuple[str, str], int] = {}
 
     for session_label, records, session_usage in loaded_sessions:
-        is_antigravity = any(rec.step_boundary for rec in records) or session_label.endswith(".antigravity")
+        is_antigravity = any(rec.antigravity for rec in records) or session_label.endswith(".antigravity")
         turns, thrash, cw, cr = _build_turns(records, ttl_s)
         if is_antigravity:
             any_antigravity_session = True
