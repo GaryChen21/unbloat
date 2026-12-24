@@ -7,7 +7,9 @@ import re
 from typing import Any
 
 _BPE_PIECE_RE = re.compile(
-    r"""'(?:s|t|re|ve|m|ll|d)\b|[A-Za-z_][a-z]{0,9}|[A-Z]{1,6}[a-z]{0,8}|[0-9]{1,3}|[^\sA-Za-z0-9]|\s+"""
+    # A whole upper-case word (`ERROR`, `MAX_RETRIES`) is a few tokens. It must come first, or the
+    # next alternative takes it letter by letter. Upper-case runs inside base64 are left to that.
+    r"""'(?:s|t|re|ve|m|ll|d)\b|(?<![A-Za-z0-9])[A-Z]{2,}(?![a-z0-9])|[A-Za-z_][a-z]{0,9}|[0-9]{1,3}|[^\sA-Za-z0-9]|\s+"""
 )
 
 # Empirical multipliers relative to OpenAI o200k_base (directional estimates, ~+/-5-10%).
@@ -86,7 +88,7 @@ def count_tokens(text: str, encoding_name: str = "o200k_base", provider: str | N
                     base += max(1, (len(p) + 3) // 4)
             else:
                 # Multi-byte UTF-8 characters split more finely in byte-level BPE.
-                b_len = len(p.encode("utf-8"))
+                b_len = len(p.encode("utf-8", errors="replace"))
                 base += 1 if b_len <= 8 else (b_len + 5) // 6
         base = max(1, base)
     mult = provider_multiplier(provider)

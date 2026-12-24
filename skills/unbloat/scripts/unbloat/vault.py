@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import bisect
 import difflib
 import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+import unicodedata
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,7 +25,7 @@ try:
 except ImportError:  # pragma: no cover - Python 3.10 fallback
     import sre_parse as _re_parser  # type: ignore[no-redef]
 
-from .parser import build_structural_digest
+from .parser import build_structural_digest, pretty_json_verbatim
 from .tokenizer import count_tokens, tokenizer_backend
 
 # Guard rails. These exist because a "lossless" tool that silently corrupts or
@@ -32,6 +36,10 @@ MAX_UNFOLD_LINE_CHARS = 4000          # cap single ultra-long line unless char_s
 MAX_SEARCH_LINE_CHARS = 360           # window around match on ultra-long single lines
 MAX_REGEX_LINE_CHARS = 65536          # fall back to literal search on lines > 64 KiB
 MAX_SEARCH_SECONDS = 2.0              # ReDoS / pathological-regex wall clock
+MAX_INPROCESS_REGEX_STEPS = 2 * 10**8    # worst-case steps one line may cost before the scan is isolated
+MAX_DIFF_CELLS = 4_000_000            # largest `len(a) * len(b)` handed to difflib in one call
+MAX_DIFF_PAIRS = 400_000              # largest number of equal line pairs handed to difflib in one call
+HANDOFF_MAX_SLOTS = 30                # vault index entries listed in a handoff capsule
 DEFAULT_MAX_VAULT_BYTES = 50 * 1024 * 1024  # auto-prune threshold (50 MiB; 0 disables)
 DEFAULT_FOCUS_MAX_LINES = 40          # bounded inline snippet for single-shot focus folding
 
@@ -117,6 +125,13 @@ def resolve_vault_dir(
     return _default_user_vault_dir()
 
 
+_REPEAT_OPS = {
+    getattr(_re_parser, name)
+    for name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT")  # the last one is 3.11+
+    if hasattr(_re_parser, name)
+}
+
+
 def _has_nested_quantifier(pattern: str) -> bool:
     """Inspect regex AST via `re._parser`/`sre_parse` for nested repeats or repeated branches.
 
@@ -128,10 +143,7 @@ def _has_nested_quantifier(pattern: str) -> bool:
     except re.error:
         return False
 
-    repeat_ops = {_re_parser.MAX_REPEAT, _re_parser.MIN_REPEAT}
-    possessive = getattr(_re_parser, "POSSESSIVE_REPEAT", None)
-    if possessive is not None:
-        repeat_ops.add(possessive)
+    repeat_ops = _REPEAT_OPS
     atomic_op = getattr(_re_parser, "ATOMIC_GROUP", None)
 
     def _walk(subpat: Any, in_repeat: bool) -> bool:
@@ -162,6 +174,202 @@ def _has_nested_quantifier(pattern: str) -> bool:
 
     return _walk(parsed, False)
 
+
+def _backtracking_degree(pattern: str) -> int:
+    """Count the open-ended repeats that can backtrack against each other.
+
+    With nested quantifiers already rejected, matching a line of n characters costs at most
+    about n ** (degree + 1) steps: one factor per open-ended repeat, one for the start offset.
+    """
+    try:
+        parsed = _re_parser.parse(pattern)
+    except re.error:
+        return 0
+
+    def _walk(node: Any) -> int:
+        if isinstance(node, _re_parser.SubPattern):
+            total = 0
+            for op, av in node:
+                if op in _REPEAT_OPS:
+                    low, high, inner = av
+                    total += (1 if high == _re_parser.MAXREPEAT or high - low > 16 else 0) + _walk(inner)
+                else:
+                    total += _walk(av)
+            return total
+        if isinstance(node, (list, tuple)):
+            return sum(_walk(item) for item in node)
+        return 0
+
+    return _walk(parsed)
+
+
+# Runs in a separate interpreter: `re` cannot be interrupted from Python, so killing the process
+# is the only way to stop a match that has started. Hits are flushed one by one, which keeps the
+# results found before the deadline.
+_SEARCH_WORKER = """
+import json, re, sys
+job = json.loads(sys.stdin.buffer.read())
+pattern = re.compile(job["pattern"], re.IGNORECASE)
+for index, text in job["lines"]:
+    found = pattern.search(text)
+    if found:
+        sys.stdout.write("%d %d\\n" % (index, found.start()))
+        sys.stdout.flush()
+sys.stdout.write("done\\n")
+"""
+
+
+def _search_in_worker(pattern: str, lines: list[tuple[int, str]], timeout: float) -> tuple[dict[int, int], bool] | None:
+    """Run `pattern` over `(index, text)` pairs in a killable process.
+
+    Returns `({index: match_start}, timed_out)`, or `None` when no worker could be started.
+    """
+    if not sys.executable or getattr(sys, "frozen", False):
+        return None
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", _SEARCH_WORKER],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+        )
+    except OSError:
+        return None
+    payload = json.dumps({"pattern": pattern, "lines": lines}).encode("ascii")
+    timed_out = False
+    try:
+        out, _ = proc.communicate(payload, timeout=max(0.05, timeout))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        proc.kill()
+        out, _ = proc.communicate()
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    rows = out.decode("ascii", errors="replace").splitlines()
+    if not timed_out and (not rows or rows[-1] != "done"):
+        return None
+    hits: dict[int, int] = {}
+    for row in rows:
+        parts = row.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            hits[int(parts[0])] = int(parts[1])
+    return hits, timed_out
+
+
+def _lis_anchors(pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Longest run of `(i, j)` pairs (sorted by i) whose j values also increase."""
+    tails: list[int] = []
+    tail_pos: list[int] = []
+    prev = [-1] * len(pairs)
+    for pos, (_, j) in enumerate(pairs):
+        k = bisect.bisect_left(tails, j)
+        if k:
+            prev[pos] = tail_pos[k - 1]
+        if k == len(tails):
+            tails.append(j)
+            tail_pos.append(pos)
+        else:
+            tails[k] = j
+            tail_pos[k] = pos
+    out: list[tuple[int, int]] = []
+    pos = tail_pos[-1] if tail_pos else -1
+    while pos >= 0:
+        out.append(pairs[pos])
+        pos = prev[pos]
+    return out[::-1]
+
+
+def _unique_pairs(a: list[str], b: list[str], span: tuple[int, int, int, int], run: int) -> list[tuple[int, int]]:
+    """Positions `(i, j)` where the same `run` lines start and occur exactly once on each side."""
+    alo, ahi, blo, bhi = span
+
+    def positions(lines: list[str], lo: int, hi: int) -> dict[Any, int]:
+        seen: dict[Any, int] = {}
+        for pos in range(lo, hi - run + 1):
+            key = lines[pos] if run == 1 else tuple(lines[pos : pos + run])
+            seen[key] = -1 if key in seen else pos
+        return seen
+
+    right = positions(b, blo, bhi)
+    pairs = [(i, right.get(key, -1)) for key, i in positions(a, alo, ahi).items() if i >= 0]
+    return sorted(pair for pair in pairs if pair[1] >= 0)
+
+
+def _diff_blocks(a: list[str], b: list[str]) -> list[tuple[int, int, int]]:
+    """Matching `(i, j, size)` blocks of two line lists, in bounded time.
+
+    `difflib` compares small inputs exactly as before. On large ones it is quadratic (30 s for a
+    40,000-line log), so those are split at lines that are unique on both sides (patience diff)
+    and only the gaps between anchors go to difflib. Repetitive logs have few unique lines, so
+    runs of 4 and 16 lines are tried as anchors too. A gap that is still too large and has no
+    anchor counts as changed; that can overstate a change but never hides one.
+    """
+    blocks: list[tuple[int, int, int]] = []
+    stack = [(0, len(a), 0, len(b), 0)]
+    while stack:
+        alo, ahi, blo, bhi, depth = stack.pop()
+        if alo >= ahi or blo >= bhi:
+            continue
+        cells = (ahi - alo) * (bhi - blo)
+        if cells <= (MAX_DIFF_CELLS if depth == 0 else MAX_DIFF_CELLS // 16):
+            left = Counter(a[alo:ahi])
+            right = Counter(b[blo:bhi])
+            if sum(n * right[ln] for ln, n in left.items() if ln in right) <= MAX_DIFF_PAIRS:
+                sm = difflib.SequenceMatcher(None, a[alo:ahi], b[blo:bhi], autojunk=False)
+                blocks.extend((alo + i, blo + j, n) for i, j, n in sm.get_matching_blocks() if n)
+                continue
+        head = 0
+        while alo + head < ahi and blo + head < bhi and a[alo + head] == b[blo + head]:
+            head += 1
+        if head:
+            blocks.append((alo, blo, head))
+            alo, blo = alo + head, blo + head
+        tail = 0
+        while ahi - tail > alo and bhi - tail > blo and a[ahi - tail - 1] == b[bhi - tail - 1]:
+            tail += 1
+        if tail:
+            ahi, bhi = ahi - tail, bhi - tail
+            blocks.append((ahi, bhi, tail))
+        if alo >= ahi or blo >= bhi or depth >= 12:
+            continue
+        anchors: list[tuple[int, int]] = []
+        for run in (1, 4, 16):
+            anchors = _lis_anchors(_unique_pairs(a, b, (alo, ahi, blo, bhi), run))
+            if anchors:
+                break
+        if not anchors:
+            continue
+        pi, pj = alo, blo
+        for i, j in anchors:
+            blocks.append((i, j, 1))
+            stack.append((pi, i, pj, j, depth + 1))
+            pi, pj = i + 1, j + 1
+        stack.append((pi, ahi, pj, bhi, depth + 1))
+    blocks.sort()
+    return blocks
+
+
+def _diff_opcodes(a: list[str], b: list[str]) -> Iterator[tuple[str, int, int, int, int]]:
+    """Yield difflib-style opcodes from `_diff_blocks`."""
+    i = j = 0
+    run: tuple[int, int, int] | None = None
+    for bi, bj, size in [*_diff_blocks(a, b), (len(a), len(b), 0)]:
+        if run is not None and size and run[0] + run[2] == bi and run[1] + run[2] == bj:
+            run = (run[0], run[1], run[2] + size)
+            continue
+        if run is not None:
+            yield "equal", run[0], run[0] + run[2], run[1], run[1] + run[2]
+            i, j = run[0] + run[2], run[1] + run[2]
+        if i < bi or j < bj:
+            yield ("replace" if i < bi and j < bj else "delete" if i < bi else "insert"), i, bi, j, bj
+            i, j = bi, bj
+        run = (bi, bj, size) if size else None
+
+
 _SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("PEM_KEY", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")),
     ("ANTHROPIC_KEY", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}\b")),
@@ -170,7 +378,11 @@ _SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("PYPI_TOKEN", re.compile(r"\bpypi-[A-Za-z0-9_\-]{20,}\b")),
     ("AWS_ACCESS_KEY", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("SLACK_TOKEN", re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{16,}\b")),
-    ("BEARER_TOKEN", re.compile(r"(?i)(Authorization\s*[:=]\s*Bearer\s+)[A-Za-z0-9._\-]{20,}")),
+    # The key and value may be quoted (JSON, Python dict, or JSON escaped inside a string), and
+    # a token uses the full RFC 6750 alphabet: stopping at `/`, `+` or `=` left its tail behind.
+    ("BEARER_TOKEN", re.compile(
+        r"""(?i)(Authorization(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?Bearer\s+)(?:[A-Za-z0-9._~+/\-]|\\/){20,}=*"""
+    )),
 ]
 
 
@@ -188,6 +400,84 @@ def redact_secrets_text(text: str) -> tuple[str, int]:
             out, n = pat.subn(f"[REDACTED:{kind}]", out)
         total += n
     return out, total
+
+
+def dumps_utf8_safe(obj: Any, indent: int | None = None) -> str:
+    """`json.dumps` that keeps readable UTF-8 but can always be encoded.
+
+    A lone surrogate (half an emoji cut by some other tool) is legal inside a JSON string and
+    illegal in UTF-8. Escaping the document in that case keeps the exact text and avoids a
+    UnicodeEncodeError on the way to disk or to an MCP client.
+    """
+    text = json.dumps(obj, ensure_ascii=False, indent=indent)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return json.dumps(obj, indent=indent)
+    return text
+
+
+def _slugify(name: str, default: str) -> str:
+    """Turn a board/branch name into a filename without merging different names.
+
+    Letters of every script are kept: replacing them with `-` mapped each Chinese, Arabic or
+    Cyrillic name to the same `default`/`exp` file, so one board overwrote another. When a
+    symbol that carries meaning (an emoji, say) still has to be dropped, a short hash of the
+    original name keeps the result unique.
+    """
+    norm = unicodedata.normalize("NFC", str(name).strip())
+    if not norm:
+        return default
+    kept: list[str] = []
+    lossy = False
+    for ch in norm:
+        category = unicodedata.category(ch)
+        if ch.isalnum() or ch in "_-" or category[0] == "M":
+            kept.append(ch)
+        else:
+            kept.append(" ")
+            lossy = lossy or (ord(ch) > 127 and category[0] not in "PZ")
+    slug = re.sub(r" +", "-", "".join(kept)).strip("-").lower()
+    too_long = len(slug.encode("utf-8")) > 180
+    if slug and not lossy and not too_long:
+        return slug
+    digest = hashlib.sha256(norm.encode("utf-8", errors="surrogatepass")).hexdigest()[:8]
+    if too_long:
+        slug = slug.encode("utf-8")[:160].decode("utf-8", errors="ignore").rstrip("-")
+    return f"{slug or default}-{digest}"
+
+
+def _hunk_range(start: int, stop: int) -> str:
+    """Format a 0-based line range the way unified diff headers do."""
+    length = stop - start
+    return str(start + 1) if length == 1 else f"{start + 1 if length else start},{length}"
+
+
+def _unified_body(old: str, new: str) -> tuple[list[str], int, int]:
+    """Return `(diff_lines, added, removed)` of a unified diff without its file header.
+
+    Built here instead of filtering `---`/`+++` lines out of `difflib.unified_diff`: deleting the
+    SQL comment `-- x` is rendered as `--- x`, so the filter dropped real changes.
+    """
+    a, b = old.splitlines(), new.splitlines()
+    matcher = difflib.SequenceMatcher(None, [], [])
+    matcher.opcodes = list(_diff_opcodes(a, b))
+    body: list[str] = []
+    added = removed = 0
+    for group in matcher.get_grouped_opcodes(1):
+        (_, i1, _, j1, _), (_, _, i2, _, j2) = group[0], group[-1]
+        body.append(f"@@ -{_hunk_range(i1, i2)} +{_hunk_range(j1, j2)} @@")
+        for tag, lo, hi, new_lo, new_hi in group:
+            if tag == "equal":
+                body.extend(f" {ln}" for ln in a[lo:hi])
+                continue
+            body.extend(f"-{ln}" for ln in a[lo:hi])
+            body.extend(f"+{ln}" for ln in b[new_lo:new_hi])
+            removed += hi - lo
+            added += new_hi - new_lo
+    return body, added, removed
+
+
 BOARD_SNAPSHOT_KEEP = 3               # retain last N prior board generations for delta views
 SLOT_ID_RE = re.compile(r"^s_[0-9a-f]{8,64}$")
 
@@ -289,6 +579,9 @@ class UnbloatVault:
             except OSError:
                 pass
             raise
+
+    def _atomic_write_json(self, path: Path, obj: Any, indent: int | None = None) -> None:
+        self._atomic_write(path, dumps_utf8_safe(obj, indent=indent))
 
     @contextmanager
     def _write_lock(self, timeout: float = 10.0) -> Iterator[None]:
@@ -452,14 +745,15 @@ class UnbloatVault:
         outline: content addressing already knows the old body, so the digest only has to
         describe what changed and point at the spans that did not.
         """
-        sm = difflib.SequenceMatcher(None, prev_lines, new_lines, autojunk=False)
         changed = 0
         unchanged = 0
+        n_spans = 0
         spans: list[str] = []
-        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        for tag, i1, i2, j1, j2 in _diff_opcodes(prev_lines, new_lines):
             if tag == "equal":
                 unchanged += i2 - i1
                 continue
+            n_spans += 1
             added = j2 - j1      # lines present in the NEW text
             removed = i2 - i1    # lines that existed only in the PREVIOUS text
             changed += added + removed
@@ -479,6 +773,8 @@ class UnbloatVault:
         head = (
             f"Changed vs `{prev_slot}` ({changed} line edits, {unchanged} unchanged):"
         )
+        if n_spans > len(spans):
+            spans.append(f"  ... (+{n_spans - len(spans)} more changed spans not listed)")
         return "\n".join([head, *spans]), changed, unchanged
 
     @staticmethod
@@ -525,6 +821,50 @@ class UnbloatVault:
         return fp.read_bytes().decode("utf-8", errors="replace"), fp
 
     @staticmethod
+    def _scan_lines(lines: list[str], query: str, pattern: re.Pattern[str]) -> tuple[dict[int, int], bool]:
+        """Find the first match on every line within MAX_SEARCH_SECONDS.
+
+        Returns `({line_index: match_start}, timed_out)`. Checking the clock between lines cannot
+        interrupt a match in progress, and `.*a.*b` on one 16 KB line runs for minutes. When the
+        worst case of any line is that expensive, the scan moves to a process that can be killed.
+        """
+        started = time.monotonic()
+        query_lower = query.lower()
+        keep_cr = "\r" in query or "\\r" in query
+        exponent = _backtracking_degree(pattern.pattern) + 1
+        hits: dict[int, int] = {}
+        regex_lines: list[tuple[int, str]] = []
+        for i, ln in enumerate(lines):
+            # Drop the '\r' of a CRLF line so `ERROR$` matches it.
+            shown = ln if keep_cr else UnbloatVault._display_line(ln)
+            if len(shown) > MAX_REGEX_LINE_CHARS:
+                pos = shown.lower().find(query_lower)
+                if pos >= 0:
+                    hits[i] = pos
+            else:
+                regex_lines.append((i, shown))
+
+        longest = max((len(ln) for _, ln in regex_lines), default=0)
+        if exponent > 1 and longest**exponent > MAX_INPROCESS_REGEX_STEPS:
+            budget = MAX_SEARCH_SECONDS - (time.monotonic() - started)
+            outcome = _search_in_worker(pattern.pattern, regex_lines, budget)
+            if outcome is not None:
+                hits.update(outcome[0])
+                return hits, outcome[1]
+            # No interpreter to isolate the match in: search the costly lines literally.
+            pos_by_line = {i: ln.lower().find(query_lower) for i, ln in regex_lines if len(ln) ** exponent > MAX_INPROCESS_REGEX_STEPS}
+            hits.update({i: pos for i, pos in pos_by_line.items() if pos >= 0})
+            regex_lines = [(i, ln) for i, ln in regex_lines if i not in pos_by_line]
+
+        for i, ln in regex_lines:
+            found = pattern.search(ln)
+            if found:
+                hits[i] = found.start()
+            if time.monotonic() - started > MAX_SEARCH_SECONDS:
+                return hits, True
+        return hits, False
+
+    @staticmethod
     def _match_windows(
         lines: list[str],
         query: str,
@@ -547,20 +887,10 @@ class UnbloatVault:
         except re.error:
             pattern = re.compile(re.escape(query), re.IGNORECASE)
 
-        query_lower = query.lower()
-        hit_indices: list[int] = []
-        timed_out = False
-        started = time.monotonic()
-        for i, ln in enumerate(lines):
-            if len(ln) > MAX_REGEX_LINE_CHARS:
-                matched = query_lower in ln.lower()
-            else:
-                matched = bool(pattern.search(ln))
-            if matched:
-                hit_indices.append(i)
-            if ((i & 0x7) == 0x7 or len(ln) > 2048) and time.monotonic() - started > MAX_SEARCH_SECONDS:
-                timed_out = True
-                break
+        # line index -> offset of the first match. Rendering reuses it instead of matching again,
+        # so a context line that was never scanned cannot stall the reply after the deadline.
+        hits, timed_out = UnbloatVault._scan_lines(lines, query, pattern)
+        hit_indices = sorted(hits)
 
         if not hit_indices:
             return hit_indices, [], timed_out, False
@@ -588,12 +918,7 @@ class UnbloatVault:
                     lines_capped = True
                     break
                 ln_raw = UnbloatVault._display_line(lines[k])
-                if len(ln_raw) > MAX_REGEX_LINE_CHARS:
-                    idx_pos = ln_raw.lower().find(query_lower)
-                    match_pos = idx_pos if idx_pos >= 0 else None
-                else:
-                    m = pattern.search(ln_raw)
-                    match_pos = m.start() if m else None
+                match_pos = hits.get(k)
                 if len(ln_raw) > MAX_SEARCH_LINE_CHARS:
                     if match_pos is not None:
                         c0 = max(0, match_pos - MAX_SEARCH_LINE_CHARS // 2)
@@ -605,7 +930,7 @@ class UnbloatVault:
                         ln_show = f"{ln_raw[:MAX_SEARCH_LINE_CHARS]}... [{len(ln_raw)} chars]"
                 else:
                     ln_show = ln_raw
-                chunk.append(f"{'>' if m else ' '}L{k + 1}: {ln_show}")
+                chunk.append(f"{' ' if match_pos is None else '>'}L{k + 1}: {ln_show}")
                 emitted += 1
             if chunk:
                 blocks.append("\n".join(chunk))
@@ -665,6 +990,9 @@ class UnbloatVault:
         redacted_count = 0
         if do_redact:
             content, redacted_count = redact_secrets_text(content)
+            # `unbloat run` uses the command line as the label, and labels are written to disk
+            # and echoed in every digest.
+            label, _ = redact_secrets_text(label)
 
         raw_tokens = count_tokens(content)
         raw_lines, has_trailing_newline = self._split_lines_exact(content)
@@ -696,18 +1024,16 @@ class UnbloatVault:
         n_lines = raw_n_lines
         if raw_n_lines <= 3 and content.lstrip().startswith(("{", "[")):
             try:
-                parsed_json = json.loads(content)
-                pretty = json.dumps(parsed_json, indent=2, ensure_ascii=False)
-                pretty_lines = pretty.split("\n")
+                pretty_lines = pretty_json_verbatim(content).split("\n")
                 if len(pretty_lines) > raw_n_lines:
                     minified_pretty = True
-                    digest_text = pretty
+                    digest_text = "\n".join(pretty_lines)
                     lines = pretty_lines
                     n_lines = len(lines)
             except Exception:
                 pass
 
-        sha = hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()
+        sha = hashlib.sha256(content.encode("utf-8", errors="surrogatepass")).hexdigest()
         slot_id = f"s_{sha[:12]}"
         slot_path = self.slots_dir / f"{slot_id}.json"
         dedup = slot_path.exists()
@@ -856,7 +1182,7 @@ class UnbloatVault:
                     record["raw_content"] = content
                 if redacted_count:
                     record["redacted_secrets"] = redacted_count
-                self._atomic_write(slot_path, json.dumps(record, ensure_ascii=False))
+                self._atomic_write_json(slot_path, record)
             else:
                 try:
                     os.utime(slot_path, None)
@@ -1099,6 +1425,7 @@ class UnbloatVault:
                         "content_type": data["content_type"],
                         "line_count": data["line_count"],
                         "raw_tokens": data["raw_tokens"],
+                        "last_used_at": p.stat().st_mtime,
                     }
                 )
             except Exception:
@@ -1165,13 +1492,19 @@ class UnbloatVault:
         """Apply a targeted text replacement to an existing whiteboard without re-sending the full draft."""
         if not old_text:
             raise ValueError("old_text must be non-empty for board patch.")
-        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip()).strip("-").lower() or "default"
+        slug = _slugify(name, "default")
         path = self.boards_dir / f"{slug}.json"
         if not path.exists():
             raise FileNotFoundError(f"Whiteboard '{name}' does not exist.")
         board = json.loads(path.read_text(encoding="utf-8"))
         current = str(board["current_content"])
         count = current.count(old_text)
+        if count == 0 and "\r\n" in current and "\n" in old_text and "\r" not in old_text:
+            # `board_get` output does not show the '\r' of a CRLF board, so a multi-line snippet
+            # copied from it can only match after adding them back.
+            old_text = old_text.replace("\n", "\r\n")
+            new_text = re.sub(r"\r?\n", "\r\n", new_text)
+            count = current.count(old_text)
         if count == 0:
             raise ValueError(f"old_text not found in whiteboard '{slug}'.")
         if count > 1 and not replace_all:
@@ -1202,8 +1535,9 @@ class UnbloatVault:
         """Store or update a single-version living artifact so old drafts don't stack in chat."""
         if self.redact_secrets:
             content, _ = redact_secrets_text(content)
+            note, _ = redact_secrets_text(note)
         now = timestamp if timestamp is not None else time.time()
-        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip()).strip("-").lower() or "default"
+        slug = _slugify(name, "default")
         path = self.boards_dir / f"{slug}.json"
         new_tokens = count_tokens(content)
 
@@ -1220,18 +1554,7 @@ class UnbloatVault:
             snapshots[str(prev_version)] = prev_content
             keep_keys = sorted(snapshots.keys(), key=int)[-BOARD_SNAPSHOT_KEEP:]
             snapshots = {k: snapshots[k] for k in keep_keys}
-            diff_lines = list(
-                difflib.unified_diff(
-                    prev_content.splitlines(),
-                    content.splitlines(),
-                    fromfile=f"v{version - 1}",
-                    tofile=f"v{version}",
-                    lineterm="",
-                    n=1,
-                )
-            )
-            added = sum(1 for ln in diff_lines if ln.startswith("+") and not ln.startswith("+++"))
-            removed = sum(1 for ln in diff_lines if ln.startswith("-") and not ln.startswith("---"))
+            _, added, removed = _unified_body(prev_content, content)
             delta_summary = f"+{added}/-{removed} lines vs v{version - 1}"
             avoided_tokens = 0 if content == prev_content else prev_tokens  # No savings on identical re-writes
             history = board.get("history", [])
@@ -1262,7 +1585,7 @@ class UnbloatVault:
             "snapshots": snapshots,
             "history": history[-15:],
         }
-        self._atomic_write(path, json.dumps(record, indent=2, ensure_ascii=False))
+        self._atomic_write_json(path, record, indent=2)
 
         receipt = (
             f"[UNBLOAT:BOARD {slug} v{version} | {record['line_count']} lines "
@@ -1285,7 +1608,7 @@ class UnbloatVault:
         }
 
     def board_get(self, name: str, since_version: int | None = None) -> str:
-        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip()).strip("-").lower() or "default"
+        slug = _slugify(name, "default")
         path = self.boards_dir / f"{slug}.json"
         if not path.exists():
             raise KeyError(f"Whiteboard '{slug}' not found.")
@@ -1325,18 +1648,7 @@ class UnbloatVault:
                 f"[UNBLOAT:BOARD {slug} v{current} | FULL STATE (delta available for {avail_str})]\n"
                 f"{board['current_content']}"
             )
-        diff_lines = [
-            ln
-            for ln in difflib.unified_diff(
-                base_content.splitlines(),
-                board["current_content"].splitlines(),
-                fromfile=f"v{since_version}",
-                tofile=f"v{current}",
-                lineterm="",
-                n=1,
-            )
-            if not ln.startswith(("---", "+++"))
-        ]
+        diff_lines, added, removed = _unified_body(base_content, board["current_content"])
         if not diff_lines:
             return f"[UNBLOAT:BOARD {slug} v{current} | no textual delta vs v{since_version}]"
         diff_text = "\n".join(diff_lines)
@@ -1345,8 +1657,6 @@ class UnbloatVault:
                 f"[UNBLOAT:BOARD {slug} v{current} (latest, full state smaller than delta) "
                 f"| {board['line_count']} lines]\n{board['current_content']}"
             )
-        added = sum(1 for ln in diff_lines if ln.startswith("+"))
-        removed = sum(1 for ln in diff_lines if ln.startswith("-"))
         return (
             f"[UNBLOAT:BOARD {slug} v{current} | DELTA v{since_version} -> v{current} "
             f"(+{added}/-{removed} lines vs v{since_version} | full latest: board_get {slug})]\n"
@@ -1383,7 +1693,9 @@ class UnbloatVault:
 
     def _branch_start_unlocked(self, name: str, goal: str, timestamp: float | None = None) -> str:
         now = timestamp if timestamp is not None else time.time()
-        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip()).strip("-").lower() or "exp"
+        if self.redact_secrets:
+            goal, _ = redact_secrets_text(goal)
+        slug = _slugify(name, "exp")
         path = self.branches_dir / f"{slug}.json"
         record = {
             "name": slug,
@@ -1394,7 +1706,7 @@ class UnbloatVault:
             "resolution": None,
             "archive_slot_id": None,
         }
-        self._atomic_write(path, json.dumps(record, indent=2, ensure_ascii=False))
+        self._atomic_write_json(path, record, indent=2)
         return f"[UNBLOAT:BRANCH {slug} STARTED | goal={goal}]"
 
     def branch_note(self, name: str, attempt: str, timestamp: float | None = None) -> str:
@@ -1406,14 +1718,14 @@ class UnbloatVault:
         now = timestamp if timestamp is not None else time.time()
         if self.redact_secrets:
             attempt, _ = redact_secrets_text(attempt)
-        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip()).strip("-").lower() or "exp"
+        slug = _slugify(name, "exp")
         path = self.branches_dir / f"{slug}.json"
         if not path.exists():
             self._branch_start_unlocked(slug, goal="ad-hoc exploration", timestamp=now)
         rec = json.loads(path.read_text(encoding="utf-8"))
         tok = count_tokens(attempt)
         rec["attempts"].append({"step": len(rec["attempts"]) + 1, "text": attempt, "tokens": tok, "at": now})
-        self._atomic_write(path, json.dumps(rec, indent=2, ensure_ascii=False))
+        self._atomic_write_json(path, rec, indent=2)
         return f"[UNBLOAT:BRANCH {slug} attempt #{len(rec['attempts'])} logged ({tok} tok quarantined)]"
 
     def branch_resolve(
@@ -1436,7 +1748,7 @@ class UnbloatVault:
         now = timestamp if timestamp is not None else time.time()
         if self.redact_secrets:
             conclusion, _ = redact_secrets_text(conclusion)
-        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip()).strip("-").lower() or "exp"
+        slug = _slugify(name, "exp")
         path = self.branches_dir / f"{slug}.json"
         if not path.exists():
             self._branch_start_unlocked(slug, goal="direct resolution", timestamp=now)
@@ -1450,7 +1762,7 @@ class UnbloatVault:
         archive_slot = None
         if attempts_blob.strip():
             # Archive raw dead-end attempts in vault without counting them twice as main-context ingest.
-            sha = hashlib.sha256(attempts_blob.encode("utf-8", errors="replace")).hexdigest()
+            sha = hashlib.sha256(attempts_blob.encode("utf-8", errors="surrogatepass")).hexdigest()
             # 12 hex chars, not 8: an 8-char prefix collides after ~77k blobs and the old code
             # silently reused whatever slot was already there, so a branch could restore
             # another branch's attempts.
@@ -1468,22 +1780,19 @@ class UnbloatVault:
                     )
             else:
                 lines, has_trailing_newline = self._split_lines_exact(attempts_blob)
-                self._atomic_write(
+                self._atomic_write_json(
                     slot_path,
-                    json.dumps(
-                        {
-                            "slot_id": archive_slot,
-                            "label": f"branch:{slug}:attempts",
-                            "sha256": sha,
-                            "content_type": "document",
-                            "created_at": now,
-                            "line_count": len(lines),
-                            "raw_tokens": attempts_tokens,
-                            "has_trailing_newline": has_trailing_newline,
-                            "lines": lines,
-                        },
-                        ensure_ascii=False,
-                    ),
+                    {
+                        "slot_id": archive_slot,
+                        "label": f"branch:{slug}:attempts",
+                        "sha256": sha,
+                        "content_type": "document",
+                        "created_at": now,
+                        "line_count": len(lines),
+                        "raw_tokens": attempts_tokens,
+                        "has_trailing_newline": has_trailing_newline,
+                        "lines": lines,
+                    },
                 )
 
         already_resolved = rec.get("status") == "resolved"
@@ -1491,7 +1800,7 @@ class UnbloatVault:
         rec["resolved_at"] = now
         rec["resolution"] = conclusion
         rec["archive_slot_id"] = archive_slot
-        self._atomic_write(path, json.dumps(rec, indent=2, ensure_ascii=False))
+        self._atomic_write_json(path, rec, indent=2)
 
         conclusion_tokens = count_tokens(conclusion)
         quarantined_net = 0 if already_resolved else max(0, attempts_tokens - conclusion_tokens)
@@ -1812,11 +2121,15 @@ class UnbloatVault:
 
         if slots:
             parts.append("\n[4. Lossless Vault Index (Unfold Any Line Span On Demand)]")
-            for s in slots[:30]:
+            # Slot files sort by content hash, which is random. Hand over the latest work first.
+            slots.sort(key=lambda s: s["last_used_at"], reverse=True)
+            for s in slots[:HANDOFF_MAX_SLOTS]:
                 parts.append(
                     f"- `{s['slot_id']}`: {s['label']} ({s['content_type']}, "
                     f"{s['line_count']} lines, {s['raw_tokens']} tok)"
                 )
+            if len(slots) > HANDOFF_MAX_SLOTS:
+                parts.append(f"- ... (+{len(slots) - HANDOFF_MAX_SLOTS} older slots still stored in {self.slots_dir})")
 
         parts.append("\n=== END UNBLOAT CAPSULE ===")
         return "\n".join(parts)
