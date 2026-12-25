@@ -128,27 +128,35 @@ def _run_captured(command: list[str] | str, timeout: float | None) -> tuple[int,
     deadline = None if timeout is None else time.monotonic() + timeout
     timed_out = False
     try:
-        for reader in readers:
-            # Short waits keep Ctrl+C responsive on Windows, where a blocking join ignores it.
-            while reader.is_alive() and (deadline is None or time.monotonic() < deadline):
-                reader.join(0.2 if deadline is None else max(0.0, min(0.2, deadline - time.monotonic())))
-            timed_out = timed_out or reader.is_alive()
-        if not timed_out:
-            try:
-                proc.wait(None if deadline is None else max(0.05, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                timed_out = True
-    except BaseException:
-        _kill_process_tree(proc)
-        raise
-    if timed_out:
-        _kill_process_tree(proc)
-        for reader in readers:
-            reader.join(1.0)
         try:
-            proc.wait(1.0)
-        except subprocess.TimeoutExpired:
-            pass
+            for reader in readers:
+                # Short waits keep Ctrl+C responsive on Windows, where a blocking join ignores it.
+                while reader.is_alive() and (deadline is None or time.monotonic() < deadline):
+                    reader.join(0.2 if deadline is None else max(0.0, min(0.2, deadline - time.monotonic())))
+                timed_out = timed_out or reader.is_alive()
+            if not timed_out:
+                try:
+                    proc.wait(None if deadline is None else max(0.05, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+        except BaseException:
+            _kill_process_tree(proc)
+            raise
+        if timed_out:
+            _kill_process_tree(proc)
+            for reader in readers:
+                reader.join(1.0)
+            try:
+                proc.wait(1.0)
+            except subprocess.TimeoutExpired:
+                pass
+    finally:
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
     return proc.returncode or 0, b"".join(chunks[0]), b"".join(chunks[1]), timed_out
 
 
@@ -179,12 +187,40 @@ def build_parser() -> argparse.ArgumentParser:
     p_fold.add_argument("--focus", default=None, help="Regex/keyword to inline matching verbatim snippets in one shot.")
     p_fold.add_argument("--focus-context", type=int, default=3, help="Context lines around each --focus match.")
     p_fold.add_argument("--redact", action="store_true", help="Mask common API keys/private keys before writing to vault.")
+    p_fold.add_argument(
+        "--preserve-field",
+        action="append",
+        dest="preserve_fields",
+        default=None,
+        help="Repeatable field name (JSON key or log key=value) whose full value is preserved verbatim.",
+    )
+    p_fold.add_argument(
+        "--preserve-pattern",
+        action="append",
+        dest="preserve_patterns",
+        default=None,
+        help="Repeatable regex pattern whose full matched values are preserved verbatim.",
+    )
 
     # run
     p_run = sub.add_parser("run", help="Run a command and automatically fold bulky stdout/stderr.")
     p_run.add_argument("--label", default=None, help="Optional label for command output.")
     p_run.add_argument("--focus", default=None, help="Regex/keyword to inline matching lines from command output.")
     p_run.add_argument("--redact", action="store_true", help="Mask common API keys/private keys before writing to vault.")
+    p_run.add_argument(
+        "--preserve-field",
+        action="append",
+        dest="preserve_fields",
+        default=None,
+        help="Repeatable field name (JSON key or log key=value) whose full value is preserved verbatim.",
+    )
+    p_run.add_argument(
+        "--preserve-pattern",
+        action="append",
+        dest="preserve_patterns",
+        default=None,
+        help="Repeatable regex pattern whose full matched values are preserved verbatim.",
+    )
     p_run.add_argument(
         "--timeout",
         type=float,
@@ -437,6 +473,8 @@ def _run(argv: list[str] | None = None) -> int:
                 focus=args.focus,
                 focus_context=args.focus_context,
                 redact_secrets=True if args.redact else None,
+                preserve_fields=args.preserve_fields,
+                preserve_patterns=args.preserve_patterns,
             )
         else:
             res = vault.fold_file(
@@ -446,6 +484,8 @@ def _run(argv: list[str] | None = None) -> int:
                 focus=args.focus,
                 focus_context=args.focus_context,
                 redact_secrets=True if args.redact else None,
+                preserve_fields=args.preserve_fields,
+                preserve_patterns=args.preserve_patterns,
             )
         _emit(res.rendered)
         return 0
@@ -476,7 +516,14 @@ def _run(argv: list[str] | None = None) -> int:
         label = args.label or f"cmd:{cmd_tokens[0]}"
         print(f"[exit={code}]")
         try:
-            res = vault.fold(content=combined, label=label, focus=args.focus, redact_secrets=True if args.redact else None)
+            res = vault.fold(
+                content=combined,
+                label=label,
+                focus=args.focus,
+                redact_secrets=True if args.redact else None,
+                preserve_fields=args.preserve_fields,
+                preserve_patterns=args.preserve_patterns,
+            )
         except ValueError as exc:
             # Folding is best-effort: a build that succeeded must not exit 1 because its
             # output was too large to fold. Fall back to a bounded tail.

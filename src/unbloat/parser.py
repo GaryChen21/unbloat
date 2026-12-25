@@ -372,10 +372,119 @@ def _detect_table_kind(text: str) -> str | None:
     return None
 
 
+def extract_preserved_fields(
+    text: str,
+    lines: list[str],
+    fields: list[str],
+    max_items: int = 32,
+    max_value_chars: int = 512,
+) -> list[str]:
+    """Extract requested field values verbatim (with `[L...]` anchors) from JSON or key=value logs.
+
+    Values up to `max_value_chars` are kept completely intact (never clipped by line-width caps).
+    """
+    wanted = [f.strip() for f in fields if isinstance(f, str) and f.strip()]
+    if not wanted:
+        return []
+    wanted_set = set(wanted)
+    seen: set[tuple[str, str]] = set()
+    hits: list[tuple[int | None, str, str]] = []
+    capped = False
+
+    def _fmt_val(v: Any) -> str:
+        if isinstance(v, str):
+            raw = v.replace("\r", "\\r").replace("\n", "\\n")
+        elif isinstance(v, (bool, int, float)) or v is None:
+            raw = json.dumps(v)
+        else:
+            raw = json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+        if len(raw) > max_value_chars:
+            return raw[:max_value_chars] + f"...({len(raw)} chars)"
+        return raw
+
+    parsed_json: Any = None
+    stripped = text.lstrip()
+    if stripped.startswith(("{", "[")):
+        try:
+            parsed_json = json.loads(text)
+        except Exception:
+            parsed_json = None
+
+    if isinstance(parsed_json, (dict, list)):
+        # Iterative walk over JSON tree (bounded to 20k nodes to stay fast on giant payloads)
+        stack: list[tuple[str, Any]] = [("", parsed_json)]
+        visited = 0
+        key_lines_cache: dict[str, int | None] = {}
+        while stack and visited < 20000:
+            prefix, node = stack.pop()
+            visited += 1
+            if isinstance(node, dict):
+                items = list(node.items())
+                for k, v in items:
+                    full_path = f"{prefix}.{k}" if prefix else k
+                    if k in wanted_set or full_path in wanted_set:
+                        disp_key = full_path if full_path in wanted_set else k
+                        val_str = _fmt_val(v)
+                        dedup_key = (disp_key, val_str)
+                        if dedup_key not in seen:
+                            if len(hits) >= max_items:
+                                capped = True
+                                break
+                            seen.add(dedup_key)
+                            anchor = _find_json_value_line(lines, v, k) if isinstance(v, (str, int, float)) and not isinstance(v, bool) else None
+                            if anchor is None:
+                                if k not in key_lines_cache:
+                                    key_lines_cache[k] = _find_json_key_lines(lines, [k]).get(k)
+                                anchor = key_lines_cache[k]
+                            hits.append((anchor, disp_key, val_str))
+                if capped:
+                    break
+                for k, v in reversed(items):
+                    if isinstance(v, (dict, list)):
+                        next_prefix = f"{prefix}.{k}" if prefix else k
+                        stack.append((next_prefix, v))
+            elif isinstance(node, list):
+                for item in reversed(node):
+                    if isinstance(item, (dict, list)):
+                        stack.append((prefix, item))
+    else:
+        # Log / structured text key=value or key: value extraction
+        alts = "|".join(re.escape(k) for k in sorted(wanted_set, key=len, reverse=True))
+        kv_re = re.compile(
+            rf'(?<![A-Za-z0-9_.-])(?:"({alts})"|({alts}))\s*[:=]\s*(?:"([^"\r\n]*)"|\'([^\'\r\n]*)\'|([^\s,;\]\)\}}]+))'
+        )
+        for idx, ln in enumerate(lines, start=1):
+            for m in kv_re.finditer(ln):
+                key = m.group(1) or m.group(2) or ""
+                val = m.group(3) if m.group(3) is not None else (m.group(4) if m.group(4) is not None else (m.group(5) or ""))
+                val_str = _fmt_val(val)
+                dedup_key = (key, val_str)
+                if dedup_key in seen:
+                    continue
+                if len(hits) >= max_items:
+                    capped = True
+                    break
+                seen.add(dedup_key)
+                hits.append((idx, key, val_str))
+            if capped:
+                break
+
+    if not hits:
+        return []
+    out = ["Preserved Fields:"]
+    for anchor, key, val_str in hits:
+        loc = f"[L{anchor}] " if anchor is not None else ""
+        out.append(f"  {loc}{key}={val_str}")
+    if capped:
+        out.append(f"  ... (capped at {max_items} preserved fields)")
+    return out
+
+
 def build_structural_digest(
     text: str,
     source_hint: str = "",
     max_outline_items: int = 28,
+    preserve_fields: list[str] | None = None,
 ) -> StructuralDigest:
     """Build a compact, line-indexed structural X-Ray digest of `text`."""
     lines = [_rstrip_cr(ln) for ln in _split_lines(text)]
@@ -400,6 +509,11 @@ def build_structural_digest(
         outline = _digest_pdf(text, lines, max_outline_items)
     else:
         outline = _digest_document(lines, max_outline_items)
+
+    if preserve_fields:
+        preserved = extract_preserved_fields(text, lines, preserve_fields)
+        if preserved:
+            outline = [*outline, *preserved]
 
     return StructuralDigest(
         content_type=ctype,

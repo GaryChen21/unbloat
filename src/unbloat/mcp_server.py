@@ -135,6 +135,16 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "focus_context": {"type": "integer", "default": 3},
                 "focus_max_lines": {"type": "integer", "default": 40},
                 "redact_secrets": {"type": "boolean", "description": "Mask API/private keys before vaulting."},
+                "preserve_fields": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional field names (JSON keys or log key=value) whose full values are preserved verbatim with line anchors.",
+                },
+                "preserve_patterns": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional regex patterns whose full matched values are preserved verbatim with line anchors.",
+                },
             },
         },
     },
@@ -341,6 +351,10 @@ class UnbloatMCPServer:
             focus_ctx = int(args.get("focus_context", 3))
             focus_max = int(args.get("focus_max_lines", 40))
             redact = args.get("redact_secrets")
+            raw_pfields = args.get("preserve_fields")
+            raw_ppats = args.get("preserve_patterns")
+            pfields = [str(x) for x in raw_pfields] if isinstance(raw_pfields, list) else None
+            ppats = [str(x) for x in raw_ppats] if isinstance(raw_ppats, list) else None
             file_path = args.get("path")
             if file_path is not None and str(file_path).strip():
                 safe_path = _validate_mcp_file_path(str(file_path))
@@ -352,6 +366,8 @@ class UnbloatMCPServer:
                     focus_context=focus_ctx,
                     focus_max_lines=focus_max,
                     redact_secrets=bool(redact) if redact is not None else None,
+                    preserve_fields=pfields,
+                    preserve_patterns=ppats,
                 )
             elif "content" in args:
                 res = self.vault.fold(
@@ -362,6 +378,8 @@ class UnbloatMCPServer:
                     focus_context=focus_ctx,
                     focus_max_lines=focus_max,
                     redact_secrets=bool(redact) if redact is not None else None,
+                    preserve_fields=pfields,
+                    preserve_patterns=ppats,
                 )
             else:
                 raise ValueError("Provide either `path` (preferred) or `content` to unbloat_fold.")

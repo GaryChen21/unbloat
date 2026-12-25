@@ -2857,5 +2857,101 @@ class TestUnbloatV099Features(unittest.TestCase):
         self.assertEqual(ledger["unfolds_count"], 24)
 
 
+class TestUnbloatV0910Features(unittest.TestCase):
+    """Regression tests for v0.9.10: preserve_fields, preserve_patterns, and _run_captured pipe cleanup."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_preserve_fields_json_nested_and_top_level_verbatim_with_anchors(self) -> None:
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+        tx_hash = "0x" + "a1b2c3d4" * 8  # 66 chars
+        contract = "0x" + "deadbeef" * 5  # 42 chars
+        payload = {
+            "status": "confirmed",
+            "txHash": tx_hash,
+            "receipt": {
+                "blockNumber": 21900123,
+                "contractAddress": contract,
+                "logs": [{"index": i, "topic": f"0x{i:064x}", "data": "0x" + "ff" * 40} for i in range(40)],
+            },
+        }
+        raw_json = json.dumps(payload, indent=2)
+        res = vault.fold(
+            content=raw_json,
+            label="tx_receipt.json",
+            preserve_fields=["txHash", "contractAddress"],
+        )
+        self.assertTrue(res.folded)
+        self.assertIn("Preserved Fields:", res.rendered)
+        self.assertIn(f"txHash={tx_hash}", res.rendered)
+        self.assertIn(f"contractAddress={contract}", res.rendered)
+        # Verify exact 1-based line anchors match the actual lines in the JSON
+        lines = raw_json.split("\n")
+        tx_line = next(i for i, ln in enumerate(lines, 1) if tx_hash in ln)
+        addr_line = next(i for i, ln in enumerate(lines, 1) if contract in ln)
+        self.assertIn(f"[L{tx_line}] txHash={tx_hash}", res.rendered)
+        self.assertIn(f"[L{addr_line}] contractAddress={contract}", res.rendered)
+
+    def test_preserve_patterns_long_log_lines_dedup_and_redos_rejection(self) -> None:
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+        tx_hash = "0x" + "12345678" * 8  # 66 chars
+        contract = "0x" + "abcdef01" * 5  # 42 chars
+        padding = "x" * 340
+        log_lines = [f"2026-12-25T10:00:{i%60:02d}Z INFO worker step={i} pad={padding}" for i in range(60)]
+        log_lines[10] = f"2026-12-25T10:00:10Z INFO settle pad={padding} tx={tx_hash} addr={contract} ok=true"
+        # Duplicate occurrence later in the log should be deduplicated
+        log_lines[35] = f"2026-12-25T10:00:35Z INFO confirm pad={padding} tx={tx_hash} addr={contract} done=true"
+        raw_log = "\n".join(log_lines)
+
+        res = vault.fold(
+            content=raw_log,
+            label="chain_worker.log",
+            preserve_patterns=[r"0x[0-9a-fA-F]{64}", r"0x[0-9a-fA-F]{40}"],
+        )
+        self.assertTrue(res.folded)
+        self.assertIn("Preserved Values:", res.rendered)
+        self.assertIn(f"[L11] {tx_hash}", res.rendered)
+        self.assertIn(f"[L11] {contract}", res.rendered)
+        # Deduped: tx_hash should appear only once in Preserved Values
+        preserved_section = res.rendered.split("Preserved Values:", 1)[1]
+        self.assertEqual(preserved_section.count(tx_hash), 1)
+        self.assertEqual(preserved_section.count(contract), 1)
+
+        # ReDoS nested-quantifier pattern must be cleanly rejected with ValueError
+        with self.assertRaises(ValueError):
+            vault.fold(content=raw_log, label="chain_worker.log", preserve_patterns=[r"(a+)+$"])
+
+    def test_default_fold_without_preserve_is_identical(self) -> None:
+        v1 = UnbloatVault(root_dir=self.root / ".unbloat_a")
+        v2 = UnbloatVault(root_dir=self.root / ".unbloat_b")
+        blob = "\n".join(f"2026-12-25T10:00:{i%60:02d}Z INFO worker step={i} status=ok" for i in range(120))
+        r1 = v1.fold(content=blob, label="app.log")
+        r2 = v2.fold(content=blob, label="app.log", preserve_fields=None, preserve_patterns=None)
+        self.assertEqual(r1.rendered, r2.rendered)
+        self.assertNotIn("Preserved Fields:", r1.rendered)
+        self.assertNotIn("Preserved Values:", r1.rendered)
+
+    def test_run_captured_timeout_emits_no_resource_warning(self) -> None:
+        import gc
+        import warnings
+        from unbloat.cli import _run_captured
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            _code, _out, _err, timed_out = _run_captured(
+                [sys.executable, "-c", "import time; time.sleep(10)"],
+                timeout=0.3,
+            )
+            gc.collect()
+        self.assertTrue(timed_out)
+        res_warnings = [w for w in caught if issubclass(w.category, ResourceWarning)]
+        self.assertEqual(res_warnings, [], f"Unexpected ResourceWarning(s): {res_warnings}")
+
+
 if __name__ == "__main__":
     unittest.main()

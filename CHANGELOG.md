@@ -1,8 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.9.10
 
-Bug fixes only. Regression tests are in `tests/test_bug_sweep.py`.
+- **Opt-in `preserve_fields` and `preserve_patterns` for verbatim value preservation.**
+  - `preserve_fields` (JSON top-level/nested keys and log `key=value` / `key: value` pairs) extracts requested values verbatim without line-width truncation, complete with `[L...]` line anchors, under a deduplicated `Preserved Fields:` digest section.
+  - `preserve_patterns` extracts verbatim regex matches (for example 66-char tx hashes or 42-char addresses even inside ultra-long log lines) with `[L...]` line anchors under `Preserved Values:`, protected by Unbloat's AST ReDoS validator and search time budget.
+  - Wired across `UnbloatVault.fold()` / `fold_file()`, `build_structural_digest()`, MCP `unbloat_fold`, and CLI `unbloat fold` / `unbloat run` (`--preserve-field`, `--preserve-pattern`). Both default to `None` with zero change to default output.
+- **CLI pipe cleanup.** `_run_captured()` now explicitly closes `proc.stdout` and `proc.stderr` in a `finally` block so timed-out commands never emit `ResourceWarning: unclosed file`.
+- **Bug sweep (PR #1).** Regression tests are in `tests/test_bug_sweep.py`.
 
 - **Vault**
   - `search` and `fold(focus=...)` no longer crash on a line above 64 KiB (`UnboundLocalError`), and `$` matches at the end of a CRLF line.

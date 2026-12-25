@@ -1,5 +1,5 @@
 {
   "name": "unbloat",
-  "version": "0.9.9",
+  "version": "0.9.10",
   "description": "Lossless context-window folding and prompt-cache-aware token optimization for Gemini CLI and MCP agents."
 }

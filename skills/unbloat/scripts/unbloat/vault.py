@@ -937,6 +937,81 @@ class UnbloatVault:
 
         return hit_indices, blocks, timed_out, lines_capped
 
+    @staticmethod
+    def _validate_preserve_patterns(patterns: list[str]) -> list[tuple[str, re.Pattern[str]]]:
+        compiled: list[tuple[str, re.Pattern[str]]] = []
+        for raw_pat in patterns:
+            if not isinstance(raw_pat, str) or not raw_pat.strip():
+                continue
+            pat = raw_pat.strip()
+            if len(pat) > 500:
+                raise ValueError("Preserve pattern longer than 500 characters; narrow the pattern.")
+            if _has_nested_quantifier(pat):
+                raise ValueError(
+                    "Preserve pattern nests a quantifier or alternation inside a repeated group "
+                    "(for example `(a+)+` or `(a|aa)+`), which can backtrack for minutes in Python's "
+                    "regex engine. Rewrite it without nested repeats."
+                )
+            try:
+                rx = re.compile(pat)
+            except re.error as exc:
+                raise ValueError(f"Invalid preserve pattern {pat!r}: {exc}") from exc
+            compiled.append((pat, rx))
+        return compiled
+
+    @staticmethod
+    def _extract_preserved_patterns(
+        lines: list[str],
+        compiled: list[tuple[str, re.Pattern[str]]],
+        max_items: int = 32,
+        max_value_chars: int = 512,
+    ) -> list[str]:
+        """Extract verbatim matched values (with `[L...]` anchors) under the search time budget."""
+        if not compiled:
+            return []
+        deadline = time.monotonic() + MAX_SEARCH_SECONDS
+        seen: set[str] = set()
+        hits: list[tuple[int, str]] = []
+        capped = False
+        timed_out = False
+
+        for pat, rx in compiled:
+            degree = _backtracking_degree(pat)
+            for idx, ln in enumerate(lines, start=1):
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                if degree >= 2 and len(ln) > MAX_REGEX_LINE_CHARS:
+                    continue
+                for m in rx.finditer(ln):
+                    val = m.group(0)
+                    if not val:
+                        continue
+                    if len(val) > max_value_chars:
+                        val = val[:max_value_chars] + f"...({len(m.group(0))} chars)"
+                    if val in seen:
+                        continue
+                    if len(hits) >= max_items:
+                        capped = True
+                        break
+                    seen.add(val)
+                    hits.append((idx, val))
+                if capped:
+                    break
+            if capped or timed_out:
+                break
+
+        if not hits:
+            return []
+        out = ["Preserved Values:"]
+        for anchor, val in hits:
+            out.append(f"  [L{anchor}] {val}")
+        if capped:
+            out.append(f"  ... (capped at {max_items} preserved values)")
+        elif timed_out:
+            out.append("  ... (partial: preserve pattern time budget reached)")
+        return out
+
     def fold_file(
         self,
         path: str | Path,
@@ -948,6 +1023,8 @@ class UnbloatVault:
         focus_context: int = 3,
         focus_max_lines: int = DEFAULT_FOCUS_MAX_LINES,
         redact_secrets: bool | None = None,
+        preserve_fields: list[str] | None = None,
+        preserve_patterns: list[str] | None = None,
     ) -> FoldResult:
         """Read a file directly from disk and fold it so raw bytes never enter tool-call arguments."""
         content, fp = self._read_bounded_file(path)
@@ -961,6 +1038,8 @@ class UnbloatVault:
             focus_context=focus_context,
             focus_max_lines=focus_max_lines,
             redact_secrets=redact_secrets,
+            preserve_fields=preserve_fields,
+            preserve_patterns=preserve_patterns,
         )
 
     def fold(
@@ -975,9 +1054,12 @@ class UnbloatVault:
         focus_max_lines: int = DEFAULT_FOCUS_MAX_LINES,
         redact_secrets: bool | None = None,
         allow_cached_ref: bool = True,
+        preserve_fields: list[str] | None = None,
+        preserve_patterns: list[str] | None = None,
     ) -> FoldResult:
         """Fold `content` into a lossless vault slot and return a line-indexed structural map."""
         now = timestamp if timestamp is not None else time.time()
+        compiled_preserve = self._validate_preserve_patterns(preserve_patterns) if preserve_patterns else []
         if not content:
             return FoldResult("inline", False, "inline", 0, 0, 0, 0, False, content)
         n_bytes = len(content.encode("utf-8", errors="replace"))
@@ -1038,9 +1120,17 @@ class UnbloatVault:
         slot_path = self.slots_dir / f"{slot_id}.json"
         dedup = slot_path.exists()
 
-        digest = build_structural_digest(digest_text, source_hint=label, max_outline_items=max_outline_items)
+        digest = build_structural_digest(
+            digest_text,
+            source_hint=label,
+            max_outline_items=max_outline_items,
+            preserve_fields=preserve_fields,
+        )
+        preserved_pattern_lines = (
+            self._extract_preserved_patterns(lines, compiled_preserve) if compiled_preserve else []
+        )
 
-        if dedup and allow_cached_ref:
+        if dedup and allow_cached_ref and not preserve_fields and not compiled_preserve:
             header = (
                 f"[UNBLOAT:{slot_id} (cached-ref) | label={label} | type={digest.content_type} "
                 f"| {n_lines} lines | {raw_tokens} raw tok]"
@@ -1054,11 +1144,15 @@ class UnbloatVault:
             # Candidate 1: full structural outline (optionally shrunk to a token budget).
             def _full_body(items: int) -> str:
                 d = digest if items >= max_outline_items else build_structural_digest(
-                    digest_text, source_hint=label, max_outline_items=items
+                    digest_text,
+                    source_hint=label,
+                    max_outline_items=items,
+                    preserve_fields=preserve_fields,
                 )
+                summary = [*d.summary_lines, *preserved_pattern_lines] if preserved_pattern_lines else d.summary_lines
                 return (
                     f"[UNBLOAT:{slot_id} | label={label} | type={digest.content_type} | {n_lines} lines]\n"
-                    + "\n".join(d.summary_lines)
+                    + "\n".join(summary)
                     + f"\nRecall: `unbloat unfold {slot_id} <start>-<end>` "
                     + f"| `unbloat search {slot_id} \"<q>\"`"
                 )
