@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.11
+
+- **CLI hardening (`cli.py`).**
+  - `_run_captured()` now closes `proc.stdout` and `proc.stderr` in `finally` only when their reader threads have exited (and joins readers briefly on `BaseException`), preventing a `BufferedReader` close deadlock if a grandchild keeps a pipe open.
+  - `unbloat run` pre-validates `--preserve-field` and `--preserve-pattern` before spawning the subprocess and exits with code `2` on invalid input.
+- **`preserve_fields` and `preserve_patterns` hardening (`parser.py`, `vault.py`, `mcp_server.py`).**
+  - `_extract_preserved_patterns()` caps every scanned line to `MAX_REGEX_LINE_CHARS` regardless of regex degree and runs on post-redaction `digest_text` lines so `--redact` + `--preserve-pattern` cannot leak secrets.
+  - `budget_tokens` now trims `Preserved Fields:` and `Preserved Values:` blocks (`max_items` / `max_value_chars`) before shrinking the structural outline.
+  - Added caller input caps (max 32 fields/patterns, max 128-char field names), `MAX_SEARCH_SECONDS` time budget on `extract_preserved_fields()`, escaped-quote support in `kv_re`, and per-line JSON parsing for JSONL payloads.
+  - MCP `unbloat_fold` accepts a single string for `preserve_fields` / `preserve_patterns` and raises `ValueError` for invalid non-string/non-list types.
+- **API proxy hardening (`api_proxy.py`).**
+  - `_relay_response()` bounds upstream reads to `MAX_PROXY_BODY_BYTES + 1` and returns `502` if exceeded.
+  - `_read_request_body()` rejects malformed `Content-Length` with `400 Bad Request` and closes the keep-alive connection.
+  - Strips dynamic hop-by-hop headers nominated in `Connection` (RFC 9110) on both requests and responses.
+  - `APIProxyState` tracks active session waiters (`hold_session_lock`) so pruning and eviction never race a waiting thread.
+- **MCP proxy hardening (`proxy.py`).**
+  - `read_jsonrpc_message()` enforces `0 <= Content-Length <= 64 MiB`.
+  - `MCPFoldingProxy.serve()` terminates the full process tree on Windows (`taskkill /T /F`) so `cmd /c` grandchildren are not orphaned.
+  - Rejects `bool` JSON-RPC IDs (`True`/`False` no longer collide with `1`/`0`) and decodes frames with strict UTF-8.
+
 ## 0.9.10
 
 - **Opt-in `preserve_fields` and `preserve_patterns` for verbatim value preservation.**

@@ -2953,5 +2953,243 @@ class TestUnbloatV0910Features(unittest.TestCase):
         self.assertEqual(res_warnings, [], f"Unexpected ResourceWarning(s): {res_warnings}")
 
 
+class TestUnbloatV0911Hardening(unittest.TestCase):
+    """Regression tests for the 16 audit findings fixed in v0.9.11."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_unbloat_run_prevalidates_preserve_pattern_returns_exit_2(self) -> None:
+        from unbloat.cli import main
+
+        # Invalid/ReDoS preserve pattern must fail BEFORE running the subprocess with exit code 2
+        marker = self.root / "should_not_exist.txt"
+        rc = main(
+            [
+                "--dir",
+                str(self.root / ".unbloat"),
+                "run",
+                "--preserve-pattern",
+                "(a+)+$",
+                "--",
+                sys.executable,
+                "-c",
+                f"open({str(marker)!r}, 'w').write('ran')",
+            ]
+        )
+        self.assertEqual(rc, 2)
+        self.assertFalse(marker.exists())
+
+    def test_preserve_patterns_long_line_no_match_and_redact_never_leaks_secret(self) -> None:
+        import time
+
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+        # 1. Long line with `a.*b` no-match must finish quickly (capped to MAX_REGEX_LINE_CHARS)
+        long_line = "a" * 200_000
+        blob = "\n".join([long_line] + [f"2026-12-25T10:00:{i%60:02d}Z INFO row={i}" for i in range(60)])
+        t0 = time.monotonic()
+        res = vault.fold(content=blob, label="big.log", preserve_patterns=[r"a.*b"])
+        elapsed = time.monotonic() - t0
+        self.assertTrue(res.folded)
+        self.assertLess(elapsed, 2.5)
+
+        # 2. --redact + --preserve-pattern must never leak the original secret
+        fake_secret = "sk-ant-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4"
+        secret_log = "\n".join(
+            [f"2026-12-25T10:00:{i%60:02d}Z INFO step={i} status=ok" for i in range(60)]
+            + [f"2026-12-25T10:00:59Z WARN auth_header={fake_secret}"]
+        )
+        res_red = vault.fold(
+            content=secret_log,
+            label="secret.log",
+            redact_secrets=True,
+            preserve_patterns=[r"sk-ant-[A-Za-z0-9]+"],
+        )
+        self.assertTrue(res_red.folded)
+        self.assertNotIn(fake_secret, res_red.rendered)
+
+    def test_preserve_budget_tokens_input_caps_and_jsonl_escaped_quotes(self) -> None:
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+
+        # 1. Input caps: >32 fields, >128 char field name, >32 patterns
+        with self.assertRaises(ValueError):
+            vault.fold(content="x\n" * 80, preserve_fields=[f"f{i}" for i in range(33)])
+        with self.assertRaises(ValueError):
+            vault.fold(content="x\n" * 80, preserve_fields=["a" * 129])
+        with self.assertRaises(ValueError):
+            vault.fold(content="x\n" * 80, preserve_patterns=[f"p{i}" for i in range(33)])
+
+        # 2. JSONL per-line parsing and escaped quotes in log key=value
+        tx1 = "0x" + "aa" * 32
+        tx2 = "0x" + "bb" * 32
+        lines = [json.dumps({"event": "tick", "i": i, "pad": "z" * 40}) for i in range(50)]
+        lines[5] = json.dumps({"event": "tx", "nested": {"txHash": tx1}})
+        lines[10] = f'2026-12-25T10:00:10Z INFO msg="quoted \\"inner\\" text" txHash="{tx2}"'
+        res_jsonl = vault.fold(content="\n".join(lines), label="stream.jsonl", preserve_fields=["txHash", "msg"])
+        self.assertTrue(res_jsonl.folded)
+        self.assertIn(f"[L6] txHash={tx1}", res_jsonl.rendered)
+        self.assertIn(f"[L11] txHash={tx2}", res_jsonl.rendered)
+        self.assertIn(r'quoted \"inner\" text', res_jsonl.rendered)
+
+        # 3. budget_tokens shrinks preserve blocks to fit within budget
+        many_tx = "\n".join(f"2026-12-25T10:00:{i%60:02d}Z INFO txHash=0x{i:064x} note=worker_{i}" for i in range(60))
+        res_full = vault.fold(
+            content=many_tx,
+            label="many_tx_full.log",
+            allow_cached_ref=False,
+            preserve_fields=["txHash"],
+            preserve_patterns=[r"0x[0-9a-f]{64}"],
+        )
+        res_budget = vault.fold(
+            content=many_tx,
+            label="many_tx_budget.log",
+            allow_cached_ref=False,
+            budget_tokens=450,
+            preserve_fields=["txHash"],
+            preserve_patterns=[r"0x[0-9a-f]{64}"],
+        )
+        self.assertTrue(res_budget.folded)
+        self.assertLess(res_budget.emitted_tokens, res_full.emitted_tokens)
+        self.assertLessEqual(res_budget.emitted_tokens, 460)
+
+    def test_mcp_preserve_single_string_and_invalid_type_rejection(self) -> None:
+        from unbloat.mcp_server import UnbloatMCPServer
+
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+        srv = UnbloatMCPServer(vault)
+        tx = "0x" + "cafe" * 16
+        blob = "\n".join([f"2026-12-25T10:00:{i%60:02d}Z INFO row={i}" for i in range(60)] + [f"txHash={tx}"])
+
+        # Single string accepted as [str]
+        reply = srv.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "unbloat_fold",
+                    "arguments": {"content": blob, "label": "mcp.log", "preserve_fields": "txHash"},
+                },
+            }
+        )
+        assert reply is not None
+        self.assertIn("result", reply)
+        text = reply["result"]["content"][0]["text"]
+        self.assertIn(f"txHash={tx}", text)
+
+        # Invalid non-str/non-list type returns JSON-RPC error (not silently ignored)
+        err_reply = srv.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "unbloat_fold",
+                    "arguments": {"content": blob, "label": "mcp.log", "preserve_patterns": 12345},
+                },
+            }
+        )
+        assert err_reply is not None
+        self.assertTrue(err_reply.get("result", {}).get("isError"))
+        self.assertIn("preserve_patterns", err_reply["result"]["content"][0]["text"])
+
+    def test_api_proxy_malformed_cl_400_hop_by_hop_and_oversized_response_502_and_waiters(self) -> None:
+        import http.client
+        import socket
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from unittest import mock
+        from unbloat.api_proxy import APIProxyState, _hop_by_hop_headers, create_api_proxy_server
+
+        # 1. Dynamic Connection hop-by-hop headers (RFC 9110)
+        hop = _hop_by_hop_headers({"Connection": "keep-alive, X-Custom-Hop, X-Foo"})
+        self.assertIn("x-custom-hop", hop)
+        self.assertIn("x-foo", hop)
+
+        # 2. Active waiters prevent pruning/eviction
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+        state = APIProxyState(
+            upstream="http://127.0.0.1:9",
+            vault=vault,
+            max_sessions=1,
+            session_ttl_seconds=10,
+        )
+        state.is_cache_hot_and_touch("s_busy", now=100.0)
+        state.sticky_map_for("s_busy", now=100.0)["k"] = "v"
+        with state.hold_session_lock("s_busy"):
+            # Even far past TTL, busy session with active waiter is not pruned
+            st = state.stats(now=5000.0)
+            self.assertEqual(st["proxy"]["active_sessions"], 1)
+            self.assertIn("s_busy", state._sticky_digests)
+
+        # 3. Malformed Content-Length -> 400 + Connection closed, and oversized upstream response -> 502
+        class BigUpstream(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_GET(self):
+                body = b"A" * 2048
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        up_srv = ThreadingHTTPServer(("127.0.0.1", 0), BigUpstream)
+        threading.Thread(target=up_srv.serve_forever, daemon=True).start()
+        proxy_srv = create_api_proxy_server(
+            host="127.0.0.1",
+            port=0,
+            upstream=f"http://127.0.0.1:{up_srv.server_address[1]}",
+            vault=vault,
+        )
+        threading.Thread(target=proxy_srv.serve_forever, daemon=True).start()
+        try:
+            with socket.create_connection(("127.0.0.1", proxy_srv.server_address[1]), timeout=5) as sock:
+                sock.sendall(
+                    b"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: notanint\r\n\r\n"
+                )
+                resp = sock.recv(1024).decode("iso-8859-1", errors="replace")
+            self.assertIn("400", resp.splitlines()[0])
+
+            # Oversized upstream response returns 502 when cap is exceeded
+            with mock.patch("unbloat.api_proxy.MAX_PROXY_BODY_BYTES", 512):
+                conn = http.client.HTTPConnection("127.0.0.1", proxy_srv.server_address[1], timeout=5)
+                conn.request("GET", "/v1/models")
+                r = conn.getresponse()
+                r.read()
+                self.assertEqual(r.status, 502)
+                conn.close()
+        finally:
+            proxy_srv.shutdown()
+            proxy_srv.server_close()
+            up_srv.shutdown()
+            up_srv.server_close()
+
+    def test_proxy_content_length_bounds_bool_id_and_strict_utf8(self) -> None:
+        import io
+        from unbloat.proxy import MCPFoldingProxy, _decode_frame, read_jsonrpc_message
+
+        # Negative and oversized Content-Length raise ValueError
+        with self.assertRaises(ValueError):
+            read_jsonrpc_message(io.BytesIO(b"Content-Length: -5\r\n\r\n"))
+        with self.assertRaises(ValueError):
+            read_jsonrpc_message(io.BytesIO(b"Content-Length: 999999999\r\n\r\n"))
+
+        # Strict UTF-8 rejects invalid bytes cleanly as None (skipped noise, no U+FFFD corruption)
+        self.assertIsNone(_decode_frame(b'{"jsonrpc":"2.0","id":1,"bad":"\xff\xfe"}'))
+
+        # Bool JSON-RPC id (True/False) must NOT collide with int 1/0 in _pending
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+        proxy = MCPFoldingProxy(vault=vault, threshold_tokens=50)
+        proxy.handle_client_message({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "read"}})
+        proxy.handle_client_message({"jsonrpc": "2.0", "id": True, "method": "tools/call", "params": {"name": "other"}})
+        self.assertEqual(proxy._pending.get(1), ("tools/call", "read"))
+
+
 if __name__ == "__main__":
     unittest.main()

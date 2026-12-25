@@ -32,6 +32,14 @@ Message = dict[str, Any]
 Frame = Message | list[Any]  # a single message or a JSON-RPC batch
 
 
+MAX_JSONRPC_BODY_BYTES = 64 * 1024 * 1024
+
+
+def _is_valid_jsonrpc_id(req_id: Any) -> bool:
+    """True for hashable JSON-RPC scalar ids, excluding bool (since True == 1 in Python dicts)."""
+    return req_id is not None and not isinstance(req_id, bool) and isinstance(req_id, (str, int, float))
+
+
 def _decode_frame(raw: bytes) -> Frame | None:
     """Decode one frame, or return None for text that is not a JSON-RPC message.
 
@@ -39,8 +47,8 @@ def _decode_frame(raw: bytes) -> Frame | None:
     skipped like any other log line; `null` in particular must not look like end of file.
     """
     try:
-        frame = json.loads(raw.decode("utf-8", errors="replace"))
-    except ValueError:
+        frame = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
         return None
     return frame if isinstance(frame, (dict, list)) else None
 
@@ -64,6 +72,10 @@ def read_jsonrpc_message(stream: BinaryIO) -> tuple[Frame | None, bool]:
                 length = int(stripped.split(b":", 1)[1].strip())
             except ValueError:
                 continue
+            if length < 0 or length > MAX_JSONRPC_BODY_BYTES:
+                raise ValueError(
+                    f"Invalid Content-Length {length}: must be between 0 and {MAX_JSONRPC_BODY_BYTES}."
+                )
             while True:
                 hdr = stream.readline()
                 if not hdr or not hdr.strip():
@@ -145,7 +157,7 @@ class MCPFoldingProxy:
         # JSON-RPC ids are usually strings or numbers, but the spec leaves the type open.
         # A list or dict id is unhashable and used to raise TypeError inside the proxy's I/O
         # loop, killing the reader thread or the whole bridge.
-        hashable_id = req_id is not None and isinstance(req_id, (str, int, float))
+        hashable_id = _is_valid_jsonrpc_id(req_id)
 
         if method == "tools/call":
             tool_name = str(params.get("name", "")) if isinstance(params, dict) else ""
@@ -174,7 +186,7 @@ class MCPFoldingProxy:
     def handle_server_message(self, msg: dict[str, Any]) -> dict[str, Any]:
         """Process a message from the downstream MCP server before sending to the host client."""
         req_id = msg.get("id")
-        if req_id is None or not isinstance(req_id, (str, int, float)):
+        if not _is_valid_jsonrpc_id(req_id):
             return msg
         if "method" in msg:
             # The server's own request (`roots/list`, `sampling/createMessage`). Both sides number
@@ -246,7 +258,7 @@ class MCPFoldingProxy:
         ids = [
             item["id"]
             for item in (frame if isinstance(frame, list) else [frame])
-            if isinstance(item, dict) and "method" in item and isinstance(item.get("id"), (str, int, float))
+            if isinstance(item, dict) and "method" in item and _is_valid_jsonrpc_id(item.get("id"))
         ]
         with self._lock:
             if self._inflight is None:
@@ -261,7 +273,7 @@ class MCPFoldingProxy:
         with self._lock:
             for item in frame if isinstance(frame, list) else [frame]:
                 if self._inflight and isinstance(item, dict) and "method" not in item:
-                    if isinstance(item.get("id"), (str, int, float)):
+                    if _is_valid_jsonrpc_id(item.get("id")):
                         self._inflight.pop(item["id"], None)
 
     def _fail_inflight(self) -> list[Message]:
@@ -448,16 +460,42 @@ class MCPFoldingProxy:
             try:
                 proc.wait(timeout=0.5)
             except subprocess.TimeoutExpired:
-                proc.terminate()
+                if sys.platform == "win32":
+                    _kill_proxy_process_tree(proc)
+                else:
+                    proc.terminate()
                 try:
                     proc.wait(timeout=3.0)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+                    _kill_proxy_process_tree(proc)
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        pass
             server_thread.join(timeout=2.0)
             client_thread.join(timeout=0.2)
         self.client_still_open = client_thread.is_alive()
         return int(proc.returncode or 0)
+
+
+def _kill_proxy_process_tree(proc: subprocess.Popen[bytes]) -> None:
+    """Terminate the downstream MCP server and any child processes (important for Windows cmd /c shims)."""
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+            return
+        except Exception:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
 
 
 def _server_gone_error(req_id: Any) -> Message:

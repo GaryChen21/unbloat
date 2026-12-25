@@ -599,6 +599,15 @@ python benchmarks/generate_assets.py                    # re-render the four REA
 
 ## What's new
 
+**0.9.11** is a security and reliability hardening release across CLI, preserve extraction,
+`api-proxy`, and `proxy`: `_run_captured` avoids pipe-close deadlocks on surviving grandchildren,
+`unbloat run` pre-validates preserve flags (exit 2), `preserve_patterns` caps per-line scan length
+and runs post-redaction, `budget_tokens` accounts for preserved blocks, `extract_preserved_fields`
+handles JSONL and escaped quotes with input/time caps, MCP validates preserve arg types, `api-proxy`
+caps upstream response size (`502`), rejects malformed `Content-Length` (`400`), strips dynamic
+RFC 9110 `Connection` headers, and tracks active session waiters, and `proxy.py` bounds
+`Content-Length`, kills Windows process trees, rejects `bool` JSON-RPC IDs, and uses strict UTF-8.
+
 **0.9.10** adds opt-in `preserve_fields` and `preserve_patterns` (CLI `--preserve-field` /
 `--preserve-pattern` on `fold` and `run`, MCP `unbloat_fold`, and `UnbloatVault.fold()`) to keep
 exact field values or regex matches (such as 66-char tx hashes or 42-char addresses) verbatim with

@@ -938,7 +938,23 @@ class UnbloatVault:
         return hit_indices, blocks, timed_out, lines_capped
 
     @staticmethod
+    def _validate_preserve_fields(fields: list[str]) -> list[str]:
+        if len(fields) > 32:
+            raise ValueError(f"Too many preserve_fields ({len(fields)} > 32).")
+        cleaned: list[str] = []
+        for raw_f in fields:
+            if not isinstance(raw_f, str) or not raw_f.strip():
+                continue
+            name = raw_f.strip()
+            if len(name) > 128:
+                raise ValueError("Preserve field name longer than 128 characters.")
+            cleaned.append(name)
+        return cleaned
+
+    @staticmethod
     def _validate_preserve_patterns(patterns: list[str]) -> list[tuple[str, re.Pattern[str]]]:
+        if len(patterns) > 32:
+            raise ValueError(f"Too many preserve_patterns ({len(patterns)} > 32).")
         compiled: list[tuple[str, re.Pattern[str]]] = []
         for raw_pat in patterns:
             if not isinstance(raw_pat, str) or not raw_pat.strip():
@@ -967,7 +983,7 @@ class UnbloatVault:
         max_value_chars: int = 512,
     ) -> list[str]:
         """Extract verbatim matched values (with `[L...]` anchors) under the search time budget."""
-        if not compiled:
+        if not compiled or max_items <= 0 or max_value_chars <= 0:
             return []
         deadline = time.monotonic() + MAX_SEARCH_SECONDS
         seen: set[str] = set()
@@ -975,15 +991,15 @@ class UnbloatVault:
         capped = False
         timed_out = False
 
-        for pat, rx in compiled:
-            degree = _backtracking_degree(pat)
+        for _pat, rx in compiled:
             for idx, ln in enumerate(lines, start=1):
                 if time.monotonic() >= deadline:
                     timed_out = True
                     break
-                if degree >= 2 and len(ln) > MAX_REGEX_LINE_CHARS:
-                    continue
-                for m in rx.finditer(ln):
+                # Always cap per-line regex scan length so O(n^2) patterns (e.g. `a.*b` or
+                # backreferences on a 10 MiB minified line) cannot blow past the deadline.
+                scan_ln = ln[:MAX_REGEX_LINE_CHARS]
+                for m in rx.finditer(scan_ln):
                     val = m.group(0)
                     if not val:
                         continue
@@ -1059,6 +1075,7 @@ class UnbloatVault:
     ) -> FoldResult:
         """Fold `content` into a lossless vault slot and return a line-indexed structural map."""
         now = timestamp if timestamp is not None else time.time()
+        valid_fields = self._validate_preserve_fields(preserve_fields) if preserve_fields else None
         compiled_preserve = self._validate_preserve_patterns(preserve_patterns) if preserve_patterns else []
         if not content:
             return FoldResult("inline", False, "inline", 0, 0, 0, 0, False, content)
@@ -1124,13 +1141,18 @@ class UnbloatVault:
             digest_text,
             source_hint=label,
             max_outline_items=max_outline_items,
-            preserve_fields=preserve_fields,
+            preserve_fields=valid_fields,
         )
+        # Always run pattern preservation on the post-redaction `digest_text` lines so
+        # `--redact` + `--preserve-pattern` can never leak a secret.
+        redacted_digest_lines = digest_text.splitlines()
         preserved_pattern_lines = (
-            self._extract_preserved_patterns(lines, compiled_preserve) if compiled_preserve else []
+            self._extract_preserved_patterns(redacted_digest_lines, compiled_preserve)
+            if compiled_preserve
+            else []
         )
 
-        if dedup and allow_cached_ref and not preserve_fields and not compiled_preserve:
+        if dedup and allow_cached_ref and not valid_fields and not compiled_preserve:
             header = (
                 f"[UNBLOAT:{slot_id} (cached-ref) | label={label} | type={digest.content_type} "
                 f"| {n_lines} lines | {raw_tokens} raw tok]"
@@ -1142,14 +1164,35 @@ class UnbloatVault:
             )
         else:
             # Candidate 1: full structural outline (optionally shrunk to a token budget).
-            def _full_body(items: int) -> str:
-                d = digest if items >= max_outline_items else build_structural_digest(
-                    digest_text,
-                    source_hint=label,
-                    max_outline_items=items,
-                    preserve_fields=preserve_fields,
+            def _full_body(items: int, p_items: int = 32, p_chars: int = 512) -> str:
+                use_default = items >= max_outline_items and p_items == 32 and p_chars == 512
+                d = (
+                    digest
+                    if use_default
+                    else build_structural_digest(
+                        digest_text,
+                        source_hint=label,
+                        max_outline_items=items,
+                        preserve_fields=valid_fields if p_items > 0 else None,
+                        preserve_max_items=p_items,
+                        preserve_max_value_chars=p_chars,
+                    )
                 )
-                summary = [*d.summary_lines, *preserved_pattern_lines] if preserved_pattern_lines else d.summary_lines
+                p_lines = (
+                    preserved_pattern_lines
+                    if use_default
+                    else (
+                        self._extract_preserved_patterns(
+                            redacted_digest_lines,
+                            compiled_preserve,
+                            max_items=p_items,
+                            max_value_chars=p_chars,
+                        )
+                        if (compiled_preserve and p_items > 0)
+                        else []
+                    )
+                )
+                summary = [*d.summary_lines, *p_lines] if p_lines else d.summary_lines
                 return (
                     f"[UNBLOAT:{slot_id} | label={label} | type={digest.content_type} | {n_lines} lines]\n"
                     + "\n".join(summary)
@@ -1159,14 +1202,25 @@ class UnbloatVault:
 
             candidates: list[str] = [_full_body(max_outline_items)]
             if budget_tokens and count_tokens(candidates[0]) > budget_tokens:
-                ladder = [i for i in (13, 7, 3, 1, 0) if i < max_outline_items]
-                for items in ladder:
-                    cand = _full_body(items)
-                    if count_tokens(cand) <= budget_tokens:
+                fitted = False
+                if valid_fields or compiled_preserve:
+                    for p_items, p_chars in ((16, 256), (8, 128), (4, 96), (0, 0)):
+                        cand = _full_body(max_outline_items, p_items=p_items, p_chars=p_chars)
                         candidates[0] = cand
-                        break
-                else:
-                    candidates[0] = _full_body(0)
+                        if count_tokens(cand) <= budget_tokens:
+                            fitted = True
+                            break
+                if not fitted:
+                    p_i = 0 if (valid_fields or compiled_preserve) else 32
+                    p_c = 0 if (valid_fields or compiled_preserve) else 512
+                    ladder = [i for i in (13, 7, 3, 1, 0) if i < max_outline_items]
+                    for items in ladder:
+                        cand = _full_body(items, p_items=p_i, p_chars=p_c)
+                        if count_tokens(cand) <= budget_tokens:
+                            candidates[0] = cand
+                            break
+                    else:
+                        candidates[0] = _full_body(0, p_items=p_i, p_chars=p_c)
                 if count_tokens(candidates[0]) > budget_tokens:
                     # The header + recall footer is the irreducible floor; say so instead of lying.
                     candidates[0] = candidates[0].replace(

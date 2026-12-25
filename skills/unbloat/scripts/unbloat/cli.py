@@ -141,6 +141,8 @@ def _run_captured(command: list[str] | str, timeout: float | None) -> tuple[int,
                     timed_out = True
         except BaseException:
             _kill_process_tree(proc)
+            for reader in readers:
+                reader.join(0.5)
             raise
         if timed_out:
             _kill_process_tree(proc)
@@ -151,8 +153,10 @@ def _run_captured(command: list[str] | str, timeout: float | None) -> tuple[int,
             except subprocess.TimeoutExpired:
                 pass
     finally:
-        for stream in (proc.stdout, proc.stderr):
-            if stream is not None:
+        # Only close a pipe once its reader thread has exited; closing a BufferedReader while
+        # another thread is blocked inside read1() deadlocks on the stream's internal lock.
+        for stream, reader in zip((proc.stdout, proc.stderr), readers):
+            if stream is not None and not reader.is_alive():
                 try:
                     stream.close()
                 except OSError:
@@ -496,6 +500,14 @@ def _run(argv: list[str] | None = None) -> int:
             cmd_tokens = cmd_tokens[1:]
         if not cmd_tokens:
             parser.error("Provide a command after `unbloat run -- <cmd>`")
+        try:
+            if args.preserve_fields:
+                UnbloatVault._validate_preserve_fields(args.preserve_fields)
+            if args.preserve_patterns:
+                UnbloatVault._validate_preserve_patterns(args.preserve_patterns)
+        except ValueError as exc:
+            print(f"unbloat error: {exc}", file=sys.stderr)
+            return 2
         argv_list, shell_cmd = _prepare_run_command(cmd_tokens)
         timeout_val = args.timeout if (args.timeout is not None and args.timeout > 0) else None
         code, out_bytes, err_bytes, timed_out = _run_captured(

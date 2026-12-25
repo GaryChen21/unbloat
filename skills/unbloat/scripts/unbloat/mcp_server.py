@@ -344,6 +344,21 @@ class UnbloatMCPServer:
                 )
             return self._err(req_id, -32603, f"Unbloat error: {exc}")
 
+    @staticmethod
+    def _parse_str_list_arg(raw: Any, arg_name: str) -> list[str] | None:
+        if raw is None:
+            return None
+        if isinstance(raw, str):
+            return [raw]
+        if isinstance(raw, list):
+            out: list[str] = []
+            for item in raw:
+                if not isinstance(item, str):
+                    raise ValueError(f"`{arg_name}` items must be strings, got {type(item).__name__}.")
+                out.append(item)
+            return out
+        raise ValueError(f"`{arg_name}` must be a string or list of strings, got {type(raw).__name__}.")
+
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> str:
         if name == "unbloat_fold":
             budget = args.get("budget_tokens")
@@ -351,10 +366,8 @@ class UnbloatMCPServer:
             focus_ctx = int(args.get("focus_context", 3))
             focus_max = int(args.get("focus_max_lines", 40))
             redact = args.get("redact_secrets")
-            raw_pfields = args.get("preserve_fields")
-            raw_ppats = args.get("preserve_patterns")
-            pfields = [str(x) for x in raw_pfields] if isinstance(raw_pfields, list) else None
-            ppats = [str(x) for x in raw_ppats] if isinstance(raw_ppats, list) else None
+            pfields = self._parse_str_list_arg(args.get("preserve_fields"), "preserve_fields")
+            ppats = self._parse_str_list_arg(args.get("preserve_patterns"), "preserve_patterns")
             file_path = args.get("path")
             if file_path is not None and str(file_path).strip():
                 safe_path = _validate_mcp_file_path(str(file_path))

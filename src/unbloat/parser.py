@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import time
 from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass
@@ -372,24 +373,42 @@ def _detect_table_kind(text: str) -> str | None:
     return None
 
 
+MAX_PRESERVE_FIELDS = 32
+MAX_PRESERVE_FIELD_NAME_CHARS = 128
+
+
 def extract_preserved_fields(
     text: str,
     lines: list[str],
     fields: list[str],
     max_items: int = 32,
     max_value_chars: int = 512,
+    timeout_seconds: float = 2.0,
 ) -> list[str]:
-    """Extract requested field values verbatim (with `[L...]` anchors) from JSON or key=value logs.
+    """Extract requested field values verbatim (with `[L...]` anchors) from JSON, JSONL, or logs.
 
     Values up to `max_value_chars` are kept completely intact (never clipped by line-width caps).
     """
-    wanted = [f.strip() for f in fields if isinstance(f, str) and f.strip()]
-    if not wanted:
+    if len(fields) > MAX_PRESERVE_FIELDS:
+        raise ValueError(f"Too many preserve_fields ({len(fields)} > {MAX_PRESERVE_FIELDS}).")
+    wanted: list[str] = []
+    for raw_f in fields:
+        if not isinstance(raw_f, str) or not raw_f.strip():
+            continue
+        cleaned = raw_f.strip()
+        if len(cleaned) > MAX_PRESERVE_FIELD_NAME_CHARS:
+            raise ValueError(
+                f"Preserve field name longer than {MAX_PRESERVE_FIELD_NAME_CHARS} characters."
+            )
+        wanted.append(cleaned)
+    if not wanted or max_items <= 0 or max_value_chars <= 0:
         return []
     wanted_set = set(wanted)
     seen: set[tuple[str, str]] = set()
     hits: list[tuple[int | None, str, str]] = []
     capped = False
+    timed_out = False
+    deadline = time.monotonic() + max(0.05, timeout_seconds)
 
     def _fmt_val(v: Any) -> str:
         if isinstance(v, str):
@@ -402,17 +421,9 @@ def extract_preserved_fields(
             return raw[:max_value_chars] + f"...({len(raw)} chars)"
         return raw
 
-    parsed_json: Any = None
-    stripped = text.lstrip()
-    if stripped.startswith(("{", "[")):
-        try:
-            parsed_json = json.loads(text)
-        except Exception:
-            parsed_json = None
-
-    if isinstance(parsed_json, (dict, list)):
-        # Iterative walk over JSON tree (bounded to 20k nodes to stay fast on giant payloads)
-        stack: list[tuple[str, Any]] = [("", parsed_json)]
+    def _walk_json_obj(root_obj: Any, fixed_line: int | None = None) -> None:
+        nonlocal capped
+        stack: list[tuple[str, Any]] = [("", root_obj)]
         visited = 0
         key_lines_cache: dict[str, int | None] = {}
         while stack and visited < 20000:
@@ -429,16 +440,21 @@ def extract_preserved_fields(
                         if dedup_key not in seen:
                             if len(hits) >= max_items:
                                 capped = True
-                                break
+                                return
                             seen.add(dedup_key)
-                            anchor = _find_json_value_line(lines, v, k) if isinstance(v, (str, int, float)) and not isinstance(v, bool) else None
-                            if anchor is None:
-                                if k not in key_lines_cache:
-                                    key_lines_cache[k] = _find_json_key_lines(lines, [k]).get(k)
-                                anchor = key_lines_cache[k]
+                            if fixed_line is not None:
+                                anchor: int | None = fixed_line
+                            else:
+                                anchor = (
+                                    _find_json_value_line(lines, v, k)
+                                    if isinstance(v, (str, int, float)) and not isinstance(v, bool)
+                                    else None
+                                )
+                                if anchor is None:
+                                    if k not in key_lines_cache:
+                                        key_lines_cache[k] = _find_json_key_lines(lines, [k]).get(k)
+                                    anchor = key_lines_cache[k]
                             hits.append((anchor, disp_key, val_str))
-                if capped:
-                    break
                 for k, v in reversed(items):
                     if isinstance(v, (dict, list)):
                         next_prefix = f"{prefix}.{k}" if prefix else k
@@ -447,16 +463,46 @@ def extract_preserved_fields(
                 for item in reversed(node):
                     if isinstance(item, (dict, list)):
                         stack.append((prefix, item))
+
+    parsed_json: Any = None
+    stripped = text.lstrip()
+    if stripped.startswith(("{", "[")):
+        try:
+            parsed_json = json.loads(text)
+        except Exception:
+            parsed_json = None
+
+    if isinstance(parsed_json, (dict, list)):
+        _walk_json_obj(parsed_json, fixed_line=None)
     else:
-        # Log / structured text key=value or key: value extraction
+        # JSONL per-line JSON parse first, falling back to log key=value / key: value regex.
         alts = "|".join(re.escape(k) for k in sorted(wanted_set, key=len, reverse=True))
         kv_re = re.compile(
-            rf'(?<![A-Za-z0-9_.-])(?:"({alts})"|({alts}))\s*[:=]\s*(?:"([^"\r\n]*)"|\'([^\'\r\n]*)\'|([^\s,;\]\)\}}]+))'
+            rf'(?<![A-Za-z0-9_.-])(?:"({alts})"|({alts}))\s*[:=]\s*'
+            rf'(?:"((?:[^"\\\r\n]|\\.)*)"|\'((?:[^\'\\\r\n]|\\.)*)\'|([^\s,;\]\)\}}]+))'
         )
         for idx, ln in enumerate(lines, start=1):
-            for m in kv_re.finditer(ln):
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            ln_stripped = ln.lstrip()
+            if ln_stripped.startswith(("{", "[")):
+                try:
+                    row_obj = json.loads(ln_stripped)
+                except Exception:
+                    row_obj = None
+                if isinstance(row_obj, (dict, list)):
+                    _walk_json_obj(row_obj, fixed_line=idx)
+                    if capped:
+                        break
+                    continue
+            for m in kv_re.finditer(ln[:65536]):
                 key = m.group(1) or m.group(2) or ""
-                val = m.group(3) if m.group(3) is not None else (m.group(4) if m.group(4) is not None else (m.group(5) or ""))
+                val = (
+                    m.group(3)
+                    if m.group(3) is not None
+                    else (m.group(4) if m.group(4) is not None else (m.group(5) or ""))
+                )
                 val_str = _fmt_val(val)
                 dedup_key = (key, val_str)
                 if dedup_key in seen:
@@ -477,6 +523,8 @@ def extract_preserved_fields(
         out.append(f"  {loc}{key}={val_str}")
     if capped:
         out.append(f"  ... (capped at {max_items} preserved fields)")
+    elif timed_out:
+        out.append("  ... (partial: preserve field time budget reached)")
     return out
 
 
@@ -485,6 +533,8 @@ def build_structural_digest(
     source_hint: str = "",
     max_outline_items: int = 28,
     preserve_fields: list[str] | None = None,
+    preserve_max_items: int = 32,
+    preserve_max_value_chars: int = 512,
 ) -> StructuralDigest:
     """Build a compact, line-indexed structural X-Ray digest of `text`."""
     lines = [_rstrip_cr(ln) for ln in _split_lines(text)]
@@ -511,7 +561,13 @@ def build_structural_digest(
         outline = _digest_document(lines, max_outline_items)
 
     if preserve_fields:
-        preserved = extract_preserved_fields(text, lines, preserve_fields)
+        preserved = extract_preserved_fields(
+            text,
+            lines,
+            preserve_fields,
+            max_items=preserve_max_items,
+            max_value_chars=preserve_max_value_chars,
+        )
         if preserved:
             outline = [*outline, *preserved]
 

@@ -25,6 +25,7 @@ Security & streaming:
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
 import gzip
 import hashlib
 import io
@@ -35,7 +36,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
-from typing import Any
+from typing import Any, Iterator
 
 from . import __version__
 from .tokenizer import count_tokens
@@ -75,6 +76,28 @@ _HOP_BY_HOP = frozenset({
     "host",
     "content-length",
 })
+
+
+class _BadRequestError(ValueError):
+    """Raised when a client request fails HTTP framing validation (HTTP 400)."""
+
+
+def _hop_by_hop_headers(headers: Any) -> frozenset[str]:
+    """Return static RFC 9110 hop-by-hop headers plus any nominated in `Connection`."""
+    dynamic: set[str] = set()
+    get_all = getattr(headers, "get_all", None)
+    conn_vals = get_all("Connection") if callable(get_all) else None
+    if conn_vals is None:
+        single = headers.get("Connection") if hasattr(headers, "get") else None
+        conn_vals = [single] if single else []
+    for raw_val in conn_vals:
+        if not isinstance(raw_val, str):
+            continue
+        for token in raw_val.split(","):
+            tok = token.strip().lower()
+            if tok:
+                dynamic.add(tok)
+    return _HOP_BY_HOP | dynamic if dynamic else _HOP_BY_HOP
 
 
 def _is_safe_request_target(target: str) -> bool:
@@ -404,9 +427,16 @@ class APIProxyState:
         self._last_seen: dict[str, float] = {}
         self._sticky_digests: dict[str, dict[str, str]] = {}
         self._session_locks: dict[str, threading.Lock] = {}
+        self._session_waiters: dict[str, int] = {}
         self.requests_proxied = 0
         self.messages_folded = 0
         self.tokens_saved = 0
+
+    def _is_session_busy_locked(self, key: str) -> bool:
+        if self._session_waiters.get(key, 0) > 0:
+            return True
+        lk = self._session_locks.get(key)
+        return lk is not None and lk.locked()
 
     def _prune_stale_sessions_locked(self, now: float) -> int:
         """Evict sessions idle past `session_ttl_seconds`. Caller must hold `self._lock`."""
@@ -416,12 +446,13 @@ class APIProxyState:
             key
             for key, seen_at in self._last_seen.items()
             if (now - seen_at) >= self.session_ttl_seconds
-            and not ((lk := self._session_locks.get(key)) is not None and lk.locked())
+            and not self._is_session_busy_locked(key)
         ]
         for key in stale:
             self._last_seen.pop(key, None)
             self._sticky_digests.pop(key, None)
             self._session_locks.pop(key, None)
+            self._session_waiters.pop(key, None)
         return len(stale)
 
     def session_lock_for(self, session_key: str) -> threading.Lock:
@@ -432,6 +463,26 @@ class APIProxyState:
                 lock = threading.Lock()
                 self._session_locks[session_key] = lock
             return lock
+
+    @contextmanager
+    def hold_session_lock(self, session_key: str) -> Iterator[None]:
+        """Acquire a per-session lock while tracking active waiters so pruning never races."""
+        with self._lock:
+            lock = self._session_locks.get(session_key)
+            if lock is None:
+                lock = threading.Lock()
+                self._session_locks[session_key] = lock
+            self._session_waiters[session_key] = self._session_waiters.get(session_key, 0) + 1
+        try:
+            with lock:
+                yield
+        finally:
+            with self._lock:
+                rem = self._session_waiters.get(session_key, 1) - 1
+                if rem <= 0:
+                    self._session_waiters.pop(session_key, None)
+                else:
+                    self._session_waiters[session_key] = rem
 
     def sticky_map_for(self, session_key: str, now: float | None = None) -> dict[str, str]:
         """Per-session rewrite memory with TTL sweep and bounded LRU eviction under lock."""
@@ -445,8 +496,7 @@ class APIProxyState:
                     candidates = [
                         k
                         for k in self._sticky_digests
-                        if k != session_key
-                        and not ((lk := self._session_locks.get(k)) is not None and lk.locked())
+                        if k != session_key and not self._is_session_busy_locked(k)
                     ]
                     if not candidates:
                         break
@@ -454,6 +504,7 @@ class APIProxyState:
                     self._sticky_digests.pop(oldest, None)
                     self._last_seen.pop(oldest, None)
                     self._session_locks.pop(oldest, None)
+                    self._session_waiters.pop(oldest, None)
                 self._sticky_digests[session_key] = entry
             return entry
 
@@ -565,18 +616,22 @@ def create_api_proxy_server(
                         self.close_connection = True
                         raise ValueError("malformed chunked request body: missing chunk terminator")
                 return b"".join(chunks)
-            body_len = 0
-            try:
-                content_len = int(self.headers.get("Content-Length") or "0")
-            except ValueError:
+            raw_cl = self.headers.get("Content-Length")
+            if raw_cl is None:
                 content_len = 0
+            else:
+                try:
+                    content_len = int(raw_cl.strip())
+                except ValueError:
+                    self.close_connection = True
+                    raise _BadRequestError("invalid Content-Length")
             if content_len < 0:
                 self.close_connection = True
-                raise ValueError("invalid negative Content-Length")
+                raise _BadRequestError("invalid negative Content-Length")
             if content_len > MAX_PROXY_BODY_BYTES:
+                self.close_connection = True
                 raise ValueError(f"request body above the {MAX_PROXY_BODY_BYTES} byte proxy ceiling")
-            body_len = content_len
-            return self.rfile.read(body_len) if body_len > 0 else b""
+            return self.rfile.read(content_len) if content_len > 0 else b""
 
         def _send_json(self, code: int, obj: dict[str, Any]) -> None:
             raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -614,6 +669,10 @@ def create_api_proxy_server(
 
             try:
                 body = self._read_request_body()
+            except _BadRequestError as exc:
+                self.close_connection = True
+                self._send_json(400, {"error": f"Bad Request: {exc}"})
+                return
             except ValueError as exc:
                 self.close_connection = True
                 self._send_json(413, {"error": f"Unbloat upstream proxy error: {exc}"})
@@ -663,7 +722,7 @@ def create_api_proxy_server(
                     parsed = json.loads(body.decode("utf-8"))
                     if isinstance(parsed, dict):
                         sess = derive_session_key(parsed, self.headers.get("X-Unbloat-Session"))
-                        with state.session_lock_for(sess):
+                        with state.hold_session_lock(sess):
                             hot = state.is_cache_hot_and_touch(sess)
                             sticky = state.sticky_map_for(sess)
                             rewritten, folded_count, saved_tokens = rewrite_request_payload(
@@ -679,9 +738,10 @@ def create_api_proxy_server(
                 except Exception:
                     pass
 
+            req_hop = _hop_by_hop_headers(self.headers)
             fwd_headers: dict[str, str] = {}
             for k, v in self.headers.items():
-                if k.lower() in _HOP_BY_HOP or k.lower() == "x-unbloat-session":
+                if k.lower() in req_hop or k.lower() == "x-unbloat-session":
                     continue
                 fwd_headers[k] = v
             if body:
@@ -731,10 +791,23 @@ def create_api_proxy_server(
             # same response (doubled status line, corrupt stream).
             data = b""
             if not is_sse:
-                data = resp.read()
+                data = resp.read(MAX_PROXY_BODY_BYTES + 1)
+                if len(data) > MAX_PROXY_BODY_BYTES:
+                    self.close_connection = True
+                    self._send_json(
+                        502,
+                        {
+                            "error": (
+                                "Unbloat upstream proxy error: response body above the "
+                                f"{MAX_PROXY_BODY_BYTES} byte proxy ceiling"
+                            )
+                        },
+                    )
+                    return
+            resp_hop = _hop_by_hop_headers(resp_headers)
             self.send_response(status)
             for k, v in resp_headers.items():
-                if k.lower() in _HOP_BY_HOP:
+                if k.lower() in resp_hop:
                     continue
                 self.send_header(k, v)
             self.send_header("X-Unbloat-Mode", state.mode)
