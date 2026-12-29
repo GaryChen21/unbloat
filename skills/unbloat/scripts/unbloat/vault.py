@@ -46,6 +46,7 @@ MAX_UNFOLD_LINES = 500                # one unfold reply ceiling (page with star
 MAX_UNFOLD_LINE_CHARS = 4000          # cap single ultra-long line unless char_start/char_end is passed
 MAX_SEARCH_LINE_CHARS = 360           # window around match on ultra-long single lines
 MAX_REGEX_LINE_CHARS = 65536          # fall back to literal search on lines > 64 KiB
+MAX_PRESERVE_UNBOUNDED_LINE_CHARS = 8192  # fast quadratic-safe cap for unbounded preserve_patterns (e.g. a.*b)
 MAX_SEARCH_SECONDS = 2.0              # ReDoS / pathological-regex wall clock
 MAX_INPROCESS_REGEX_STEPS = 2 * 10**8    # worst-case steps one line may cost before the scan is isolated
 MAX_DIFF_CELLS = 4_000_000            # largest `len(a) * len(b)` handed to difflib in one call
@@ -184,6 +185,30 @@ def _has_nested_quantifier(pattern: str) -> bool:
         return False
 
     return _walk(parsed, False)
+
+
+def _has_unbounded_repeat(pattern: str) -> bool:
+    """Return True if `pattern` contains an open-ended repeat (`MAXREPEAT`, e.g. `.*`, `.+`, `\\w+`, `a{1,}`)."""
+    try:
+        parsed = _re_parser.parse(pattern)
+    except re.error:
+        return False
+
+    def _walk(node: Any) -> bool:
+        if isinstance(node, _re_parser.SubPattern):
+            for op, av in node:
+                if op in _REPEAT_OPS:
+                    _low, high, inner = av
+                    if high == _re_parser.MAXREPEAT or _walk(inner):
+                        return True
+                elif _walk(av):
+                    return True
+            return False
+        if isinstance(node, (list, tuple)):
+            return any(_walk(item) for item in node)
+        return False
+
+    return _walk(parsed)
 
 
 def _backtracking_degree(pattern: str) -> int:
@@ -1033,22 +1058,30 @@ class UnbloatVault:
         timed_out = False
 
         for pat, rx in compiled:
-            exponent = _backtracking_degree(pat) + 1
-            if exponent <= 1:
+            degree = _backtracking_degree(pat)
+            has_unbounded = _has_unbounded_repeat(pat)
+            if not has_unbounded and degree == 0:
                 line_cap = MAX_REGEX_LINE_CHARS
+            elif degree <= 1:
+                line_cap = MAX_PRESERVE_UNBOUNDED_LINE_CHARS
             else:
+                exponent = degree + 1
                 line_cap = min(
-                    MAX_REGEX_LINE_CHARS,
+                    MAX_PRESERVE_UNBOUNDED_LINE_CHARS,
                     max(256, int((MAX_INPROCESS_REGEX_STEPS // 5) ** (1.0 / exponent))),
                 )
             for idx, ln in enumerate(lines, start=1):
                 if time.monotonic() >= deadline:
                     timed_out = True
                     break
-                # Bound worst-case O(L^exponent) backtracking per line (critical on Python 3.10 `re`,
-                # where `a.*b` on 64 KiB of 'a' takes ~2.1B steps / >3s without degree-scaled capping).
+                # Fixed/bounded patterns (e.g. `0x[0-9a-fA-F]{64}`) scan up to 64 KiB per line,
+                # while unbounded repeats (`a.*b`) cap to MAX_PRESERVE_UNBOUNDED_LINE_CHARS (or
+                # tighter for multi-repeat patterns) so CPython 3.10 never hits 2B-step O(n^2) scans.
                 scan_ln = ln[:line_cap]
                 for m in rx.finditer(scan_ln):
+                    if time.monotonic() >= deadline:
+                        timed_out = True
+                        break
                     val = m.group(0)
                     if not val:
                         continue

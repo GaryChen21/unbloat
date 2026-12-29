@@ -2995,7 +2995,7 @@ class TestUnbloatV0911Hardening(unittest.TestCase):
         res = vault.fold(content=blob, label="big.log", preserve_patterns=[r"a.*b"])
         elapsed = time.monotonic() - t0
         self.assertTrue(res.folded)
-        self.assertLess(elapsed, 2.5)
+        self.assertLess(elapsed, 1.0)
 
         # 2. --redact + --preserve-pattern must never leak the original secret
         fake_secret = "sk-ant-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4"
@@ -3831,6 +3831,56 @@ class TestUnbloatV0921Hardening(unittest.TestCase):
         cubic_res = vault.fold(cubic_blob, label="cubic.log", preserve_patterns=[r"a.*b.*c"])
         self.assertTrue(cubic_res.folded)
         self.assertLess(time.perf_counter() - t0, 0.5)
+
+
+class TestUnbloatV0922Features(unittest.TestCase):
+    """Regression tests for v0.9.22 unbounded-repeat AST cap vs deep bounded pattern preservation."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_unbounded_repeat_fast_cap_and_bounded_pattern_past_40k_column(self) -> None:
+        import time
+        from unbloat.vault import _has_unbounded_repeat
+
+        self.assertTrue(_has_unbounded_repeat(r"a.*b"))
+        self.assertTrue(_has_unbounded_repeat(r"prefix_\w+"))
+        self.assertTrue(_has_unbounded_repeat(r"a{1,}b"))
+        self.assertFalse(_has_unbounded_repeat(r"0x[0-9a-fA-F]{64}"))
+        self.assertFalse(_has_unbounded_repeat(r"0x[0-9a-fA-F]{40}"))
+        self.assertFalse(_has_unbounded_repeat(r"CVE-\d{4}-\d{4,7}"))
+
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+
+        # 1. Unbounded `a.*b` on 200,000-char line finishes well under 1.0s (even on Python 3.10)
+        unbounded_blob = ("a" * 200_000) + "\n" + "\n".join(
+            f"2026-12-29T12:00:{i%60:02d}Z INFO idx={i}" for i in range(60)
+        )
+        t0 = time.perf_counter()
+        r_fast = vault.fold(unbounded_blob, label="unbounded.log", preserve_patterns=[r"a.*b"])
+        dt = time.perf_counter() - t0
+        self.assertTrue(r_fast.folded)
+        self.assertLess(dt, 1.0)
+
+        # 2. Bounded fixed-width pattern (66-char tx hash) past column 40,000 is extracted 100% verbatim
+        tx_deep = "0x" + ("c4" * 32)
+        self.assertEqual(len(tx_deep), 66)
+        deep_line = ("z" * 42_000) + " tx=" + tx_deep + " end=ok"
+        deep_blob = deep_line + "\n" + "\n".join(
+            f"2026-12-29T12:01:{i%60:02d}Z INFO idx={i}" for i in range(60)
+        )
+        r_deep = vault.fold(
+            deep_blob,
+            label="deep_tx.log",
+            preserve_patterns=[r"0x[0-9a-fA-F]{64}"],
+        )
+        self.assertTrue(r_deep.folded)
+        self.assertIn("Preserved Values:", r_deep.rendered)
+        self.assertIn(f"[L1] {tx_deep}", r_deep.rendered)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.22
+
+- **Python 3.10 regex backtracking fix for `preserve_patterns` (`vault.py`).**
+  - Added AST helper `_has_unbounded_repeat()` (`re._parser` / `sre_parse`) and `MAX_PRESERVE_UNBOUNDED_LINE_CHARS = 8192` in `_extract_preserved_patterns()` (plus in-loop deadline checks).
+  - Patterns containing unbounded repeats (`.*`, `.+`, `\w+`, `a{1,}`) cap per-line scan width safely so CPython 3.10 never triggers multi-second `O(n^2)` backtracking on 64 KiB+ single lines (fixing `macos-latest / Python 3.10` CI), while fixed/bounded patterns (`0x[0-9a-fA-F]{64}`, `0x[0-9a-fA-F]{40}`, `CVE-\d{4}-\d{4,7}`) continue scanning up to `MAX_REGEX_LINE_CHARS` (65,536 chars) verbatim.
+- **Conversion-first `README.md` restructure.**
+  - Reordered sections so the 30-second install/setup quickstart (`unbloat setup`, `unbloat doctor`, `unbloat init`, `unbloat mcp-proxy`), Study 7 head-to-head proof, honest trade-offs, 4 Folds architecture, and CLI/MCP/preset reference appear above the full multi-study benchmark tables while keeping 100% of verified benchmark data and figures intact.
+  - Added the GitHub Actions CI status badge, clarified UTF-8 byte losslessness and folding-engine model independence, and replaced the duplicated release wall with a concise summary linking to `CHANGELOG.md`.
+
 ## 0.9.21
 
 - **Zero-friction onboarding (`onboarding.py`, `cli.py`).**
