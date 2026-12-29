@@ -368,13 +368,44 @@ class UnbloatMCPServer:
             return out
         raise UnbloatError(f"`{arg_name}` must be a string or list of strings, got {type(raw).__name__}.")
 
+    @staticmethod
+    def _parse_int_arg(
+        raw: Any,
+        arg_name: str,
+        *,
+        default: int | None = None,
+        min_val: int | None = None,
+        max_val: int | None = None,
+    ) -> int | None:
+        if raw is None:
+            return default
+        if isinstance(raw, bool):
+            raise UnbloatError(f"`{arg_name}` must be an integer, got boolean.")
+        try:
+            val = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise UnbloatError(f"`{arg_name}` must be an integer, got {raw!r}.") from exc
+        if min_val is not None and val < min_val:
+            if max_val is not None:
+                raise UnbloatError(f"`{arg_name}` must be between {min_val} and {max_val}.")
+            raise UnbloatError(f"`{arg_name}` must be >= {min_val}.")
+        if max_val is not None and val > max_val:
+            if min_val is not None:
+                raise UnbloatError(f"`{arg_name}` must be between {min_val} and {max_val}.")
+            raise UnbloatError(f"`{arg_name}` must be <= {max_val}.")
+        return val
+
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> str:
         if name == "unbloat_fold":
-            budget = args.get("budget_tokens")
+            budget = self._parse_int_arg(args.get("budget_tokens"), "budget_tokens", min_val=1)
             focus = args.get("focus")
-            focus_ctx = int(args.get("focus_context", 3))
-            focus_max = int(args.get("focus_max_lines", 40))
+            focus_ctx = self._parse_int_arg(args.get("focus_context"), "focus_context", default=3, min_val=0)
+            assert focus_ctx is not None
+            focus_max = self._parse_int_arg(args.get("focus_max_lines"), "focus_max_lines", default=40, min_val=1)
+            assert focus_max is not None
             redact = args.get("redact_secrets")
+            if redact is not None and not isinstance(redact, bool):
+                raise UnbloatError("`redact_secrets` must be a boolean.")
             pfields = self._parse_str_list_arg(args.get("preserve_fields"), "preserve_fields")
             ppats = self._parse_str_list_arg(args.get("preserve_patterns"), "preserve_patterns")
             file_path = args.get("path")
@@ -383,11 +414,11 @@ class UnbloatMCPServer:
                 res = self.vault.fold_file(
                     path=safe_path,
                     label=str(args["label"]) if args.get("label") else None,
-                    budget_tokens=int(budget) if budget else None,
+                    budget_tokens=budget,
                     focus=str(focus) if focus is not None else None,
                     focus_context=focus_ctx,
                     focus_max_lines=focus_max,
-                    redact_secrets=bool(redact) if redact is not None else None,
+                    redact_secrets=redact,
                     preserve_fields=pfields,
                     preserve_patterns=ppats,
                 )
@@ -395,11 +426,11 @@ class UnbloatMCPServer:
                 res = self.vault.fold(
                     content=str(args.get("content", "")),
                     label=str(args.get("label", "payload")),
-                    budget_tokens=int(budget) if budget else None,
+                    budget_tokens=budget,
                     focus=str(focus) if focus is not None else None,
                     focus_context=focus_ctx,
                     focus_max_lines=focus_max,
-                    redact_secrets=bool(redact) if redact is not None else None,
+                    redact_secrets=redact,
                     preserve_fields=pfields,
                     preserve_patterns=ppats,
                 )
@@ -409,15 +440,14 @@ class UnbloatMCPServer:
 
         if name == "unbloat_unfold":
             raw_ranges = args.get("ranges")
-            raw_max_lines = args.get("max_lines")
-            if raw_max_lines is not None:
-                if isinstance(raw_max_lines, bool):
-                    raise UnbloatError("`max_lines` must be an integer between 1 and 500.")
-                max_lines_val = int(raw_max_lines)
-                if not (1 <= max_lines_val <= MAX_UNFOLD_LINES):
-                    raise UnbloatError(f"`max_lines` must be between 1 and {MAX_UNFOLD_LINES}.")
-            else:
-                max_lines_val = MAX_UNFOLD_LINES
+            max_lines_val = self._parse_int_arg(
+                args.get("max_lines"),
+                "max_lines",
+                default=MAX_UNFOLD_LINES,
+                min_val=1,
+                max_val=MAX_UNFOLD_LINES,
+            )
+            assert max_lines_val is not None
 
             if raw_ranges is not None:
                 conflicting = [
@@ -435,35 +465,41 @@ class UnbloatMCPServer:
                 for item in raw_ranges:
                     if not isinstance(item, (list, tuple)) or not (1 <= len(item) <= 2):
                         raise UnbloatError("Each entry in `ranges` must be [start_line, end_line] or [start_line].")
-                    s_val = int(item[0])
-                    e_val = int(item[1]) if len(item) == 2 and item[1] is not None else None
+                    s_val = self._parse_int_arg(item[0], "ranges.start_line")
+                    if s_val is None:
+                        raise UnbloatError("Each entry in `ranges` requires an integer start_line.")
+                    e_val = self._parse_int_arg(item[1], "ranges.end_line") if len(item) == 2 else None
                     parsed_ranges.append((s_val, e_val))
                 return self.vault.unfold_ranges(str(args["slot_id"]), parsed_ranges, max_lines=max_lines_val)
-            start = int(args.get("start_line", 1))
-            end_raw = args.get("end_line")
-            end = int(end_raw) if end_raw is not None else None
-            cs_raw = args.get("char_start")
-            ce_raw = args.get("char_end")
+            start = self._parse_int_arg(args.get("start_line"), "start_line", default=1)
+            assert start is not None
+            end = self._parse_int_arg(args.get("end_line"), "end_line")
+            cs = self._parse_int_arg(args.get("char_start"), "char_start")
+            ce = self._parse_int_arg(args.get("char_end"), "char_end")
             return self.vault.unfold(
                 str(args["slot_id"]),
                 start_line=start,
                 end_line=end,
                 max_lines=max_lines_val,
-                char_start=int(cs_raw) if cs_raw is not None else None,
-                char_end=int(ce_raw) if ce_raw is not None else None,
+                char_start=cs,
+                char_end=ce,
             )
 
         if name == "unbloat_search":
-            raw_mm = args.get("max_matches", 12)
-            if isinstance(raw_mm, bool):
-                raise UnbloatError("`max_matches` must be an integer between 1 and 200.")
-            max_matches_val = int(raw_mm)
-            if not (1 <= max_matches_val <= 200):
-                raise UnbloatError("`max_matches` must be between 1 and 200.")
+            max_matches_val = self._parse_int_arg(
+                args.get("max_matches"),
+                "max_matches",
+                default=12,
+                min_val=1,
+                max_val=200,
+            )
+            assert max_matches_val is not None
+            ctx_val = self._parse_int_arg(args.get("context_lines"), "context_lines", default=2, min_val=0)
+            assert ctx_val is not None
             return self.vault.search(
                 slot_id=str(args["slot_id"]),
                 query=str(args["query"]),
-                context_lines=int(args.get("context_lines", 2)),
+                context_lines=ctx_val,
                 max_matches=max_matches_val,
             )
 

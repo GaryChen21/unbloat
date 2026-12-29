@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.21
+
+- **Zero-friction onboarding (`onboarding.py`, `cli.py`).**
+  - Added `unbloat doctor [--json]`, a 100% read-only diagnostic check for runtime/tokenizer status, vault writability/ledger telemetry, `.unbloat.toml` validity, and MCP setup status across Claude Code (including hooks), Cursor, Windsurf, Codex, Antigravity, OpenCode, and Claude Desktop.
+  - Added `unbloat setup --client <name> [--apply] [--uninstall] [--command python|unbloat] [--config-path PATH]` (dry-run preview by default; with `--apply`, creates timestamped `.unbloat.bak.<ts>` backups, preserves all existing JSON/TOML settings and servers, and writes atomically).
+- **Adversarial hardening on v0.9.20 (`config.py`, `parser.py`, `vault.py`, `mcp_server.py`).**
+  - `.unbloat.toml` enforces a 64 KiB file size ceiling before reading into RAM, blocks symlinks escaping the project/repo boundary or pointing into sensitive credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`), and enforces safe numeric ranges (`min_fold_tokens` in `50..50_000`, `budget_tokens` in `100..50_000`, `max_vault_bytes` in `0..1 GiB`).
+  - Hardened `parse_toml_fallback()` (Python 3.10 stdlib parser) for full `tomllib` parity on `#` inside quoted strings, literal single-quoted strings, Unicode surrogate/control-character rejection, trailing commas in multi-line arrays, CRLF, UTF-8 BOM, and exact per-element error line numbers.
+  - Bounded per-line regex probes in `_is_code_definition` and `_extract_log_stack_traces`, tightened JS/Go error headline prefixes, aligned `_looks_like_jsonl` with `\n`-exact `_split_lines`, and capped total JSONL parse bytes and nested anomaly message signatures for linear `O(n)` runtime on 100 KB+ minified lines.
+  - Hardened `vault.unfold`, `vault.unfold_ranges`, `vault.search`, and `UnbloatMCPServer` integer parameter parsing to reject boolean values (`True`/`False`) and non-positive limits.
+- **Multi-OS and multi-Python CI (`.github/workflows/ci.yml`).**
+  - Added automated GitHub Actions matrix across Linux (Python 3.10, 3.11, 3.12, 3.13), Windows (3.10, 3.12), and macOS (3.10, 3.12) running strict `ResourceWarning` unit tests, Study 7 ingress regression gate (`10/10` answered, `<= 3,837` tokens), and release hygiene checks.
+
 ## 0.9.20
 
 Pre-1.0 Release Candidate: zero-dependency project configuration, JSONL/stack-trace/TS structural digests, typed error hierarchy, `schema_version: 1` vault metadata, and formal public contract tests.

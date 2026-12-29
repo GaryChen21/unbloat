@@ -1433,6 +1433,9 @@ class UnbloatVault:
         char_end: int | None = None,
     ) -> str:
         """Retrieve exact 1-based verbatim lines (or character slice on long lines) from a slot."""
+        if isinstance(max_lines, bool) or int(max_lines) < 1:
+            raise UnbloatError("`max_lines` must be an integer >= 1.")
+        max_lines = int(max_lines)
         slot = self._read_slot(slot_id)
         lines: list[str] = slot["lines"]
         n_lines = len(lines)
@@ -1493,6 +1496,9 @@ class UnbloatVault:
         max_lines: int = MAX_UNFOLD_LINES,
     ) -> str:
         """Retrieve multiple non-contiguous 1-based line ranges in a single call (bounded by max_lines)."""
+        if isinstance(max_lines, bool) or int(max_lines) < 1:
+            raise UnbloatError("`max_lines` must be an integer >= 1.")
+        max_lines = int(max_lines)
         if not ranges:
             raise UnbloatError("Provide at least one (start_line, end_line) range.")
         if len(ranges) == 1:
@@ -1573,6 +1579,9 @@ class UnbloatVault:
         timestamp: float | None = None,
     ) -> str:
         """Search verbatim content inside a slot (regex or case-insensitive substring)."""
+        if isinstance(max_matches, bool) or int(max_matches) < 1:
+            raise UnbloatError("`max_matches` must be an integer >= 1.")
+        max_matches = int(max_matches)
         slot = self._read_slot(slot_id)
         lines: list[str] = slot["lines"]
         n_lines = len(lines)
@@ -2189,7 +2198,7 @@ class UnbloatVault:
         slot_files = sorted(self.slots_dir.glob("s_*.json"))
         vault_bytes = 0
         oldest_age_s = 0.0
-        now_ts = time.time()
+        now_ts = self._clock()
         for sp in slot_files:
             try:
                 st = sp.stat()

@@ -189,7 +189,7 @@ def detect_content_type(text: str, source_hint: str = "") -> str:
         return "python"
     if ext in {".csv", ".tsv"}:
         return "table"
-    if ext in {".jsonl", ".ndjson"} and _looks_like_jsonl(text):
+    if ext in {".jsonl", ".ndjson"} and _looks_like_jsonl(text, min_ratio=0.50, min_objs=2):
         return "jsonl"
     if ext == ".json":
         if _looks_like_json(stripped):
@@ -303,21 +303,21 @@ def _looks_like_json(stripped: str) -> bool:
         return False
 
 
-def _looks_like_jsonl(text: str) -> bool:
-    """True when >=3 non-empty sampled lines are predominantly valid JSON objects (`{...}`)."""
+def _looks_like_jsonl(text: str, *, min_ratio: float = 0.70, min_objs: int = 3) -> bool:
+    """True when >=min_objs non-empty sampled lines are predominantly valid JSON objects (`{...}`)."""
     sampled: list[str] = []
-    for raw in text.splitlines():
+    for raw in _split_lines(text):
         s = raw.strip()
         if not s:
             continue
         sampled.append(s)
         if len(sampled) >= 60:
             break
-    if len(sampled) < 3:
+    if len(sampled) < min_objs:
         return False
     valid_objs = 0
     for ln in sampled:
-        if not (ln.startswith("{") and ln.endswith("}")):
+        if len(ln) > 262_144 or not (ln.startswith("{") and ln.endswith("}")):
             continue
         try:
             obj = json.loads(ln)
@@ -325,7 +325,7 @@ def _looks_like_jsonl(text: str) -> bool:
             continue
         if isinstance(obj, dict):
             valid_objs += 1
-    return valid_objs >= 3 and (valid_objs / len(sampled)) >= 0.70
+    return valid_objs >= min_objs and (valid_objs / len(sampled)) >= min_ratio
 
 
 def _looks_like_python(text: str) -> bool:
@@ -384,11 +384,12 @@ def _is_ts_arrow_def(line: str) -> bool:
 
 
 def _is_code_definition(line: str) -> bool:
+    probe = line[:512]
     return bool(
-        _CODE_DEF_RE.match(line)
-        or _MODIFIED_METHOD_RE.match(line)
-        or _TS_EXTRA_DEF_RE.match(line)
-        or _is_ts_arrow_def(line)
+        _CODE_DEF_RE.match(probe)
+        or _MODIFIED_METHOD_RE.match(probe)
+        or _TS_EXTRA_DEF_RE.match(probe)
+        or _is_ts_arrow_def(probe)
     )
 
 
@@ -835,14 +836,14 @@ _PY_TB_EXC_RE = re.compile(
     r"^\s*([A-Za-z_][\w.]*(?:Error|Exception|Warning|KeyboardInterrupt|SystemExit|GeneratorExit)\b[^\r\n]*)"
 )
 _JS_ERR_HEAD_RE = re.compile(
-    r"^(?:.*?\b)?((?:Uncaught\s+)?[A-Za-z_$][\w$]*(?:Error|Exception):\s*[^\r\n]+|Error:\s*[^\r\n]+)"
+    r"^(?:[^\r\n]{0,160}?\b)?((?:Uncaught\s+)?[A-Za-z_$][\w$]*(?:Error|Exception):\s*[^\r\n]+|Error:\s*[^\r\n]+)"
 )
 _JS_AT_FRAME_RE = re.compile(r"^\s+at\s+(?:([^\s()]+)\s+\(([^()]+\:\d+(?::\d+)?)\)|([^\s()]+\:\d+(?::\d+)?))")
 _JAVA_EXC_HEAD_RE = re.compile(
     r"^(?:Exception in thread \"[^\"]+\"\s+|Caused by:\s+)?([A-Za-z0-9_$.]+(?:Exception|Error)(?::\s*[^\r\n]*)?)\s*$"
 )
 _JAVA_AT_FRAME_RE = re.compile(r"^\s+at\s+([A-Za-z0-9_$.<>]+)\(([^()]+\.(?:java|kt|scala):\d+)\)")
-_GO_PANIC_RE = re.compile(r"^(?:.*?\s)?panic:\s*([^\r\n]+)")
+_GO_PANIC_RE = re.compile(r"^(?:[^\r\n]{0,160}?\s)?panic:\s*([^\r\n]+)")
 _GO_FRAME_RE = re.compile(r"^\s*([^\s:]+\.go:\d+)\b")
 _RUST_PANIC_RE = re.compile(
     r"thread '([^']+)' panicked at (?:'([^']+)',\s*([^\s\r\n]+:\d+:\d+)|([^\s\r\n]+:\d+:\d+):?)"
@@ -871,7 +872,7 @@ def _extract_log_stack_traces(lines: list[str], max_traces: int = 4) -> list[str
     i = 0
 
     while i < n and len(traces) < max_traces:
-        ln = lines[i]
+        ln = lines[i][:1024]
 
         # 1. Python Traceback
         if _PY_TB_HEADER_RE.search(ln):
@@ -881,21 +882,22 @@ def _extract_log_stack_traces(lines: list[str], max_traces: int = 4) -> list[str
             exc_text = "Traceback"
             j = i + 1
             while j < min(n, i + 120):
-                fm = _PY_TB_FILE_RE.match(lines[j])
+                lj = lines[j][:1024]
+                fm = _PY_TB_FILE_RE.match(lj)
                 if fm:
                     frames.append((j + 1, fm.group(1), fm.group(2), (fm.group(3) or "").strip()))
                     j += 1
-                    if j < n and lines[j].startswith("    ") and not _PY_TB_FILE_RE.match(lines[j]):
+                    if j < n and lines[j][:8].startswith("    ") and not _PY_TB_FILE_RE.match(lines[j][:1024]):
                         j += 1
                     continue
                 if frames:
-                    em = _PY_TB_EXC_RE.match(lines[j])
+                    em = _PY_TB_EXC_RE.match(lj)
                     if em:
                         exc_line = j + 1
                         exc_text = em.group(1).strip()[:110]
                         j += 1
                         break
-                    if not lines[j].strip():
+                    if not lj.strip():
                         break
                 j += 1
             if frames:
@@ -923,8 +925,9 @@ def _extract_log_stack_traces(lines: list[str], max_traces: int = 4) -> list[str
                 end_ln = start_ln
             else:
                 loc = rm.group(4)
-                msg = lines[i + 1].strip()[:90] if (i + 1 < n and lines[i + 1].strip()) else "panicked"
-                end_ln = start_ln + (1 if i + 1 < n and lines[i + 1].strip() else 0)
+                nxt_s = lines[i + 1][:512].strip() if i + 1 < n else ""
+                msg = nxt_s[:90] if nxt_s else "panicked"
+                end_ln = start_ln + (1 if nxt_s else 0)
             sig = f"rust:{th_name}:{loc}:{msg}"
             if sig not in seen_sigs:
                 seen_sigs.add(sig)
@@ -941,11 +944,12 @@ def _extract_log_stack_traces(lines: list[str], max_traces: int = 4) -> list[str
             go_frames: list[tuple[int, str, str]] = []
             j = i + 1
             while j < min(n, i + 80):
-                gfm = _GO_FRAME_RE.match(lines[j])
+                lj = lines[j][:1024]
+                gfm = _GO_FRAME_RE.match(lj)
                 if gfm:
-                    fn_hint = lines[j - 1].strip()[:60] if j > i + 1 else ""
+                    fn_hint = lines[j - 1][:256].strip()[:60] if j > i + 1 else ""
                     go_frames.append((j + 1, gfm.group(1), fn_hint))
-                elif go_frames and not lines[j].strip():
+                elif go_frames and not lj.strip():
                     break
                 j += 1
             if go_frames:
@@ -962,14 +966,14 @@ def _extract_log_stack_traces(lines: list[str], max_traces: int = 4) -> list[str
                 continue
 
         # 4. Java / JVM stack trace (`...Exception: ...` followed by `at pkg.Cls.m(File.java:N)`)
-        if i + 1 < n and _JAVA_AT_FRAME_RE.match(lines[i + 1]):
+        if i + 1 < n and _JAVA_AT_FRAME_RE.match(lines[i + 1][:1024]):
             jm = _JAVA_EXC_HEAD_RE.match(ln.strip())
             headline = jm.group(1).strip()[:100] if jm else ln.strip()[:100]
             start_ln = i + 1
             j_frames: list[tuple[int, str, str]] = []
             j = i + 1
             while j < min(n, i + 80):
-                jfm = _JAVA_AT_FRAME_RE.match(lines[j])
+                jfm = _JAVA_AT_FRAME_RE.match(lines[j][:1024])
                 if jfm:
                     j_frames.append((j + 1, jfm.group(1), jfm.group(2)))
                     j += 1
@@ -990,14 +994,14 @@ def _extract_log_stack_traces(lines: list[str], max_traces: int = 4) -> list[str
                 continue
 
         # 5. JS / TS / Node V8 stack trace (`Error: ...` followed by `at fn (file:line:col)`)
-        if i + 1 < n and _JS_AT_FRAME_RE.match(lines[i + 1]):
+        if i + 1 < n and _JS_AT_FRAME_RE.match(lines[i + 1][:1024]):
             jsm = _JS_ERR_HEAD_RE.match(ln.strip())
             headline = jsm.group(1).strip()[:100] if jsm else ln.strip()[:100]
             start_ln = i + 1
             js_frames: list[tuple[int, str, str]] = []
             j = i + 1
             while j < min(n, i + 80):
-                jsfm = _JS_AT_FRAME_RE.match(lines[j])
+                jsfm = _JS_AT_FRAME_RE.match(lines[j][:1024])
                 if jsfm:
                     fn_name = jsfm.group(1) or ""
                     loc = jsfm.group(2) or jsfm.group(3) or ""
@@ -1355,10 +1359,21 @@ def _digest_jsonl(lines: list[str], max_items: int) -> list[str]:
         sampled_note = ""
 
     max_anom = max(0, min(max_items, 10))
+    parsed_chars = 0
+    max_parse_chars = 4_000_000
     for i in indices:
-        s = lines[i].strip()
+        raw_ln = lines[i]
+        if len(raw_ln) > 262_144:
+            non_json_lines += 1
+            continue
+        s = raw_ln.strip()
         if not s:
             continue
+        if parsed_chars + len(s) > max_parse_chars:
+            if not sampled_note:
+                sampled_note = f" (sampled up to 4 MB across {n:,} lines)"
+            break
+        parsed_chars += len(s)
         lineno = i + 1
         try:
             obj = json.loads(s)
@@ -1414,7 +1429,17 @@ def _digest_jsonl(lines: list[str], max_items: int) -> list[str]:
         if reasons:
             total_anomalies += 1
             tag = " ".join(reasons)
-            msg_sig = str(obj.get("msg") or obj.get("message") or obj.get("error") or tag)[:60]
+            raw_sig = obj.get("msg") or obj.get("message") or obj.get("error") or tag
+            if isinstance(raw_sig, str):
+                msg_sig = raw_sig[:60]
+            elif isinstance(raw_sig, (int, float, bool)):
+                msg_sig = str(raw_sig)[:60]
+            elif isinstance(raw_sig, dict):
+                msg_sig = f"dict({len(raw_sig)})"
+            elif isinstance(raw_sig, list):
+                msg_sig = f"list({len(raw_sig)})"
+            else:
+                msg_sig = tag[:60]
             sig = (tag, msg_sig)
             if sig not in seen_anomaly_sigs and len(anomalies) < max_anom:
                 seen_anomaly_sigs.add(sig)

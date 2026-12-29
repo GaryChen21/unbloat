@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-matrix:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.10"
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: windows-latest
+            python-version: "3.10"
+          - os: windows-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.10"
+          - os: macos-latest
+            python-version: "3.12"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package with zero external dependencies
+        run: python -m pip install -e . --no-deps
+
+      - name: Run full unit test suite (zero-dependency mode, strict ResourceWarning)
+        run: python -W error::ResourceWarning -m unittest discover -s tests -v
+
+      - name: Install optional exact tokenizer for Study 7 benchmark gate
+        run: python -m pip install -e ".[exact]"
+
+      - name: Run Study 7 ingress regression check
+        shell: bash
+        run: |
+          OUT_JSON="${RUNNER_TEMP}/study7_ci.json"
+          python benchmarks/study7_ingress_headtohead.py --json "${OUT_JSON}"
+          python - "${OUT_JSON}" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          fold = data["summary"]["unbloat_fold"]
+          answered = fold["answered"]
+          questions = fold["questions"]
+          tokens = fold["tokens"]
+          assert answered == 10 and questions == 10, f"Expected 10/10 answered, got {answered}/{questions}"
+          assert tokens <= 3837, f"Study 7 token regression: {tokens} > 3837"
+          print(f"Study 7 gate OK: unbloat_fold={tokens} tok ({fold['reduction_pct']}% cut), {answered}/{questions} answered")
+          PY
+
+      - name: Release hygiene check (versions, skill sync, zero em-dashes)
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: |
+          python - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          root = Path(".")
+
+          # 1. Verify all 7 version manifests match
+          pyproj = root.joinpath("pyproject.toml").read_text(encoding="utf-8")
+          m_py = re.search(r'^version\s*=\s*"([^"]+)"', pyproj, re.M)
+          assert m_py, "Missing version in pyproject.toml"
+
+          init_py = root.joinpath("src/unbloat/__init__.py").read_text(encoding="utf-8")
+          m_init = re.search(r'^__version__\s*=\s*"([^"]+)"', init_py, re.M)
+          assert m_init, "Missing __version__ in __init__.py"
+
+          skill_md = root.joinpath("skills/unbloat/SKILL.md").read_text(encoding="utf-8")
+          m_skill = re.search(r'^\s*version:\s*"([^"]+)"', skill_md, re.M)
+          assert m_skill, "Missing version in skills/unbloat/SKILL.md"
+
+          versions = {
+              "pyproject.toml": m_py.group(1),
+              "src/unbloat/__init__.py": m_init.group(1),
+              "package.json": json.loads(root.joinpath("package.json").read_text(encoding="utf-8"))["version"],
+              "plugin.json": json.loads(root.joinpath("plugin.json").read_text(encoding="utf-8"))["version"],
+              ".claude-plugin/plugin.json": json.loads(root.joinpath(".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"],
+              "gemini-extension.json": json.loads(root.joinpath("gemini-extension.json").read_text(encoding="utf-8"))["version"],
+              "skills/unbloat/SKILL.md": m_skill.group(1),
+          }
+          unique_versions = set(versions.values())
+          assert len(unique_versions) == 1, f"Version mismatch across manifests: {versions}"
+
+          # 2. Verify byte-for-byte sync between src/unbloat/*.py and skills/unbloat/scripts/unbloat/*.py
+          src_files = {p.name: p.read_bytes() for p in sorted(root.joinpath("src/unbloat").glob("*.py"))}
+          skill_files = {p.name: p.read_bytes() for p in sorted(root.joinpath("skills/unbloat/scripts/unbloat").glob("*.py"))}
+          assert set(src_files.keys()) == set(skill_files.keys()), (
+              f"Bundled skill file set mismatch: src={sorted(src_files)} vs skill={sorted(skill_files)}"
+          )
+          for fname, content in src_files.items():
+              assert content == skill_files[fname], f"Bundled skill out of sync: {fname}"
+
+          # 3. Verify zero em-dashes (\u2014) in public markdown docs
+          for doc_name in ("README.md", "CHANGELOG.md", "STABILITY.md"):
+              txt = root.joinpath(doc_name).read_text(encoding="utf-8")
+              count = txt.count("\u2014")
+              assert count == 0, f"Found {count} em-dash character(s) in {doc_name}"
+
+          print(f"Release hygiene OK: version={next(iter(unique_versions))}, {len(src_files)} synced modules, 0 em-dashes")
+          PY

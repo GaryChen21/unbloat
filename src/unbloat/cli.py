@@ -32,6 +32,13 @@ from .hooks import (
     render_hook_snippet,
 )
 from .mcp_server import run_mcp_server
+from .onboarding import (
+    SUPPORTED_SETUP_CLIENTS,
+    format_doctor_report,
+    format_setup_report,
+    run_doctor,
+    run_setup,
+)
 from .proxy import DEFAULT_PROXY_THRESHOLD_TOKENS, run_mcp_proxy
 from .scheduler import CacheAwareScheduler, PRICING_PRESETS
 from .vault import DEFAULT_FOCUS_MAX_LINES, UnbloatVault, dumps_utf8_safe, redact_secrets_text, resolve_vault_dir
@@ -400,6 +407,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--limit", type=int, default=25, help="Max transcripts when scanning default directory.")
     p_audit.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
+    # doctor
+    p_doc = sub.add_parser("doctor", help="Read-only diagnostics for runtime, vault, .unbloat.toml, and MCP clients.")
+    p_doc.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    # setup
+    p_setup = sub.add_parser(
+        "setup",
+        help="Preview (dry-run) or safely install/remove Unbloat MCP config for an AI coding client.",
+    )
+    p_setup.add_argument(
+        "--client",
+        choices=list(SUPPORTED_SETUP_CLIENTS),
+        required=True,
+        help="Target AI coding client (or 'generic' to print a standard JSON snippet).",
+    )
+    p_setup.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write changes atomically (with backup). Without --apply, runs as a safe dry-run preview.",
+    )
+    p_setup.add_argument(
+        "--uninstall",
+        action="store_true",
+        help="Remove only the 'unbloat' MCP entry while keeping all other servers intact.",
+    )
+    p_setup.add_argument(
+        "--command",
+        dest="command_mode",
+        choices=["python", "unbloat"],
+        default="python",
+        help="Executable style for MCP entry ('python' -> python -m unbloat.cli mcp, or 'unbloat' -> unbloat mcp).",
+    )
+    p_setup.add_argument(
+        "--config-path",
+        default=None,
+        help="Override target client configuration file path.",
+    )
+
     # Accept `--dir` and `--config` after the subcommand too: it used to work only before it, and
     # `unbloat fold --dir X file` swallowed the file path into "unrecognized arguments".
     for _sp in set(sub.choices.values()):
@@ -443,6 +488,23 @@ def _run(argv: list[str] | None = None) -> int:
         target_cfg.parent.mkdir(parents=True, exist_ok=True)
         target_cfg.write_text(rendered, encoding="utf-8")
         print(f"Created {target_cfg} (preset={args.preset})")
+        return 0
+
+    if args.cmd == "doctor":
+        doc_report = run_doctor(vault_dir=args.dir, config_path=cfg_arg)
+        print(json.dumps(doc_report, indent=2) if args.json else format_doctor_report(doc_report))
+        return int(doc_report["exit_code"])
+
+    if args.cmd == "setup":
+        setup_res = run_setup(
+            client=args.client,
+            apply=bool(args.apply),
+            uninstall=bool(args.uninstall),
+            command_mode=args.command_mode,
+            config_path=args.config_path,
+            vault_dir=args.dir,
+        )
+        print(format_setup_report(setup_res))
         return 0
 
     cfg = load_config(config_path=cfg_arg)

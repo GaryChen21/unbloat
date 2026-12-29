@@ -62,6 +62,10 @@ the repo is a ready-made stdio entry for hosts that take a JSON config.
 ## Quick start
 
 ```bash
+# 0. Check runtime, vault, .unbloat.toml, and detected AI coding clients (read-only)
+unbloat doctor
+unbloat setup --client cursor                                  # dry-run preview (pass --apply to install)
+
 # 1. Audit past sessions, offline (auto-finds Claude Code, Antigravity, Codex, Hermes)
 unbloat audit
 
@@ -500,6 +504,8 @@ flowchart LR
 ## CLI and MCP usage
 
 ```bash
+unbloat doctor                                                # read-only check of vault, config & MCP clients
+unbloat setup --client claude-code --apply                    # safely merge MCP entry (with backup; dry-run without --apply)
 unbloat init --preset web3                                    # optional .unbloat.toml (default, web3, k8s, security)
 unbloat run -- pytest -vv                                     # fold noisy command output
 unbloat fold production_worker.log                            # fold a log, module, JSON, JSONL or spec
@@ -602,6 +608,13 @@ python benchmarks/generate_assets.py                    # re-render the four REA
 ```
 
 ## What's new
+
+**0.9.21** adds `unbloat doctor [--json]` (100% read-only diagnostics for runtime, vault, `.unbloat.toml`,
+and 7 AI coding clients) and `unbloat setup --client <name>` (safe dry-run preview by default; atomic
+merge/uninstall with `.unbloat.bak` backup on `--apply` across JSON and Codex TOML configs), hardens
+`.unbloat.toml` against untrusted repos (64 KiB cap, symlink escape and `~/.ssh`/`~/.aws`/`~/.gnupg`
+guards, numeric bounds, full Python 3.10 `tomllib` fallback parity), guarantees `O(n)` parser speed on
+100 KB+ minified JSONL/log/TS lines, and ships multi-OS / Python 3.10-3.13 GitHub Actions CI.
 
 **0.9.20** (Pre-1.0 Release Candidate) adds zero-dependency `.unbloat.toml` project configuration
 and `unbloat init` presets (`default`, `web3`/`onchain`, `k8s`, `security`), dedicated JSONL/NDJSON

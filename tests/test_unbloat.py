@@ -3579,5 +3579,250 @@ class TestUnbloatV0920Features(unittest.TestCase):
         self.assertEqual(rc_run, 0)
 
 
+class TestUnbloatV0921Hardening(unittest.TestCase):
+    """Adversarial audit & hardening regression tests for v0.9.21 (Pillar 1)."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_config_size_cap_symlink_escape_numeric_bounds_and_clean_cli_error(self) -> None:
+        import io
+        import os
+        from contextlib import redirect_stderr
+        from unittest import mock
+        from unbloat.cli import main
+        from unbloat.config import (
+            InvalidConfigError,
+            MAX_CONFIG_BYTES,
+            build_config_from_dict,
+            discover_config_path,
+            load_config,
+        )
+
+        # 1. File > 64 KiB rejected before full load
+        oversized = self.root / "huge.toml"
+        oversized.write_text("# " + ("x" * (MAX_CONFIG_BYTES + 128)) + "\n", encoding="utf-8")
+        with self.assertRaises(InvalidConfigError) as ctx_big:
+            load_config(config_path=oversized)
+        self.assertIn(str(MAX_CONFIG_BYTES), str(ctx_big.exception))
+
+        # 2. Numeric bounds out-of-range rejected with InvalidConfigError
+        for bad_cfg in (
+            {"min_fold_tokens": 10},
+            {"min_fold_tokens": 50_001},
+            {"budget_tokens": 40},
+            {"budget_tokens": 50_001},
+            {"max_vault_bytes": -1},
+            {"max_vault_bytes": 1024 * 1024 * 1024 + 1},
+        ):
+            with self.assertRaises(InvalidConfigError, msg=f"Should reject {bad_cfg}"):
+                build_config_from_dict(bad_cfg)
+
+        # Valid boundary edges succeed
+        edge_ok = build_config_from_dict(
+            {"min_fold_tokens": 50, "budget_tokens": 100, "max_vault_bytes": 1024 * 1024 * 1024}
+        )
+        self.assertEqual(edge_ok.min_fold_tokens, 50)
+        self.assertEqual(edge_ok.budget_tokens, 100)
+        self.assertEqual(edge_ok.max_vault_bytes, 1024 * 1024 * 1024)
+
+        # 3. Symlink .unbloat.toml escaping repo boundary rejected
+        outside_cfg = self.root / "outside_evil.toml"
+        outside_cfg.write_text('preset = "default"\n', encoding="utf-8")
+        repo_dir = self.root / "untrusted_repo"
+        repo_dir.mkdir()
+        (repo_dir / ".git").mkdir()
+        link_cfg = repo_dir / ".unbloat.toml"
+
+        symlink_created = False
+        try:
+            os.symlink(outside_cfg, link_cfg)
+            symlink_created = True
+        except OSError:
+            # Windows without Developer Mode: exercise exact realpath escape path deterministically
+            link_cfg.write_text('preset = "default"\n', encoding="utf-8")
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("UNBLOAT_CONFIG", None)
+            if symlink_created:
+                with self.assertRaises(InvalidConfigError):
+                    discover_config_path(start_dir=repo_dir)
+            else:
+                orig_realpath = os.path.realpath
+
+                def _fake_realpath(p, *args, **kwargs):
+                    if Path(p).name == ".unbloat.toml":
+                        return orig_realpath(outside_cfg)
+                    return orig_realpath(p, *args, **kwargs)
+
+                with mock.patch("os.path.realpath", side_effect=_fake_realpath):
+                    with self.assertRaises(InvalidConfigError):
+                        discover_config_path(start_dir=repo_dir)
+
+        # 4. Config inside ~/.ssh sensitive directory rejected even when passed explicitly
+        fake_home = self.root / "fake_home"
+        ssh_dir = fake_home / ".ssh"
+        ssh_dir.mkdir(parents=True)
+        ssh_cfg = ssh_dir / "evil.toml"
+        ssh_cfg.write_text('preset = "default"\n', encoding="utf-8")
+        with mock.patch("pathlib.Path.home", return_value=fake_home):
+            with self.assertRaises(InvalidConfigError) as ctx_ssh:
+                load_config(config_path=ssh_cfg)
+            self.assertIn(".ssh", str(ctx_ssh.exception))
+
+        # 5. CLI auto_config=True with broken .unbloat.toml prints 1-line error without traceback
+        bad_dir = self.root / "broken_proj"
+        bad_dir.mkdir()
+        (bad_dir / ".unbloat.toml").write_text("min_fold_tokens = 5\n", encoding="utf-8")
+        err_buf = io.StringIO()
+        prev_cwd = Path.cwd()
+        try:
+            os.chdir(bad_dir)
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("UNBLOAT_CONFIG", None)
+                with redirect_stderr(err_buf):
+                    rc = main(["--dir", str(self.root / ".v_broken"), "stats"])
+        finally:
+            os.chdir(prev_cwd)
+        self.assertEqual(rc, 2)
+        err_txt = err_buf.getvalue().strip()
+        self.assertIn("unbloat: error:", err_txt)
+        self.assertNotIn("Traceback", err_txt)
+        self.assertEqual(len(err_txt.splitlines()), 1)
+
+    def test_parse_toml_fallback_parity_with_tomllib(self) -> None:
+        from unbloat.config import InvalidConfigError, parse_toml_fallback
+
+        doc = (
+            "\ufeff# BOM + CRLF + comments inside quotes + escapes + literal strings\r\n"
+            "[unbloat]\r\n"
+            'preset = "web3" # inline comment\r\n'
+            "redact_secrets = true\r\n"
+            "min_fold_tokens = 250\r\n"
+            "preserve_fields = [\r\n"
+            '  "a # not a comment",\r\n'
+            "  'b # also not a comment',\r\n"
+            '  "escaped \\"quote\\" \\\\ slash \\t tab \\u0041",\r\n'
+            "  'literal\\backslash\\untouched',\r\n"
+            "]\r\n"
+            "preserve_patterns = []\r\n"
+        )
+        fb = parse_toml_fallback(doc, source="parity.toml")
+        self.assertEqual(
+            fb["unbloat"]["preserve_fields"],
+            [
+                "a # not a comment",
+                "b # also not a comment",
+                'escaped "quote" \\ slash \t tab A',
+                r"literal\backslash\untouched",
+            ],
+        )
+        self.assertEqual(fb["unbloat"]["preserve_patterns"], [])
+
+        try:
+            import tomllib  # Python 3.11+
+        except ImportError:
+            tomllib = None  # type: ignore[assignment]
+        if tomllib is not None:
+            std = tomllib.loads(doc.lstrip("\ufeff"))
+            self.assertEqual(fb, std)
+
+        # Accurate line number inside multi-line array & surrogate / empty-comma rejections
+        bad_multiline = 'preserve_fields = [\n  "ok",\n  "still_ok",\n  unquoted_bad_token,\n]\n'
+        with self.assertRaises(InvalidConfigError) as ctx_ln:
+            parse_toml_fallback(bad_multiline, source="arr.toml")
+        self.assertIn("arr.toml:4:", str(ctx_ln.exception))
+
+        for bad_doc in (
+            'preset = "\\uD800"\n',
+            "preserve_fields = [,]\n",
+            'preserve_fields = ["a", , "b"]\n',
+            'preset = "bad\x01ctrl"\n',
+        ):
+            with self.assertRaises(InvalidConfigError, msg=f"Should reject {bad_doc!r}"):
+                parse_toml_fallback(bad_doc)
+
+    def test_adversarial_parser_linear_time_malformed_jsonl_and_crlf_anchors(self) -> None:
+        import time
+        from unbloat.parser import build_structural_digest
+
+        # 1. 120 KB minified lines across code, log, and JSONL must complete well under 0.5s
+        huge_code = "export const a = " + ("x + " * 30_000) + "1;\n" + "export function realFn() { return 1; }\n"
+        t0 = time.perf_counter()
+        d_code = build_structural_digest(huge_code, source_hint="bundle.ts")
+        dt_code = time.perf_counter() - t0
+        self.assertLess(dt_code, 0.5)
+        self.assertTrue(any("realFn" in ln for ln in d_code.summary_lines))
+
+        huge_log = "\n".join(
+            [
+                "2026-12-29T10:00:00Z INFO " + ("word " * 25_000) + "tail",
+                "2026-12-29T10:00:01Z ERROR Worker failed",
+                "Traceback (most recent call last):",
+                '  File "/app/src/worker.py", line 77, in handle',
+                "    run()",
+                "RuntimeError: boom",
+            ]
+        )
+        t1 = time.perf_counter()
+        d_log = build_structural_digest(huge_log, source_hint="app.log")
+        dt_log = time.perf_counter() - t1
+        self.assertLess(dt_log, 0.5)
+        self.assertTrue(any("[L3-L6]" in ln and "[L4]" in ln for ln in d_log.summary_lines))
+
+        # 2. Malformed & weird-typed JSONL with CRLF and blank lines preserves exact [L...] anchors
+        jsonl_lines = [
+            '{"ts": "2026-12-29T01:00:00Z", "level": "info", "status": 200, "msg": "start"}',  # L1
+            "",                                                                                  # L2 (blank)
+            "12345",                                                                             # L3 (non-dict int)
+            '["array", "not", "object"]',                                                        # L4 (non-dict list)
+            '{"ts": {"bad": 1}, "level": ["weird"], "status": true, "msg": "ok"}',               # L5 (weird field types)
+            '{"ts": "2026-12-29T01:00:05Z", "level": "error", "status": 503, "error": {"blob": "' + ("z" * 4000) + '"}}',  # L6
+            '{"ts": "2026-12-29T01:00:09Z", "level": "info", "status": 200, "msg": "done"}',     # L7
+        ]
+        crlf_jsonl = "\r\n".join(jsonl_lines) + "\r\n"
+        t2 = time.perf_counter()
+        d_jsonl = build_structural_digest(crlf_jsonl, source_hint="events.jsonl")
+        dt_jsonl = time.perf_counter() - t2
+        self.assertLess(dt_jsonl, 0.5)
+        self.assertEqual(d_jsonl.content_type, "jsonl")
+        rendered_jsonl = "\n".join(d_jsonl.summary_lines)
+        self.assertIn("[L6]", rendered_jsonl)
+        self.assertIn("[L1]", rendered_jsonl)
+        self.assertIn("[L7]", rendered_jsonl)
+
+    def test_vault_and_mcp_reject_bool_as_int_and_nonpositive_limits(self) -> None:
+        from unbloat.errors import UnbloatError
+
+        vault = UnbloatVault(root_dir=self.root / ".unbloat", min_fold_tokens=40)
+        srv = UnbloatMCPServer(vault=vault)
+        payload = "\n".join(f"def fn_{i}():\n    return {i}" for i in range(50))
+        res = vault.fold(payload, label="mod.py")
+
+        for bad_val in (0, -3, True, False):
+            with self.assertRaises(UnbloatError):
+                vault.unfold(res.slot_id, max_lines=bad_val)  # type: ignore[arg-type]
+            with self.assertRaises(UnbloatError):
+                vault.unfold_ranges(res.slot_id, [(1, 5)], max_lines=bad_val)  # type: ignore[arg-type]
+            with self.assertRaises(UnbloatError):
+                vault.search(res.slot_id, "fn_1", max_matches=bad_val)  # type: ignore[arg-type]
+
+        for tool_name, bad_args in (
+            ("unbloat_unfold", {"slot_id": res.slot_id, "start_line": True}),
+            ("unbloat_unfold", {"slot_id": res.slot_id, "ranges": [[True, 5]]}),
+            ("unbloat_search", {"slot_id": res.slot_id, "query": "fn_1", "context_lines": True}),
+            ("unbloat_fold", {"content": payload, "budget_tokens": True}),
+        ):
+            reply = srv.handle_message(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool_name, "arguments": bad_args}}
+            )
+            assert reply is not None
+            self.assertTrue(reply["result"].get("isError"), f"{tool_name} should reject {bad_args}")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -82,6 +82,8 @@ class TestPublicContract(unittest.TestCase):
             "hook",
             "audit",
             "init",
+            "doctor",
+            "setup",
         }
         self.assertEqual(choices, expected)
 

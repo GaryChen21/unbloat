@@ -29,6 +29,8 @@ Items in the **Stable** tier follow Semantic Versioning. Breaking changes to nam
 - `unbloat prune`
 - `unbloat mcp`
 - `unbloat init`
+- `unbloat doctor`
+- `unbloat setup`
 - Global options: `--version`, `--dir`, `--config`
 
 ### Python Public API (`unbloat`)
@@ -59,7 +61,7 @@ Items in the **Experimental** tier are tested and supported for daily use, but t
 
 - **Clean-room branching**: `unbloat_branch`, `unbloat branch`, and `UnbloatVault.branch_start` / `branch_get` / `branch_note` / `branch_resolve` / `list_branches`.
 - **Cache-TTL scheduler and budget advisor**: `unbloat_checkpoint`, `unbloat_budget`, `unbloat checkpoint`, `unbloat budget`, `CacheAwareScheduler`, `ProviderPricing`, `PRICING_PRESETS`, and `UnbloatVault.budget` / `export_handoff_capsule`.
-- **Proxies, hooks, and offline session auditor**: `unbloat api-proxy`, `unbloat mcp-proxy` (and legacy alias `unbloat proxy`), `unbloat hook`, and `unbloat audit`.
+- **Proxies, hooks, onboarding client schemas, and offline session auditor**: `unbloat api-proxy`, `unbloat mcp-proxy` (and legacy alias `unbloat proxy`), `unbloat hook`, `unbloat audit`, and third-party client config schemas detected/written by `unbloat doctor` / `unbloat setup` (which track upstream AI coding client format changes).
 - **Structural digest body formatting**: exact phrasing and heuristics inside per-type outlines (`python`, `code`, `json`, `jsonl`, `log`, `diff`, `table`, `testreport`, `pdf`, `document`), including the internal formatting of `Preserved Fields:` and `Preserved Values:` blocks.
 
 ## 3. Internal Surface
