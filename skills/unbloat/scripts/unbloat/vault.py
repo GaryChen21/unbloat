@@ -1032,14 +1032,22 @@ class UnbloatVault:
         capped = False
         timed_out = False
 
-        for _pat, rx in compiled:
+        for pat, rx in compiled:
+            exponent = _backtracking_degree(pat) + 1
+            if exponent <= 1:
+                line_cap = MAX_REGEX_LINE_CHARS
+            else:
+                line_cap = min(
+                    MAX_REGEX_LINE_CHARS,
+                    max(256, int((MAX_INPROCESS_REGEX_STEPS // 5) ** (1.0 / exponent))),
+                )
             for idx, ln in enumerate(lines, start=1):
                 if time.monotonic() >= deadline:
                     timed_out = True
                     break
-                # Always cap per-line regex scan length so O(n^2) patterns (e.g. `a.*b` or
-                # backreferences on a 10 MiB minified line) cannot blow past the deadline.
-                scan_ln = ln[:MAX_REGEX_LINE_CHARS]
+                # Bound worst-case O(L^exponent) backtracking per line (critical on Python 3.10 `re`,
+                # where `a.*b` on 64 KiB of 'a' takes ~2.1B steps / >3s without degree-scaled capping).
+                scan_ln = ln[:line_cap]
                 for m in rx.finditer(scan_ln):
                     val = m.group(0)
                     if not val:

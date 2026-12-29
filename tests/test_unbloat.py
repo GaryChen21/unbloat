@@ -3823,6 +3823,15 @@ class TestUnbloatV0921Hardening(unittest.TestCase):
             assert reply is not None
             self.assertTrue(reply["result"].get("isError"), f"{tool_name} should reject {bad_args}")
 
+        # Degree-scaled line cap keeps cubic `a.*b.*c` preserve_patterns under 0.5s on 200 KB lines
+        import time
+
+        cubic_blob = ("a" * 200_000) + "\n" + "\n".join(f"row={i}" for i in range(60))
+        t0 = time.perf_counter()
+        cubic_res = vault.fold(cubic_blob, label="cubic.log", preserve_patterns=[r"a.*b.*c"])
+        self.assertTrue(cubic_res.folded)
+        self.assertLess(time.perf_counter() - t0, 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()
