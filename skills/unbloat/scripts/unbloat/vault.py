@@ -18,15 +18,26 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 try:
     import re._parser as _re_parser  # type: ignore[attr-defined]
 except ImportError:  # pragma: no cover - Python 3.10 fallback
     import sre_parse as _re_parser  # type: ignore[no-redef]
 
+from .config import UnbloatConfig, load_config
+from .errors import (
+    BoardNotFoundError,
+    BranchNotFoundError,
+    ContentTooLargeError,
+    InvalidPatternError,
+    SlotNotFoundError,
+    UnbloatError,
+)
 from .parser import build_structural_digest, pretty_json_verbatim
 from .tokenizer import count_tokens, tokenizer_backend
+
+VAULT_SCHEMA_VERSION = 1
 
 # Guard rails. These exist because a "lossless" tool that silently corrupts or
 # silently grows without bound is worse than no tool at all.
@@ -502,28 +513,56 @@ class UnbloatVault:
     def __init__(
         self,
         root_dir: str | Path | None = None,
-        min_fold_tokens: int = 140,
+        min_fold_tokens: int | None = None,
         max_vault_bytes: int | None = None,
         redact_secrets: bool | None = None,
+        *,
+        config: UnbloatConfig | None = None,
+        auto_config: bool = False,
+        clock: Callable[[], float] | None = None,
     ) -> None:
+        self._clock: Callable[[], float] = clock if clock is not None else time.time
+        cfg = config if config is not None else (load_config() if auto_config else None)
+        self.config: UnbloatConfig | None = cfg
         self.root = resolve_vault_dir(root_dir)
         self.slots_dir = self.root / "slots"
         self.boards_dir = self.root / "boards"
         self.branches_dir = self.root / "branches"
         self.ledger_path = self.root / "ledger.json"
-        self.min_fold_tokens = min_fold_tokens
-        if redact_secrets is None:
-            self.redact_secrets = os.environ.get("UNBLOAT_REDACT_SECRETS", "").strip().lower() in ("1", "true", "yes")
+        if min_fold_tokens is not None:
+            self.min_fold_tokens = int(min_fold_tokens)
+        elif cfg is not None and cfg.min_fold_tokens is not None:
+            self.min_fold_tokens = cfg.min_fold_tokens
         else:
+            self.min_fold_tokens = 140
+        self.default_budget_tokens: int | None = cfg.budget_tokens if cfg is not None else None
+        self.default_preserve_fields: tuple[str, ...] = cfg.preserve_fields if cfg is not None else ()
+        self.default_preserve_patterns: tuple[str, ...] = cfg.preserve_patterns if cfg is not None else ()
+        if redact_secrets is not None:
             self.redact_secrets = bool(redact_secrets)
-        if max_vault_bytes is None:
-            env_cap = os.environ.get("UNBLOAT_MAX_VAULT_BYTES")
-            try:
-                self.max_vault_bytes = int(env_cap) if env_cap is not None else DEFAULT_MAX_VAULT_BYTES
-            except ValueError:
-                self.max_vault_bytes = DEFAULT_MAX_VAULT_BYTES
         else:
+            env_redact = os.environ.get("UNBLOAT_REDACT_SECRETS", "").strip().lower()
+            if env_redact in ("1", "true", "yes"):
+                self.redact_secrets = True
+            elif env_redact in ("0", "false", "no"):
+                self.redact_secrets = False
+            elif cfg is not None and cfg.redact_secrets is not None:
+                self.redact_secrets = bool(cfg.redact_secrets)
+            else:
+                self.redact_secrets = False
+        if max_vault_bytes is not None:
             self.max_vault_bytes = max(0, int(max_vault_bytes))
+        else:
+            env_cap = os.environ.get("UNBLOAT_MAX_VAULT_BYTES")
+            if env_cap is not None:
+                try:
+                    self.max_vault_bytes = max(0, int(env_cap))
+                except ValueError:
+                    self.max_vault_bytes = DEFAULT_MAX_VAULT_BYTES
+            elif cfg is not None and cfg.max_vault_bytes is not None:
+                self.max_vault_bytes = max(0, int(cfg.max_vault_bytes))
+            else:
+                self.max_vault_bytes = DEFAULT_MAX_VAULT_BYTES
         self._lock_state = threading.local()
         self._ensure_dirs()
 
@@ -651,10 +690,10 @@ class UnbloatVault:
             yield ledger
             self._save_ledger(ledger)
 
-    @staticmethod
-    def _default_ledger() -> dict[str, Any]:
-        now = time.time()
+    def _default_ledger(self) -> dict[str, Any]:
+        now = self._clock()
         return {
+            "schema_version": VAULT_SCHEMA_VERSION,
             "created_at": now,
             "last_turn_at": now,
             "last_api_call_at": 0.0,
@@ -692,12 +731,14 @@ class UnbloatVault:
         return merged
 
     def _save_ledger(self, ledger: dict[str, Any]) -> None:
+        ledger["schema_version"] = int(ledger.get("schema_version") or VAULT_SCHEMA_VERSION)
         ledger["tokenizer"] = tokenizer_backend()
         self._atomic_write(self.ledger_path, json.dumps(ledger, indent=2))
 
     def touch_turn(self, timestamp: float | None = None) -> None:
+        """Internal: update `last_turn_at` (`timestamp` parameter is deprecated; prefer `clock=`)."""
         with self._ledger_update() as ledger:
-            ledger["last_turn_at"] = timestamp if timestamp is not None else time.time()
+            ledger["last_turn_at"] = timestamp if timestamp is not None else self._clock()
 
     # -------------------------------------------------------------------------
     # Fold 1: Ingress Lossless Accordion Folding (`fold`, `unfold`, `search`)
@@ -722,7 +763,7 @@ class UnbloatVault:
             return
         with self._ledger_update() as ledger:  # reuse the lock; index write is cheap
             index = self._load_label_index()
-            index[label] = {"slot_id": slot_id, "updated_at": ledger.get("last_turn_at", time.time())}
+            index[label] = {"slot_id": slot_id, "updated_at": ledger.get("last_turn_at", self._clock())}
             self._atomic_write(self._label_index_path, json.dumps(index))
 
     def _previous_slot_for_label(self, label: str) -> dict[str, Any] | None:
@@ -814,7 +855,7 @@ class UnbloatVault:
             raise IsADirectoryError(f"Expected a file path, got: {file_path}")
         size = fp.stat().st_size
         if size > max_bytes:
-            raise ValueError(
+            raise ContentTooLargeError(
                 f"File '{fp.name}' is {size / 1048576:.1f} MiB, above the {max_bytes // 1048576} MiB fold "
                 "ceiling. Split it (e.g. `unbloat run -- head -n 50000 file.log`) or raise MAX_FOLD_BYTES."
             )
@@ -875,9 +916,9 @@ class UnbloatVault:
         """Return (hit_indices, rendered_blocks, timed_out, lines_capped) with a ReDoS wall-clock guard."""
         n_lines = len(lines)
         if len(query) > 500:
-            raise ValueError("Search query longer than 500 characters; narrow the pattern.")
+            raise InvalidPatternError("Search query longer than 500 characters; narrow the pattern.")
         if _has_nested_quantifier(query):
-            raise ValueError(
+            raise InvalidPatternError(
                 "Search query nests a quantifier or alternation inside a repeated group "
                 "(for example `(a+)+` or `(a|aa)+`), which can backtrack for minutes in Python's "
                 "regex engine. Drop the outer quantifier, or search for a literal substring."
@@ -940,30 +981,30 @@ class UnbloatVault:
     @staticmethod
     def _validate_preserve_fields(fields: list[str]) -> list[str]:
         if len(fields) > 32:
-            raise ValueError(f"Too many preserve_fields ({len(fields)} > 32).")
+            raise InvalidPatternError(f"Too many preserve_fields ({len(fields)} > 32).")
         cleaned: list[str] = []
         for raw_f in fields:
             if not isinstance(raw_f, str) or not raw_f.strip():
                 continue
             name = raw_f.strip()
             if len(name) > 128:
-                raise ValueError("Preserve field name longer than 128 characters.")
+                raise InvalidPatternError("Preserve field name longer than 128 characters.")
             cleaned.append(name)
         return cleaned
 
     @staticmethod
     def _validate_preserve_patterns(patterns: list[str]) -> list[tuple[str, re.Pattern[str]]]:
         if len(patterns) > 32:
-            raise ValueError(f"Too many preserve_patterns ({len(patterns)} > 32).")
+            raise InvalidPatternError(f"Too many preserve_patterns ({len(patterns)} > 32).")
         compiled: list[tuple[str, re.Pattern[str]]] = []
         for raw_pat in patterns:
             if not isinstance(raw_pat, str) or not raw_pat.strip():
                 continue
             pat = raw_pat.strip()
             if len(pat) > 500:
-                raise ValueError("Preserve pattern longer than 500 characters; narrow the pattern.")
+                raise InvalidPatternError("Preserve pattern longer than 500 characters; narrow the pattern.")
             if _has_nested_quantifier(pat):
-                raise ValueError(
+                raise InvalidPatternError(
                     "Preserve pattern nests a quantifier or alternation inside a repeated group "
                     "(for example `(a+)+` or `(a|aa)+`), which can backtrack for minutes in Python's "
                     "regex engine. Rewrite it without nested repeats."
@@ -971,7 +1012,7 @@ class UnbloatVault:
             try:
                 rx = re.compile(pat)
             except re.error as exc:
-                raise ValueError(f"Invalid preserve pattern {pat!r}: {exc}") from exc
+                raise InvalidPatternError(f"Invalid preserve pattern {pat!r}: {exc}") from exc
             compiled.append((pat, rx))
         return compiled
 
@@ -1073,15 +1114,21 @@ class UnbloatVault:
         preserve_fields: list[str] | None = None,
         preserve_patterns: list[str] | None = None,
     ) -> FoldResult:
-        """Fold `content` into a lossless vault slot and return a line-indexed structural map."""
-        now = timestamp if timestamp is not None else time.time()
-        valid_fields = self._validate_preserve_fields(preserve_fields) if preserve_fields else None
-        compiled_preserve = self._validate_preserve_patterns(preserve_patterns) if preserve_patterns else []
+        """Fold `content` into a lossless vault slot and return a line-indexed structural map.
+
+        Note: `timestamp` is deprecated in 0.9.20; inject `clock=` into `UnbloatVault` instead.
+        """
+        now = timestamp if timestamp is not None else self._clock()
+        merged_fields: list[str] = list(dict.fromkeys([*self.default_preserve_fields, *(preserve_fields or [])]))
+        merged_patterns: list[str] = list(dict.fromkeys([*self.default_preserve_patterns, *(preserve_patterns or [])]))
+        valid_fields = self._validate_preserve_fields(merged_fields) if merged_fields else None
+        compiled_preserve = self._validate_preserve_patterns(merged_patterns) if merged_patterns else []
+        budget_tokens = budget_tokens if budget_tokens is not None else self.default_budget_tokens
         if not content:
             return FoldResult("inline", False, "inline", 0, 0, 0, 0, False, content)
         n_bytes = len(content.encode("utf-8", errors="replace"))
         if n_bytes > MAX_FOLD_BYTES:
-            raise ValueError(
+            raise ContentTooLargeError(
                 f"Payload is {n_bytes / 1048576:.1f} MiB, above the {MAX_FOLD_BYTES // 1048576} MiB fold "
                 "ceiling. Split it (e.g. `unbloat run -- head -n 50000 file.log`) or raise MAX_FOLD_BYTES."
             )
@@ -1315,6 +1362,7 @@ class UnbloatVault:
         with self._write_lock():
             if not dedup or not slot_path.exists():
                 record: dict[str, Any] = {
+                    "schema_version": VAULT_SCHEMA_VERSION,
                     "slot_id": slot_id,
                     "label": label,
                     "sha256": sha,
@@ -1432,7 +1480,7 @@ class UnbloatVault:
 
         spent = count_tokens(out)
         with self._ledger_update() as ledger:
-            ledger["last_turn_at"] = timestamp if timestamp is not None else time.time()
+            ledger["last_turn_at"] = timestamp if timestamp is not None else self._clock()
             ledger["unfolds_count"] += 1
             ledger["unfold_tokens_spent"] += spent
         return out
@@ -1446,7 +1494,7 @@ class UnbloatVault:
     ) -> str:
         """Retrieve multiple non-contiguous 1-based line ranges in a single call (bounded by max_lines)."""
         if not ranges:
-            raise ValueError("Provide at least one (start_line, end_line) range.")
+            raise UnbloatError("Provide at least one (start_line, end_line) range.")
         if len(ranges) == 1:
             return self.unfold(slot_id, ranges[0][0], ranges[0][1], timestamp=timestamp, max_lines=max_lines)
 
@@ -1497,7 +1545,7 @@ class UnbloatVault:
         )
         spent = count_tokens(out)
         with self._ledger_update() as ledger:
-            ledger["last_turn_at"] = timestamp if timestamp is not None else time.time()
+            ledger["last_turn_at"] = timestamp if timestamp is not None else self._clock()
             ledger["unfolds_count"] += 1
             ledger["unfold_tokens_spent"] += spent
         return out
@@ -1556,7 +1604,7 @@ class UnbloatVault:
 
         spent = count_tokens(out + timeout_note)
         with self._ledger_update() as ledger:
-            ledger["last_turn_at"] = timestamp if timestamp is not None else time.time()
+            ledger["last_turn_at"] = timestamp if timestamp is not None else self._clock()
             ledger["searches_count"] += 1
             ledger["search_tokens_spent"] = int(ledger.get("search_tokens_spent", 0)) + spent
         return out + timeout_note
@@ -1587,10 +1635,10 @@ class UnbloatVault:
         # Reject anything that is not a plain content hash: blocks `../` traversal and
         # keeps the vault directory the only place slots can come from.
         if not SLOT_ID_RE.match(clean):
-            raise ValueError(f"Invalid slot id {slot_id!r}; expected the form s_<hex> as shown in the digest.")
+            raise SlotNotFoundError(f"Invalid slot id {slot_id!r}; expected the form s_<hex> as shown in the digest.")
         path = self.slots_dir / f"{clean}.json"
         if not path.exists():
-            raise KeyError(f"Unbloat vault slot '{clean}' not found in {self.slots_dir}")
+            raise SlotNotFoundError(f"Unbloat vault slot '{clean}' not found in {self.slots_dir}")
         return json.loads(path.read_text(encoding="utf-8"))
 
     # -------------------------------------------------------------------------
@@ -1639,11 +1687,11 @@ class UnbloatVault:
     ) -> dict[str, Any]:
         """Apply a targeted text replacement to an existing whiteboard without re-sending the full draft."""
         if not old_text:
-            raise ValueError("old_text must be non-empty for board patch.")
+            raise UnbloatError("old_text must be non-empty for board patch.")
         slug = _slugify(name, "default")
         path = self.boards_dir / f"{slug}.json"
         if not path.exists():
-            raise FileNotFoundError(f"Whiteboard '{name}' does not exist.")
+            raise BoardNotFoundError(f"Whiteboard '{name}' does not exist.")
         board = json.loads(path.read_text(encoding="utf-8"))
         current = str(board["current_content"])
         count = current.count(old_text)
@@ -1654,9 +1702,9 @@ class UnbloatVault:
             new_text = re.sub(r"\r?\n", "\r\n", new_text)
             count = current.count(old_text)
         if count == 0:
-            raise ValueError(f"old_text not found in whiteboard '{slug}'.")
+            raise UnbloatError(f"old_text not found in whiteboard '{slug}'.")
         if count > 1 and not replace_all:
-            raise ValueError(
+            raise UnbloatError(
                 f"old_text matched {count} times in whiteboard '{slug}'; include more context or pass replace_all=true."
             )
         updated = current.replace(old_text, new_text) if replace_all else current.replace(old_text, new_text, 1)
@@ -1684,7 +1732,7 @@ class UnbloatVault:
         if self.redact_secrets:
             content, _ = redact_secrets_text(content)
             note, _ = redact_secrets_text(note)
-        now = timestamp if timestamp is not None else time.time()
+        now = timestamp if timestamp is not None else self._clock()
         slug = _slugify(name, "default")
         path = self.boards_dir / f"{slug}.json"
         new_tokens = count_tokens(content)
@@ -1721,6 +1769,7 @@ class UnbloatVault:
             history = []
 
         record = {
+            "schema_version": VAULT_SCHEMA_VERSION,
             "name": slug,
             "version": version,
             "updated_at": now,
@@ -1759,7 +1808,7 @@ class UnbloatVault:
         slug = _slugify(name, "default")
         path = self.boards_dir / f"{slug}.json"
         if not path.exists():
-            raise KeyError(f"Whiteboard '{slug}' not found.")
+            raise BoardNotFoundError(f"Whiteboard '{slug}' not found.")
         board = json.loads(path.read_text(encoding="utf-8"))
         if since_version is not None:
             rendered = self._board_delta(slug, board, int(since_version))
@@ -1770,7 +1819,7 @@ class UnbloatVault:
             )
         spent = count_tokens(rendered)
         with self._ledger_update() as ledger:
-            ledger["last_turn_at"] = time.time()
+            ledger["last_turn_at"] = self._clock()
             ledger["board_tokens_spent"] = int(ledger.get("board_tokens_spent", 0)) + spent
         return rendered
 
@@ -1840,12 +1889,13 @@ class UnbloatVault:
             return self._branch_start_unlocked(name=name, goal=goal, timestamp=timestamp)
 
     def _branch_start_unlocked(self, name: str, goal: str, timestamp: float | None = None) -> str:
-        now = timestamp if timestamp is not None else time.time()
+        now = timestamp if timestamp is not None else self._clock()
         if self.redact_secrets:
             goal, _ = redact_secrets_text(goal)
         slug = _slugify(name, "exp")
         path = self.branches_dir / f"{slug}.json"
         record = {
+            "schema_version": VAULT_SCHEMA_VERSION,
             "name": slug,
             "goal": goal,
             "status": "active",
@@ -1857,13 +1907,21 @@ class UnbloatVault:
         self._atomic_write_json(path, record, indent=2)
         return f"[UNBLOAT:BRANCH {slug} STARTED | goal={goal}]"
 
+    def branch_get(self, name: str) -> dict[str, Any]:
+        """Read the stored metadata and attempts of an exploratory branch."""
+        slug = _slugify(name, "exp")
+        path = self.branches_dir / f"{slug}.json"
+        if not path.exists():
+            raise BranchNotFoundError(f"Branch '{slug}' not found.")
+        return json.loads(path.read_text(encoding="utf-8"))
+
     def branch_note(self, name: str, attempt: str, timestamp: float | None = None) -> str:
         """Quarantine a failed attempt, atomically and with the vault's redaction policy."""
         with self._write_lock():
             return self._branch_note_unlocked(name=name, attempt=attempt, timestamp=timestamp)
 
     def _branch_note_unlocked(self, name: str, attempt: str, timestamp: float | None = None) -> str:
-        now = timestamp if timestamp is not None else time.time()
+        now = timestamp if timestamp is not None else self._clock()
         if self.redact_secrets:
             attempt, _ = redact_secrets_text(attempt)
         slug = _slugify(name, "exp")
@@ -1893,7 +1951,7 @@ class UnbloatVault:
         timestamp: float | None = None,
     ) -> dict[str, Any]:
         """Collapse all failed exploratory attempts into a single verified conclusion."""
-        now = timestamp if timestamp is not None else time.time()
+        now = timestamp if timestamp is not None else self._clock()
         if self.redact_secrets:
             conclusion, _ = redact_secrets_text(conclusion)
         slug = _slugify(name, "exp")
@@ -1922,7 +1980,7 @@ class UnbloatVault:
                 except Exception:
                     existing = {}
                 if existing.get("sha256") != sha:
-                    raise ValueError(
+                    raise UnbloatError(
                         f"Vault slot id collision on {archive_slot}; refusing to overwrite a "
                         "different payload. Re-run the resolve."
                     )
@@ -1931,6 +1989,7 @@ class UnbloatVault:
                 self._atomic_write_json(
                     slot_path,
                     {
+                        "schema_version": VAULT_SCHEMA_VERSION,
                         "slot_id": archive_slot,
                         "label": f"branch:{slug}:attempts",
                         "sha256": sha,
@@ -2013,8 +2072,8 @@ class UnbloatVault:
         eats gigabytes: every fold stores the full raw lines as JSON.
         """
         if max_age_days is None and keep_newest is None and max_bytes is None:
-            raise ValueError("Provide max_age_days, keep_newest, and/or max_bytes; refusing to delete everything.")
-        now = time.time()
+            raise UnbloatError("Provide max_age_days, keep_newest, and/or max_bytes; refusing to delete everything.")
+        now = self._clock()
         cutoff = now - max_age_days * 86400 if max_age_days is not None else None
 
         with self._write_lock():
@@ -2104,7 +2163,7 @@ class UnbloatVault:
         advised compacting into a cache that was still hot.
         """
         with self._ledger_update() as ledger:
-            ledger["last_api_call_at"] = timestamp if timestamp is not None else time.time()
+            ledger["last_api_call_at"] = timestamp if timestamp is not None else self._clock()
 
     def stats(self) -> dict[str, Any]:
         ledger = self._load_ledger()
@@ -2150,7 +2209,7 @@ class UnbloatVault:
                 "max_vault_bytes": self.max_vault_bytes,
             },
             "auto_pruned_slots": int(ledger.get("auto_pruned_slots", 0)),
-            "seconds_since_last_turn": round(max(0.0, time.time() - float(ledger["last_turn_at"])), 1),
+            "seconds_since_last_turn": round(max(0.0, self._clock() - float(ledger["last_turn_at"])), 1),
             "last_turn_at": float(ledger["last_turn_at"]),
             "last_api_call_at": float(ledger.get("last_api_call_at") or 0.0),
             "slots_stored": len(list(self.slots_dir.glob("s_*.json"))),
@@ -2186,8 +2245,15 @@ class UnbloatVault:
         window_tokens: int,
         used_tokens: int,
         expected_remaining_turns: int = 8,
+        provider: str | None = None,
     ) -> dict[str, Any]:
         """Proactively report remaining context budget and a concrete next action."""
+        from .scheduler import PRICING_PRESETS
+
+        if provider is not None and provider not in PRICING_PRESETS:
+            raise UnbloatError(
+                f"Unknown provider preset '{provider}'. Choose from: {', '.join(PRICING_PRESETS)}"
+            )
         window = max(1, int(window_tokens))
         used = max(0, int(used_tokens))
         remaining = max(0, window - used)
@@ -2225,7 +2291,7 @@ class UnbloatVault:
             }
             for s in slots[:3]
         ]
-        return {
+        out_dict: dict[str, Any] = {
             "window_tokens": window,
             "used_tokens": used,
             "remaining_tokens": remaining,
@@ -2241,6 +2307,15 @@ class UnbloatVault:
             "prune_recommended": self.max_vault_bytes > 0 and vault_pct >= 85.0,
             "largest_slots": largest,
         }
+        if provider is not None:
+            pricing = PRICING_PRESETS[provider]
+            last_api = float(st.get("last_api_call_at") or 0.0)
+            last_act = max(float(st["last_turn_at"]), last_api)
+            elapsed = max(0.0, self._clock() - last_act)
+            out_dict["provider"] = provider
+            out_dict["cache_ttl_seconds"] = pricing.ttl_seconds
+            out_dict["cache_is_hot"] = elapsed < pricing.ttl_seconds
+        return out_dict
 
     def export_handoff_capsule(self) -> str:
         """Build a lossless State Capsule for clean session handoff after cache TTL expiry."""

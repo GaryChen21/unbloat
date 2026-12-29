@@ -23,6 +23,8 @@ from .api_proxy import (
     run_api_proxy,
 )
 from .audit import audit_transcripts, discover_default_transcripts, format_audit_report
+from .config import PRESET_ALIASES, load_config, render_starter_config
+from .errors import UnbloatError
 from .hooks import (
     DEFAULT_HOOK_THRESHOLD_TOKENS,
     handle_post_tool,
@@ -32,7 +34,7 @@ from .hooks import (
 from .mcp_server import run_mcp_server
 from .proxy import DEFAULT_PROXY_THRESHOLD_TOKENS, run_mcp_proxy
 from .scheduler import CacheAwareScheduler, PRICING_PRESETS
-from .vault import UnbloatVault, dumps_utf8_safe, redact_secrets_text, resolve_vault_dir
+from .vault import DEFAULT_FOCUS_MAX_LINES, UnbloatVault, dumps_utf8_safe, redact_secrets_text, resolve_vault_dir
 
 
 
@@ -181,7 +183,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--version", action="version", version=f"unbloat {__version__}")
     p.add_argument("--dir", default=None, help="Override .unbloat vault directory.")
+    p.add_argument("--config", default=None, help="Explicit path to .unbloat.toml configuration file.")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    # init
+    p_init = sub.add_parser("init", help="Create a starter .unbloat.toml configuration file in the current directory.")
+    p_init.add_argument(
+        "--preset",
+        choices=list(PRESET_ALIASES.keys()),
+        default="default",
+        help="Built-in domain preset (default, web3/onchain, k8s, security).",
+    )
+    p_init.add_argument("--force", action="store_true", help="Overwrite an existing .unbloat.toml file.")
 
     # fold
     p_fold = sub.add_parser("fold", help="Fold a file or stdin into the lossless vault.")
@@ -190,7 +203,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_fold.add_argument("--budget", type=int, default=None, help="Optional digest token ceiling.")
     p_fold.add_argument("--focus", default=None, help="Regex/keyword to inline matching verbatim snippets in one shot.")
     p_fold.add_argument("--focus-context", type=int, default=3, help="Context lines around each --focus match.")
-    p_fold.add_argument("--redact", action="store_true", help="Mask common API keys/private keys before writing to vault.")
+    p_fold.add_argument(
+        "--focus-max-lines",
+        type=int,
+        default=DEFAULT_FOCUS_MAX_LINES,
+        help="Maximum lines inlined by --focus (default 40).",
+    )
+    p_fold.add_argument(
+        "--redact",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable or disable (--no-redact) API/private key redaction before writing to vault.",
+    )
     p_fold.add_argument(
         "--preserve-field",
         action="append",
@@ -209,8 +233,21 @@ def build_parser() -> argparse.ArgumentParser:
     # run
     p_run = sub.add_parser("run", help="Run a command and automatically fold bulky stdout/stderr.")
     p_run.add_argument("--label", default=None, help="Optional label for command output.")
+    p_run.add_argument("--budget", type=int, default=None, help="Optional digest token ceiling.")
     p_run.add_argument("--focus", default=None, help="Regex/keyword to inline matching lines from command output.")
-    p_run.add_argument("--redact", action="store_true", help="Mask common API keys/private keys before writing to vault.")
+    p_run.add_argument("--focus-context", type=int, default=3, help="Context lines around each --focus match.")
+    p_run.add_argument(
+        "--focus-max-lines",
+        type=int,
+        default=DEFAULT_FOCUS_MAX_LINES,
+        help="Maximum lines inlined by --focus (default 40).",
+    )
+    p_run.add_argument(
+        "--redact",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable or disable (--no-redact) API/private key redaction before writing to vault.",
+    )
     p_run.add_argument(
         "--preserve-field",
         action="append",
@@ -295,6 +332,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bud.add_argument("--window", type=int, required=True, help="Total context window size in tokens.")
     p_bud.add_argument("--used", type=int, required=True, help="Current active tokens used.")
     p_bud.add_argument("--remaining-turns", type=int, default=8, help="Expected remaining turns.")
+    p_bud.add_argument("--provider", choices=list(PRICING_PRESETS.keys()), default=None, help="Optional provider TTL preset.")
     p_bud.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
     # stats
@@ -312,8 +350,12 @@ def build_parser() -> argparse.ArgumentParser:
     # mcp
     sub.add_parser("mcp", help="Launch the Unbloat stdio MCP server.")
 
-    # proxy
-    p_proxy = sub.add_parser("proxy", help="Wrap any stdio MCP server and auto-fold bulky tool responses.")
+    # mcp-proxy (with legacy `proxy` alias)
+    p_proxy = sub.add_parser(
+        "mcp-proxy",
+        aliases=["proxy"],
+        help="Wrap any stdio MCP server and auto-fold bulky tool responses.",
+    )
     p_proxy.add_argument("--threshold", type=int, default=DEFAULT_PROXY_THRESHOLD_TOKENS, help="Min tokens before folding (default 400).")
     p_proxy.add_argument("--passthrough", default="", help="Comma-separated downstream tool names to never fold.")
     p_proxy.add_argument("--label", default=None, help="Optional server label prefix for folded slots.")
@@ -358,11 +400,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--limit", type=int, default=25, help="Max transcripts when scanning default directory.")
     p_audit.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
-    # Accept `--dir` after the subcommand too: it used to work only before it, and
+    # Accept `--dir` and `--config` after the subcommand too: it used to work only before it, and
     # `unbloat fold --dir X file` swallowed the file path into "unrecognized arguments".
-    for _sp in sub.choices.values():
+    for _sp in set(sub.choices.values()):
         if not any(a.dest == "dir" for a in _sp._actions):
             _sp.add_argument("--dir", default=argparse.SUPPRESS, help="Override .unbloat vault directory.")
+        if not any(a.dest == "config" for a in _sp._actions):
+            _sp.add_argument("--config", default=argparse.SUPPRESS, help="Explicit path to .unbloat.toml.")
     return p
 
 
@@ -387,17 +431,32 @@ def main(argv: list[str] | None = None) -> int:
 def _run(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    cfg_arg = getattr(args, "config", None)
 
-    if args.cmd == "mcp":
-        run_mcp_server(root_dir=args.dir)
+    if args.cmd == "init":
+        target_cfg = Path(cfg_arg).expanduser() if cfg_arg else (Path.cwd() / ".unbloat.toml")
+        if target_cfg.exists() and not args.force:
+            raise UnbloatError(
+                f"Config file '{target_cfg}' already exists; pass --force to overwrite."
+            )
+        rendered = render_starter_config(preset=args.preset)
+        target_cfg.parent.mkdir(parents=True, exist_ok=True)
+        target_cfg.write_text(rendered, encoding="utf-8")
+        print(f"Created {target_cfg} (preset={args.preset})")
         return 0
 
-    if args.cmd == "proxy":
+    cfg = load_config(config_path=cfg_arg)
+
+    if args.cmd == "mcp":
+        run_mcp_server(root_dir=args.dir, config=cfg)
+        return 0
+
+    if args.cmd in ("mcp-proxy", "proxy"):
         cmd_tokens = list(args.command)
         if cmd_tokens and cmd_tokens[0] == "--":
             cmd_tokens = cmd_tokens[1:]
         if not cmd_tokens:
-            parser.error("Provide a downstream MCP server command after `unbloat proxy -- <cmd>`")
+            parser.error("Provide a downstream MCP server command after `unbloat mcp-proxy -- <cmd>`")
         passthrough = {t.strip() for t in args.passthrough.split(",") if t.strip()}
         return run_mcp_proxy(
             command=cmd_tokens,
@@ -435,7 +494,7 @@ def _run(argv: list[str] | None = None) -> int:
         if args.hook_cmd == "pre-tool":
             out = handle_pre_tool_bash(payload, runner=args.runner)
         else:
-            vault = UnbloatVault(root_dir=args.dir)
+            vault = UnbloatVault(root_dir=args.dir, config=cfg)
             out = handle_post_tool(payload, vault=vault, threshold_tokens=args.threshold)
         if out is not None:
             print(json.dumps(out, ensure_ascii=False))
@@ -465,7 +524,7 @@ def _run(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2) if args.json else format_audit_report(report))
         return 0
 
-    vault = UnbloatVault(root_dir=args.dir)
+    vault = UnbloatVault(root_dir=args.dir, config=cfg)
 
     if args.cmd == "fold":
         if args.file == "-":
@@ -476,7 +535,8 @@ def _run(argv: list[str] | None = None) -> int:
                 budget_tokens=args.budget,
                 focus=args.focus,
                 focus_context=args.focus_context,
-                redact_secrets=True if args.redact else None,
+                focus_max_lines=args.focus_max_lines,
+                redact_secrets=args.redact,
                 preserve_fields=args.preserve_fields,
                 preserve_patterns=args.preserve_patterns,
             )
@@ -487,7 +547,8 @@ def _run(argv: list[str] | None = None) -> int:
                 budget_tokens=args.budget,
                 focus=args.focus,
                 focus_context=args.focus_context,
-                redact_secrets=True if args.redact else None,
+                focus_max_lines=args.focus_max_lines,
+                redact_secrets=args.redact,
                 preserve_fields=args.preserve_fields,
                 preserve_patterns=args.preserve_patterns,
             )
@@ -502,9 +563,13 @@ def _run(argv: list[str] | None = None) -> int:
             parser.error("Provide a command after `unbloat run -- <cmd>`")
         try:
             if args.preserve_fields:
-                UnbloatVault._validate_preserve_fields(args.preserve_fields)
+                UnbloatVault._validate_preserve_fields(
+                    list(dict.fromkeys([*vault.default_preserve_fields, *args.preserve_fields]))
+                )
             if args.preserve_patterns:
-                UnbloatVault._validate_preserve_patterns(args.preserve_patterns)
+                UnbloatVault._validate_preserve_patterns(
+                    list(dict.fromkeys([*vault.default_preserve_patterns, *args.preserve_patterns]))
+                )
         except ValueError as exc:
             print(f"unbloat error: {exc}", file=sys.stderr)
             return 2
@@ -516,7 +581,8 @@ def _run(argv: list[str] | None = None) -> int:
         combined = out_bytes.decode("utf-8", errors="replace")
         if err_bytes:
             combined = (combined + "\n" if combined else "") + err_bytes.decode("utf-8", errors="replace")
-        if args.redact or vault.redact_secrets:
+        do_redact = vault.redact_secrets if args.redact is None else bool(args.redact)
+        if do_redact:
             # Before any branch below: the timeout and too-large paths print output directly.
             combined, _ = redact_secrets_text(combined)
         if timed_out:
@@ -531,8 +597,11 @@ def _run(argv: list[str] | None = None) -> int:
             res = vault.fold(
                 content=combined,
                 label=label,
+                budget_tokens=args.budget,
                 focus=args.focus,
-                redact_secrets=True if args.redact else None,
+                focus_context=args.focus_context,
+                focus_max_lines=args.focus_max_lines,
+                redact_secrets=args.redact,
                 preserve_fields=args.preserve_fields,
                 preserve_patterns=args.preserve_patterns,
             )
@@ -560,7 +629,7 @@ def _run(argv: list[str] | None = None) -> int:
         parts = [p.strip() for p in args.lines.split(",") if p.strip()]
         if len(parts) > 1:
             if cs is not None or ce is not None:
-                raise ValueError("--chars applies to a single range; pass one START-END span.")
+                raise UnbloatError("--chars applies to a single range; pass one START-END span.")
             parsed = [_parse_range(p) for p in parts]
             print(vault.unfold_ranges(args.slot_id, parsed))
         else:
@@ -645,6 +714,7 @@ def _run(argv: list[str] | None = None) -> int:
             window_tokens=args.window,
             used_tokens=args.used,
             expected_remaining_turns=args.remaining_turns,
+            provider=args.provider,
         )
         if args.json:
             print(json.dumps(out, indent=2))

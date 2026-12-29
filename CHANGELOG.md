@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.20
+
+Pre-1.0 Release Candidate: zero-dependency project configuration, JSONL/stack-trace/TS structural digests, typed error hierarchy, `schema_version: 1` vault metadata, and formal public contract tests.
+
+- **Zero-dependency `.unbloat.toml` configuration and domain presets (`config.py`, `cli.py`).**
+  - Auto-discovers `.unbloat.toml` (or `unbloat.toml`) upward to the repository root (overridable via `--config` or `UNBLOAT_CONFIG`), using `tomllib` on Python 3.11+ and a pure-stdlib TOML subset parser on Python 3.10.
+  - Supports built-in presets `default`, `web3` (`onchain`), `k8s`, and `security`, merged and deduplicated with user `preserve_fields` and `preserve_patterns` under full ReDoS and input caps.
+  - Added `unbloat init [--preset default|web3|k8s|security] [--force]` to scaffold a commented `.unbloat.toml`.
+- **Structural parser upgrades (`parser.py`).**
+  - Dedicated JSONL / NDJSON digest (`_digest_jsonl`) reporting record counts, schema/top-key distribution, timestamp spans, `[L...]` anomaly/error anchors (`level=error/warn`, `status >= 400`, non-null `error`), and sample head/tail records.
+  - Structured stack trace extractor in `_digest_log` surfacing crash headlines and the most relevant application frame with `[L...]` anchors across Python, JavaScript/TypeScript (Node/V8), Go, Rust, and JVM logs.
+  - Expanded TypeScript/JavaScript symbol outlining in `_digest_generic_code` for typed/generic arrow functions (`export const fn: T = async <G>(...) =>`), `export default function/class`, `interface`, `type`, `enum`, and `const enum`.
+- **Public contract, typed errors, `schema_version: 1`, and CLI/MCP parity (`errors.py`, `vault.py`, `mcp_server.py`, `cli.py`).**
+  - Added `UnbloatError`, `SlotNotFoundError`, `BoardNotFoundError`, `BranchNotFoundError` (inheriting both `UnbloatError`/`ValueError` and `KeyError`), `InvalidPatternError`, `ContentTooLargeError`, and `InvalidConfigError`.
+  - Stamped `"schema_version": 1` on newly written `ledger.json`, slot, board, and branch JSON files while preserving 100% lossless reads on legacy `0.9.x` vaults.
+  - Added `clock=` injection on `UnbloatVault` (deprecating per-call `timestamp=`).
+  - Added `--redact` / `--no-redact` (`BooleanOptionalAction`), `--focus-max-lines`, `run --budget` / `--focus-context` / `--focus-max-lines`, primary `unbloat mcp-proxy` subcommand (with `proxy` alias), MCP `unbloat_unfold` `max_lines` + mixed-mode validation, MCP `unbloat_search` `max_matches`, and MCP/CLI `budget` `provider`.
+- **Stability policy and contract tests (`STABILITY.md`, `tests/test_contract.py`).**
+  - Published `STABILITY.md` defining **Stable**, **Experimental**, and **Internal** surfaces ahead of `1.0.0`, backed by `tests/test_contract.py` (schema/CLI/export locks, legacy `0.9.x` vault compatibility, and seeded property tests).
+
 ## 0.9.11
 
 - **CLI hardening (`cli.py`).**

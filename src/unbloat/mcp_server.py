@@ -14,8 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .config import UnbloatConfig
+from .errors import UnbloatError
 from .scheduler import CacheAwareScheduler, PRICING_PRESETS
-from .vault import UnbloatVault, dumps_utf8_safe, resolve_vault_dir
+from .vault import MAX_UNFOLD_LINES, UnbloatVault, dumps_utf8_safe, resolve_vault_dir
 
 
 _LOCAL_HOST_NAMES = {"localhost", "127.0.0.1", "::1", "0--1.ipv6-literal.net", "."}
@@ -160,6 +162,7 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "ranges": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": 2}},
                 "char_start": {"type": "integer"},
                 "char_end": {"type": "integer"},
+                "max_lines": {"type": "integer", "description": "Maximum lines to return (1..500)."},
             },
             "required": ["slot_id"],
         },
@@ -173,6 +176,7 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "slot_id": {"type": "string"},
                 "query": {"type": "string"},
                 "context_lines": {"type": "integer", "default": 2},
+                "max_matches": {"type": "integer", "default": 12, "description": "Maximum matching lines to return (1..200)."},
             },
             "required": ["slot_id", "query"],
         },
@@ -232,6 +236,11 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "window_tokens": {"type": "integer"},
                 "used_tokens": {"type": "integer"},
                 "expected_remaining_turns": {"type": "integer", "default": 8},
+                "provider": {
+                    "type": "string",
+                    "enum": list(PRICING_PRESETS.keys()),
+                    "description": "Optional provider pricing/TTL preset.",
+                },
             },
             "required": ["window_tokens", "used_tokens"],
         },
@@ -354,10 +363,10 @@ class UnbloatMCPServer:
             out: list[str] = []
             for item in raw:
                 if not isinstance(item, str):
-                    raise ValueError(f"`{arg_name}` items must be strings, got {type(item).__name__}.")
+                    raise UnbloatError(f"`{arg_name}` items must be strings, got {type(item).__name__}.")
                 out.append(item)
             return out
-        raise ValueError(f"`{arg_name}` must be a string or list of strings, got {type(raw).__name__}.")
+        raise UnbloatError(f"`{arg_name}` must be a string or list of strings, got {type(raw).__name__}.")
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> str:
         if name == "unbloat_fold":
@@ -395,20 +404,41 @@ class UnbloatMCPServer:
                     preserve_patterns=ppats,
                 )
             else:
-                raise ValueError("Provide either `path` (preferred) or `content` to unbloat_fold.")
+                raise UnbloatError("Provide either `path` (preferred) or `content` to unbloat_fold.")
             return res.rendered
 
         if name == "unbloat_unfold":
             raw_ranges = args.get("ranges")
+            raw_max_lines = args.get("max_lines")
+            if raw_max_lines is not None:
+                if isinstance(raw_max_lines, bool):
+                    raise UnbloatError("`max_lines` must be an integer between 1 and 500.")
+                max_lines_val = int(raw_max_lines)
+                if not (1 <= max_lines_val <= MAX_UNFOLD_LINES):
+                    raise UnbloatError(f"`max_lines` must be between 1 and {MAX_UNFOLD_LINES}.")
+            else:
+                max_lines_val = MAX_UNFOLD_LINES
+
             if raw_ranges is not None:
+                conflicting = [
+                    k
+                    for k in ("start_line", "end_line", "char_start", "char_end")
+                    if args.get(k) is not None
+                ]
+                if conflicting:
+                    raise UnbloatError(
+                        f"Cannot combine `ranges` with {', '.join(conflicting)} in unbloat_unfold."
+                    )
+                if not isinstance(raw_ranges, list):
+                    raise UnbloatError("`ranges` must be a list of [start_line, end_line] pairs.")
                 parsed_ranges: list[tuple[int, int | None]] = []
                 for item in raw_ranges:
                     if not isinstance(item, (list, tuple)) or not (1 <= len(item) <= 2):
-                        raise ValueError("Each entry in `ranges` must be [start_line, end_line] or [start_line].")
+                        raise UnbloatError("Each entry in `ranges` must be [start_line, end_line] or [start_line].")
                     s_val = int(item[0])
                     e_val = int(item[1]) if len(item) == 2 and item[1] is not None else None
                     parsed_ranges.append((s_val, e_val))
-                return self.vault.unfold_ranges(str(args["slot_id"]), parsed_ranges)
+                return self.vault.unfold_ranges(str(args["slot_id"]), parsed_ranges, max_lines=max_lines_val)
             start = int(args.get("start_line", 1))
             end_raw = args.get("end_line")
             end = int(end_raw) if end_raw is not None else None
@@ -418,15 +448,23 @@ class UnbloatMCPServer:
                 str(args["slot_id"]),
                 start_line=start,
                 end_line=end,
+                max_lines=max_lines_val,
                 char_start=int(cs_raw) if cs_raw is not None else None,
                 char_end=int(ce_raw) if ce_raw is not None else None,
             )
 
         if name == "unbloat_search":
+            raw_mm = args.get("max_matches", 12)
+            if isinstance(raw_mm, bool):
+                raise UnbloatError("`max_matches` must be an integer between 1 and 200.")
+            max_matches_val = int(raw_mm)
+            if not (1 <= max_matches_val <= 200):
+                raise UnbloatError("`max_matches` must be between 1 and 200.")
             return self.vault.search(
                 slot_id=str(args["slot_id"]),
                 query=str(args["query"]),
                 context_lines=int(args.get("context_lines", 2)),
+                max_matches=max_matches_val,
             )
 
         if name == "unbloat_board":
@@ -493,11 +531,13 @@ class UnbloatMCPServer:
             return json.dumps(out, indent=2)
 
         if name == "unbloat_budget":
+            prov = args.get("provider")
             return json.dumps(
                 self.vault.budget(
                     window_tokens=int(args["window_tokens"]),
                     used_tokens=int(args["used_tokens"]),
                     expected_remaining_turns=int(args.get("expected_remaining_turns", 8)),
+                    provider=str(prov) if prov is not None else None,
                 ),
                 indent=2,
             )
@@ -596,6 +636,10 @@ class UnbloatMCPServer:
                 break  # the client closed the pipe; nobody is left to answer
 
 
-def run_mcp_server(root_dir: str | None = None) -> None:
-    vault = UnbloatVault(root_dir=resolve_vault_dir(root_dir, prefer_user_dir=True))
+def run_mcp_server(root_dir: str | None = None, config: UnbloatConfig | None = None) -> None:
+    vault = UnbloatVault(
+        root_dir=resolve_vault_dir(root_dir, prefer_user_dir=True),
+        config=config,
+        auto_config=config is None,
+    )
     UnbloatMCPServer(vault=vault).serve_stdio()

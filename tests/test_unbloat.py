@@ -3191,5 +3191,393 @@ class TestUnbloatV0911Hardening(unittest.TestCase):
         self.assertEqual(proxy._pending.get(1), ("tools/call", "read"))
 
 
+class TestUnbloatV0920Features(unittest.TestCase):
+    """Feature and parity tests for v0.9.20 (Pre-1.0 Release Candidate)."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_config_discovery_fallback_toml_presets_precedence_and_init(self) -> None:
+        import os
+        from unittest import mock
+        from unbloat.cli import main
+        from unbloat.config import (
+            InvalidConfigError,
+            build_config_from_dict,
+            discover_config_path,
+            load_config,
+            parse_toml_fallback,
+        )
+
+        # 1. Directly test Python 3.10 pure-stdlib TOML fallback parser
+        sample_toml = '''
+        # Project config comment
+        [unbloat]
+        preset = "onchain" # alias for web3
+        redact_secrets = false
+        min_fold_tokens = 120
+        budget_tokens = 650
+        max_vault_bytes = 52_428_800
+        preserve_fields = [
+            "customId", # trailing comment
+            "txHash",
+        ]
+        preserve_patterns = [
+            'req_[0-9a-zA-Z]{8,}',
+        ]
+        '''
+        parsed_fb = parse_toml_fallback(sample_toml, source="test.toml")
+        cfg = build_config_from_dict(parsed_fb)
+        self.assertEqual(cfg.preset, "web3")
+        self.assertFalse(cfg.redact_secrets)
+        self.assertEqual(cfg.min_fold_tokens, 120)
+        self.assertEqual(cfg.budget_tokens, 650)
+        self.assertEqual(cfg.max_vault_bytes, 52428800)
+        # Deduped preset + custom fields/patterns
+        self.assertIn("txHash", cfg.preserve_fields)
+        self.assertIn("contractAddress", cfg.preserve_fields)
+        self.assertIn("customId", cfg.preserve_fields)
+        self.assertEqual(cfg.preserve_fields.count("txHash"), 1)
+        self.assertIn(r"0x[0-9a-fA-F]{64}", cfg.preserve_patterns)
+        self.assertIn(r"req_[0-9a-zA-Z]{8,}", cfg.preserve_patterns)
+
+        # Security and k8s presets
+        cfg_sec = build_config_from_dict(parse_toml_fallback('preset = "security"\n'))
+        self.assertTrue(cfg_sec.redact_secrets)
+        self.assertIn("cve", cfg_sec.preserve_fields)
+        cfg_k8s = build_config_from_dict(parse_toml_fallback('[unbloat]\npreset = "k8s"\n'))
+        self.assertIn("pod", cfg_k8s.preserve_fields)
+        self.assertIn("CrashLoopBackOff|OOMKilled|ImagePullBackOff|ErrImagePull", cfg_k8s.preserve_patterns)
+
+        # Invalid TOML and ReDoS pattern raise InvalidConfigError with line info
+        with self.assertRaises(InvalidConfigError) as ctx_syn:
+            parse_toml_fallback('preset = "web3"\nbad_line_without_equals\n', source=".unbloat.toml")
+        self.assertIn(":2:", str(ctx_syn.exception))
+        with self.assertRaises(InvalidConfigError):
+            build_config_from_dict({"preserve_patterns": ["(a+)+$"]})
+
+        # 2. Upward auto-discovery stops at .git and respects explicit precedence
+        repo_dir = self.root / "repo"
+        sub_dir = repo_dir / "services" / "api"
+        sub_dir.mkdir(parents=True)
+        (repo_dir / ".git").mkdir()
+        cfg_file = repo_dir / ".unbloat.toml"
+        cfg_file.write_text('[unbloat]\npreset = "security"\n', encoding="utf-8")
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("UNBLOAT_CONFIG", None)
+            found = discover_config_path(start_dir=sub_dir)
+            self.assertEqual(found, cfg_file)
+            loaded = load_config(start_dir=sub_dir)
+            assert loaded is not None
+            self.assertTrue(loaded.redact_secrets)
+
+        # Explicit Python/CLI arg overrides config (`redact_secrets=False` beats `security` preset)
+        fake_key = "sk-ant-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4"
+        secret_blob = "\n".join(
+            [f"2026-12-29T10:00:{i%60:02d}Z INFO row={i} cve=CVE-2026-12345" for i in range(60)]
+            + [f"token={fake_key}"]
+        )
+        v_cfg = UnbloatVault(root_dir=self.root / ".v_cfg", config=loaded)
+        self.assertTrue(v_cfg.redact_secrets)
+        r_default_redact = v_cfg.fold(secret_blob, label="a.log", allow_cached_ref=False)
+        self.assertNotIn(fake_key, r_default_redact.rendered)
+        self.assertIn("CVE-2026-12345", r_default_redact.rendered)
+        r_override_no_redact = v_cfg.fold(
+            secret_blob, label="b.log", redact_secrets=False, allow_cached_ref=False
+        )
+        self.assertIn(fake_key, v_cfg.restore(r_override_no_redact.slot_id))
+
+        # 3. `unbloat init` writes starter config, refuses overwrite without --force, overwrites with --force
+        init_cfg = self.root / "init_dir" / ".unbloat.toml"
+        rc1 = main(["--config", str(init_cfg), "init", "--preset", "web3"])
+        self.assertEqual(rc1, 0)
+        self.assertTrue(init_cfg.is_file())
+        self.assertIn('preset = "web3"', init_cfg.read_text(encoding="utf-8"))
+        rc2 = main(["--config", str(init_cfg), "init", "--preset", "k8s"])
+        self.assertEqual(rc2, 2)  # refused without --force
+        rc3 = main(["--config", str(init_cfg), "init", "--preset", "k8s", "--force"])
+        self.assertEqual(rc3, 0)
+        self.assertIn('preset = "k8s"', init_cfg.read_text(encoding="utf-8"))
+
+    def test_dedicated_jsonl_digest_anomalies_schema_and_preserve(self) -> None:
+        vault = UnbloatVault(root_dir=self.root / ".unbloat")
+        tx_err = "0x" + "99" * 32
+        rows = [
+            json.dumps(
+                {
+                    "timestamp": f"2026-12-29T05:00:{i%60:02d}Z",
+                    "level": "info",
+                    "service": "indexer",
+                    "status": 200,
+                    "seq": i,
+                }
+            )
+            for i in range(60)
+        ]
+        rows[24] = json.dumps(
+            {
+                "timestamp": "2026-12-29T05:00:24Z",
+                "level": "error",
+                "service": "indexer",
+                "status": 503,
+                "txHash": tx_err,
+                "error": "rpc upstream timeout",
+            }
+        )
+        raw_jsonl = "\n".join(rows)
+        self.assertEqual(detect_content_type(raw_jsonl, "events.jsonl"), "jsonl")
+        res = vault.fold(raw_jsonl, label="events.jsonl", preserve_fields=["txHash"])
+        self.assertTrue(res.folded)
+        self.assertEqual(res.content_type, "jsonl")
+        self.assertIn("JSONL Stream: 60 records across 60 lines", res.rendered)
+        self.assertIn("Schema (", res.rendered)
+        self.assertIn("Timestamp Range (timestamp):", res.rendered)
+        self.assertIn("Anomalies / Errors (1 record(s)):", res.rendered)
+        self.assertIn("[L25]", res.rendered)
+        self.assertIn("status=503", res.rendered)
+        self.assertIn(f"[L25] txHash={tx_err}", res.rendered)
+
+    def test_stack_trace_extraction_python_node_go_and_rust(self) -> None:
+        base = [f"2026-12-29T06:00:{i%60:02d}Z INFO worker heartbeat={i}" for i in range(45)]
+
+        # Python traceback (skips site-packages frame, points to app frame)
+        py_log = list(base)
+        py_log[10:17] = [
+            "Traceback (most recent call last):",
+            '  File "/app/src/orders.py", line 88, in create_order',
+            "    db.execute(sql)",
+            '  File "/usr/lib/python3.12/site-packages/pg/driver.py", line 412, in execute',
+            "    raise ConnectionError('closed')",
+            "ConnectionError: database socket closed",
+        ]
+        d_py = "\n".join(build_structural_digest("\n".join(py_log), "py.log").summary_lines)
+        self.assertIn("Stack Traces (1 detected):", d_py)
+        self.assertIn("Python ConnectionError: database socket closed", d_py)
+        self.assertIn("[L12] /app/src/orders.py:88 in create_order", d_py)
+
+        # Node / JS V8 stack trace (skips node_modules, points to src/auth.ts)
+        js_log = list(base)
+        js_log[15:19] = [
+            "TypeError: Cannot read properties of undefined (reading 'id')",
+            "    at parseJwt (/srv/node_modules/jwt/index.js:19:11)",
+            "    at verifySession (/srv/src/auth.ts:54:17)",
+            "    at processTicksAndRejections (node:internal/process/task_queues:95:5)",
+        ]
+        d_js = "\n".join(build_structural_digest("\n".join(js_log), "node.log").summary_lines)
+        self.assertIn("Stack Traces (1 detected):", d_js)
+        self.assertIn("JS/TS TypeError:", d_js)
+        self.assertIn("/srv/src/auth.ts:54:17 in verifySession", d_js)
+
+        # Go panic
+        go_log = list(base)
+        go_log[20:26] = [
+            "panic: runtime error: index out of range [3] with length 3",
+            "",
+            "goroutine 18 [running]:",
+            "runtime.gopanic()",
+            "\t/usr/local/go/src/runtime/panic.go:914 +0x21f",
+            "main.settleBatch()",
+            "\t/workspace/cmd/worker/main.go:137 +0x9c",
+        ]
+        d_go = "\n".join(build_structural_digest("\n".join(go_log), "go.log").summary_lines)
+        self.assertIn("Go panic: runtime error: index out of range", d_go)
+        self.assertIn("/workspace/cmd/worker/main.go:137", d_go)
+
+        # Rust panic
+        rs_log = list(base)
+        rs_log[25:27] = [
+            "thread 'tokio-runtime-worker' panicked at src/engine.rs:209:13:",
+            "called `Option::unwrap()` on a `None` value",
+        ]
+        d_rs = "\n".join(build_structural_digest("\n".join(rs_log), "rust.log").summary_lines)
+        self.assertIn("Rust panic (tokio-runtime-worker):", d_rs)
+        self.assertIn("src/engine.rs:209:13", d_rs)
+
+    def test_typescript_javascript_outline_definitions(self) -> None:
+        ts_src = "\n".join(
+            [
+                "import { Request, Response } from 'express';",
+                "",
+                "export interface AuthUser<T = string> {",
+                "  id: T;",
+                "}",
+                "",
+                "export type SessionToken = string & { readonly __brand: unique symbol };",
+                "",
+                "export enum Role {",
+                "  Admin = 'ADMIN',",
+                "}",
+                "",
+                "export const enum FastFlag {",
+                "  Enabled = 1,",
+                "}",
+                "",
+                "export const verifyToken: Middleware = async <T>(req: Request, maxAge = 60): Promise<boolean> => {",
+                "  return Boolean(req && maxAge);",
+                "};",
+                "",
+                "export default function createRouter(prefix: string) {",
+                "  return prefix;",
+                "}",
+            ]
+        )
+        d_ts = "\n".join(build_structural_digest(ts_src, "auth.ts").summary_lines)
+        for expected in (
+            "export interface AuthUser",
+            "export type SessionToken",
+            "export enum Role",
+            "export const enum FastFlag",
+            "export const verifyToken",
+            "export default function createRouter",
+        ):
+            self.assertIn(expected, d_ts)
+
+    def test_typed_errors_clock_injection_and_cli_mcp_parity(self) -> None:
+        from unbloat import (
+            BoardNotFoundError,
+            BranchNotFoundError,
+            ContentTooLargeError,
+            InvalidPatternError,
+            SlotNotFoundError,
+            UnbloatError,
+        )
+        from unbloat.cli import main
+        from unbloat.config import UnbloatConfig
+        from unbloat.mcp_server import UnbloatMCPServer
+
+        now_box = [1_800_000_000.0]
+        vault = UnbloatVault(root_dir=self.root / ".v_clock", clock=lambda: now_box[0])
+        self.assertEqual(vault.stats()["last_turn_at"], 1_800_000_000.0)
+        now_box[0] += 120.0
+        self.assertEqual(vault.stats()["seconds_since_last_turn"], 120.0)
+
+        # Typed lookup exceptions inherit both UnbloatError (ValueError) and KeyError
+        for fn, err_cls in (
+            (lambda: vault.unfold("s_000000000000"), SlotNotFoundError),
+            (lambda: vault.board_get("nonexistent"), BoardNotFoundError),
+            (lambda: vault.branch_get("nonexistent"), BranchNotFoundError),
+        ):
+            with self.assertRaises(err_cls):
+                fn()
+            with self.assertRaises(KeyError):
+                fn()
+            with self.assertRaises(ValueError):
+                fn()
+
+        with self.assertRaises(InvalidPatternError):
+            vault.fold("line\n" * 60, preserve_patterns=["(a+)+$"])
+        with self.assertRaises(ContentTooLargeError):
+            vault._read_bounded_file(__file__, max_bytes=10)
+
+        # MCP parity: unbloat_unfold mixed-mode rejection + max_lines, unbloat_search max_matches, unbloat_budget provider
+        big = "\n".join(f"2026-12-29T09:00:{i%60:02d}Z INFO hit_token row={i}" for i in range(90))
+        folded = vault.fold(big, label="parity.log")
+        srv = UnbloatMCPServer(vault)
+
+        bad_mix = srv.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "unbloat_unfold",
+                    "arguments": {"slot_id": folded.slot_id, "ranges": [[1, 5]], "char_start": 0},
+                },
+            }
+        )
+        assert bad_mix is not None
+        self.assertTrue(bad_mix["result"]["isError"])
+
+        capped_unfold = srv.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {
+                    "name": "unbloat_unfold",
+                    "arguments": {"slot_id": folded.slot_id, "start_line": 1, "end_line": 30, "max_lines": 5},
+                },
+            }
+        )
+        assert capped_unfold is not None
+        self.assertIn("L1-L5 of 90", capped_unfold["result"]["content"][0]["text"])
+
+        capped_search = srv.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {
+                    "name": "unbloat_search",
+                    "arguments": {"slot_id": folded.slot_id, "query": "hit_token", "context_lines": 0, "max_matches": 3},
+                },
+            }
+        )
+        assert capped_search is not None
+        self.assertIn("+87 additional matches omitted", capped_search["result"]["content"][0]["text"])
+
+        bud_reply = srv.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": {
+                    "name": "unbloat_budget",
+                    "arguments": {"window_tokens": 200000, "used_tokens": 50000, "provider": "anthropic-sonnet"},
+                },
+            }
+        )
+        assert bud_reply is not None
+        bud_json = json.loads(bud_reply["result"]["content"][0]["text"])
+        self.assertEqual(bud_json["provider"], "anthropic-sonnet")
+        self.assertTrue(bud_json["cache_is_hot"])
+
+        # CLI `--no-redact` overrides config `redact_secrets = true`, and `run --budget --focus-context --focus-max-lines` works
+        cfg_file = self.root / "sec.toml"
+        cfg_file.write_text('preset = "security"\n', encoding="utf-8")
+        fake_key = "sk-ant-" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6"
+        log_file = self.root / "raw_sec.log"
+        log_file.write_text(
+            "\n".join([f"2026-12-29T09:00:{i%60:02d}Z INFO step={i}" for i in range(60)] + [f"key={fake_key}"]),
+            encoding="utf-8",
+        )
+        cli_vdir = self.root / ".cli_v"
+        rc_fold = main(["--dir", str(cli_vdir), "--config", str(cfg_file), "fold", "--no-redact", str(log_file)])
+        self.assertEqual(rc_fold, 0)
+        cli_vault = UnbloatVault(root_dir=cli_vdir)
+        slots = cli_vault.list_slots()
+        self.assertEqual(len(slots), 1)
+        self.assertIn(fake_key, cli_vault.restore(slots[0]["slot_id"]))
+
+        rc_run = main(
+            [
+                "--dir",
+                str(cli_vdir),
+                "--config",
+                str(cfg_file),
+                "run",
+                "--no-redact",
+                "--budget",
+                "400",
+                "--focus",
+                "step=5",
+                "--focus-context",
+                "1",
+                "--focus-max-lines",
+                "10",
+                "--",
+                sys.executable,
+                "-c",
+                "print('\\n'.join(f'2026-12-29T09:00:{i%60:02d}Z INFO step={i}' for i in range(60)))",
+            ]
+        )
+        self.assertEqual(rc_run, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

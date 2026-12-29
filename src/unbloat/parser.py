@@ -70,6 +70,14 @@ _MODIFIED_METHOD_RE = re.compile(
     r"^\s*(?:(?:" + _DEF_MODIFIERS + r")\s+)+(?:<[^()=;{}]*>\s+)?"
     r"(?:[A-Za-z_][\w.]*(?:<[^()=;{}]*>)?(?:\[\])*\??\s+)?[A-Za-z_]\w*\("
 )
+_TS_EXTRA_DEF_RE = re.compile(
+    r"^\s*(?:"
+    r"export\s+default\s+(?:async\s+)?(?:abstract\s+)?(?:function\s*\*?\s*(?:[A-Za-z_$][\w$]*)?\s*\(|class\b)"
+    r"|(?:export\s+)?(?:declare\s+)?const\s+enum\s+[A-Za-z_$][\w$]*"
+    r"|(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*\s*[A-Za-z_$][\w$]*"
+    r")"
+)
+_TS_CONST_PREFIX_RE = re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+[A-Za-z_$][\w$]*\b(.*)$")
 _MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _NUMBERED_SEC_RE = re.compile(r"^(\d+(?:\.\d+){0,3})[.)]\s+([A-Z][^\n]{3,90})$")
 _PAGE_MARKER_RE = re.compile(
@@ -167,7 +175,7 @@ def _looks_like_test_report(text: str) -> bool:
 
 
 def detect_content_type(text: str, source_hint: str = "") -> str:
-    """Classify payload into `python`, `code`, `json`, `log`, `table`, `pdf`, or `document`."""
+    """Classify payload into `python`, `code`, `json`, `jsonl`, `log`, `table`, `pdf`, or `document`."""
     ext = Path(source_hint).suffix.lower() if source_hint else ""
     stripped = text.lstrip()
 
@@ -181,11 +189,17 @@ def detect_content_type(text: str, source_hint: str = "") -> str:
         return "python"
     if ext in {".csv", ".tsv"}:
         return "table"
+    if ext in {".jsonl", ".ndjson"} and _looks_like_jsonl(text):
+        return "jsonl"
     if ext == ".json":
         if _looks_like_json(stripped):
             return "json"
+        if _looks_like_jsonl(text):
+            return "jsonl"
     elif stripped.startswith(("{", "[")) and _looks_like_json(stripped):
         return "json"
+    if _looks_like_jsonl(text):
+        return "jsonl"
     if ext in {".log", ".out", ".err"}:
         return "log"
     if ext in _CODE_EXTENSIONS:
@@ -289,6 +303,31 @@ def _looks_like_json(stripped: str) -> bool:
         return False
 
 
+def _looks_like_jsonl(text: str) -> bool:
+    """True when >=3 non-empty sampled lines are predominantly valid JSON objects (`{...}`)."""
+    sampled: list[str] = []
+    for raw in text.splitlines():
+        s = raw.strip()
+        if not s:
+            continue
+        sampled.append(s)
+        if len(sampled) >= 60:
+            break
+    if len(sampled) < 3:
+        return False
+    valid_objs = 0
+    for ln in sampled:
+        if not (ln.startswith("{") and ln.endswith("}")):
+            continue
+        try:
+            obj = json.loads(ln)
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            valid_objs += 1
+    return valid_objs >= 3 and (valid_objs / len(sampled)) >= 0.70
+
+
 def _looks_like_python(text: str) -> bool:
     hits = sum(
         1 for ln in text.splitlines()[:120]
@@ -308,8 +347,49 @@ def _log_density(text: str) -> float:
     return hits / len(sample)
 
 
+def _is_ts_arrow_def(line: str) -> bool:
+    """Linear O(n) check for JS/TS arrow function declarations (`[export] const fn[: T] = [async] [<G>](...)[: R] =>`)."""
+    head = line[:320]
+    if "=>" not in head:
+        return False
+    m = _TS_CONST_PREFIX_RE.match(head)
+    if not m:
+        return False
+    rest = m.group(1)
+    depth = 0
+    eq_pos = -1
+    i = 0
+    n = len(rest)
+    while i < n:
+        ch = rest[i]
+        if ch in "([{<":
+            depth += 1
+        elif ch in ")]}>":
+            depth = max(0, depth - 1)
+        elif ch == "=" and depth == 0:
+            nxt = rest[i + 1] if i + 1 < n else ""
+            prv = rest[i - 1] if i > 0 else ""
+            if nxt not in ("=", ">") and prv not in ("!", "<", ">", "="):
+                eq_pos = i
+                break
+        i += 1
+    if eq_pos < 0:
+        return False
+    rhs = rest[eq_pos + 1 :].lstrip()
+    if rhs.startswith("async") and len(rhs) > 5 and (rhs[5].isspace() or rhs[5] in "(<"):
+        rhs = rhs[5:].lstrip()
+    if rhs.startswith(("(", "<")):
+        return True
+    return bool(re.match(r"^[A-Za-z_$][\w$]*\s*=>", rhs))
+
+
 def _is_code_definition(line: str) -> bool:
-    return bool(_CODE_DEF_RE.match(line) or _MODIFIED_METHOD_RE.match(line))
+    return bool(
+        _CODE_DEF_RE.match(line)
+        or _MODIFIED_METHOD_RE.match(line)
+        or _TS_EXTRA_DEF_RE.match(line)
+        or _is_ts_arrow_def(line)
+    )
 
 
 def _code_density(text: str) -> float:
@@ -547,6 +627,8 @@ def build_structural_digest(
         outline = _digest_generic_code(lines, max_outline_items)
     elif ctype == "json":
         outline = _digest_json(text, lines, max_outline_items)
+    elif ctype == "jsonl":
+        outline = _digest_jsonl(lines, max_outline_items)
     elif ctype == "log":
         outline = _digest_log(lines, max_outline_items)
     elif ctype == "testreport":
@@ -747,6 +829,202 @@ def _digest_generic_code(lines: list[str], max_items: int) -> list[str]:
     return out
 
 
+_PY_TB_HEADER_RE = re.compile(r"Traceback \(most recent call last\):")
+_PY_TB_FILE_RE = re.compile(r'^\s*File "([^"]+)", line (\d+)(?:, in ([^\r\n]+))?')
+_PY_TB_EXC_RE = re.compile(
+    r"^\s*([A-Za-z_][\w.]*(?:Error|Exception|Warning|KeyboardInterrupt|SystemExit|GeneratorExit)\b[^\r\n]*)"
+)
+_JS_ERR_HEAD_RE = re.compile(
+    r"^(?:.*?\b)?((?:Uncaught\s+)?[A-Za-z_$][\w$]*(?:Error|Exception):\s*[^\r\n]+|Error:\s*[^\r\n]+)"
+)
+_JS_AT_FRAME_RE = re.compile(r"^\s+at\s+(?:([^\s()]+)\s+\(([^()]+\:\d+(?::\d+)?)\)|([^\s()]+\:\d+(?::\d+)?))")
+_JAVA_EXC_HEAD_RE = re.compile(
+    r"^(?:Exception in thread \"[^\"]+\"\s+|Caused by:\s+)?([A-Za-z0-9_$.]+(?:Exception|Error)(?::\s*[^\r\n]*)?)\s*$"
+)
+_JAVA_AT_FRAME_RE = re.compile(r"^\s+at\s+([A-Za-z0-9_$.<>]+)\(([^()]+\.(?:java|kt|scala):\d+)\)")
+_GO_PANIC_RE = re.compile(r"^(?:.*?\s)?panic:\s*([^\r\n]+)")
+_GO_FRAME_RE = re.compile(r"^\s*([^\s:]+\.go:\d+)\b")
+_RUST_PANIC_RE = re.compile(
+    r"thread '([^']+)' panicked at (?:'([^']+)',\s*([^\s\r\n]+:\d+:\d+)|([^\s\r\n]+:\d+:\d+):?)"
+)
+
+
+def _is_library_frame(path_or_sym: str) -> bool:
+    low = path_or_sym.replace("\\", "/").lower()
+    return (
+        "/site-packages/" in low
+        or "/dist-packages/" in low
+        or "node_modules/" in low
+        or "node:internal" in low
+        or low.startswith(("internal/", "java.", "javax.", "jdk.", "sun.", "runtime/"))
+        or "/go/src/runtime/" in low
+        or "/rustc/" in low
+        or "/lib/python" in low
+    )
+
+
+def _extract_log_stack_traces(lines: list[str], max_traces: int = 4) -> list[str]:
+    """Extract structured stack trace summaries (headline + most relevant app frame with `[L...]`)."""
+    n = len(lines)
+    traces: list[str] = []
+    seen_sigs: set[str] = set()
+    i = 0
+
+    while i < n and len(traces) < max_traces:
+        ln = lines[i]
+
+        # 1. Python Traceback
+        if _PY_TB_HEADER_RE.search(ln):
+            start_ln = i + 1
+            frames: list[tuple[int, str, str, str]] = []  # (lineno, file, line_num, func)
+            exc_line = start_ln
+            exc_text = "Traceback"
+            j = i + 1
+            while j < min(n, i + 120):
+                fm = _PY_TB_FILE_RE.match(lines[j])
+                if fm:
+                    frames.append((j + 1, fm.group(1), fm.group(2), (fm.group(3) or "").strip()))
+                    j += 1
+                    if j < n and lines[j].startswith("    ") and not _PY_TB_FILE_RE.match(lines[j]):
+                        j += 1
+                    continue
+                if frames:
+                    em = _PY_TB_EXC_RE.match(lines[j])
+                    if em:
+                        exc_line = j + 1
+                        exc_text = em.group(1).strip()[:110]
+                        j += 1
+                        break
+                    if not lines[j].strip():
+                        break
+                j += 1
+            if frames:
+                app_frames = [f for f in frames if not _is_library_frame(f[1])]
+                chosen = app_frames[-1] if app_frames else frames[-1]
+                fn_part = f" in {chosen[3]}" if chosen[3] else ""
+                sig = f"py:{exc_text}:{chosen[1]}:{chosen[2]}"
+                if sig not in seen_sigs:
+                    seen_sigs.add(sig)
+                    traces.append(
+                        f"  [L{start_ln}-L{exc_line}] Python {exc_text} -> "
+                        f"[L{chosen[0]}] {chosen[1]}:{chosen[2]}{fn_part}"
+                    )
+                i = max(i + 1, j)
+                continue
+
+        # 2. Rust panic (`thread '...' panicked at ...`)
+        rm = _RUST_PANIC_RE.search(ln)
+        if rm:
+            start_ln = i + 1
+            th_name = rm.group(1)
+            if rm.group(2) is not None:
+                msg = rm.group(2)[:90]
+                loc = rm.group(3)
+                end_ln = start_ln
+            else:
+                loc = rm.group(4)
+                msg = lines[i + 1].strip()[:90] if (i + 1 < n and lines[i + 1].strip()) else "panicked"
+                end_ln = start_ln + (1 if i + 1 < n and lines[i + 1].strip() else 0)
+            sig = f"rust:{th_name}:{loc}:{msg}"
+            if sig not in seen_sigs:
+                seen_sigs.add(sig)
+                span = f"[L{start_ln}-L{end_ln}]" if end_ln > start_ln else f"[L{start_ln}]"
+                traces.append(f"  {span} Rust panic ({th_name}): {msg} -> [L{start_ln}] {loc}")
+            i = end_ln
+            continue
+
+        # 3. Go panic (`panic: ...` followed by goroutine / `.go:line` frames)
+        gm = _GO_PANIC_RE.match(ln)
+        if gm:
+            start_ln = i + 1
+            p_msg = gm.group(1).strip()[:95]
+            go_frames: list[tuple[int, str, str]] = []
+            j = i + 1
+            while j < min(n, i + 80):
+                gfm = _GO_FRAME_RE.match(lines[j])
+                if gfm:
+                    fn_hint = lines[j - 1].strip()[:60] if j > i + 1 else ""
+                    go_frames.append((j + 1, gfm.group(1), fn_hint))
+                elif go_frames and not lines[j].strip():
+                    break
+                j += 1
+            if go_frames:
+                app_go = [f for f in go_frames if not _is_library_frame(f[1])]
+                chosen_go = app_go[0] if app_go else go_frames[0]
+                end_ln = go_frames[-1][0]
+                sig = f"go:{p_msg}:{chosen_go[1]}"
+                if sig not in seen_sigs:
+                    seen_sigs.add(sig)
+                    traces.append(
+                        f"  [L{start_ln}-L{end_ln}] Go panic: {p_msg} -> [L{chosen_go[0]}] {chosen_go[1]}"
+                    )
+                i = max(i + 1, j)
+                continue
+
+        # 4. Java / JVM stack trace (`...Exception: ...` followed by `at pkg.Cls.m(File.java:N)`)
+        if i + 1 < n and _JAVA_AT_FRAME_RE.match(lines[i + 1]):
+            jm = _JAVA_EXC_HEAD_RE.match(ln.strip())
+            headline = jm.group(1).strip()[:100] if jm else ln.strip()[:100]
+            start_ln = i + 1
+            j_frames: list[tuple[int, str, str]] = []
+            j = i + 1
+            while j < min(n, i + 80):
+                jfm = _JAVA_AT_FRAME_RE.match(lines[j])
+                if jfm:
+                    j_frames.append((j + 1, jfm.group(1), jfm.group(2)))
+                    j += 1
+                else:
+                    break
+            if j_frames:
+                app_jv = [f for f in j_frames if not _is_library_frame(f[1])]
+                chosen_jv = app_jv[0] if app_jv else j_frames[0]
+                end_ln = j_frames[-1][0]
+                sig = f"java:{headline}:{chosen_jv[2]}"
+                if sig not in seen_sigs:
+                    seen_sigs.add(sig)
+                    traces.append(
+                        f"  [L{start_ln}-L{end_ln}] JVM {headline} -> "
+                        f"[L{chosen_jv[0]}] {chosen_jv[1]}({chosen_jv[2]})"
+                    )
+                i = j
+                continue
+
+        # 5. JS / TS / Node V8 stack trace (`Error: ...` followed by `at fn (file:line:col)`)
+        if i + 1 < n and _JS_AT_FRAME_RE.match(lines[i + 1]):
+            jsm = _JS_ERR_HEAD_RE.match(ln.strip())
+            headline = jsm.group(1).strip()[:100] if jsm else ln.strip()[:100]
+            start_ln = i + 1
+            js_frames: list[tuple[int, str, str]] = []
+            j = i + 1
+            while j < min(n, i + 80):
+                jsfm = _JS_AT_FRAME_RE.match(lines[j])
+                if jsfm:
+                    fn_name = jsfm.group(1) or ""
+                    loc = jsfm.group(2) or jsfm.group(3) or ""
+                    js_frames.append((j + 1, fn_name, loc))
+                    j += 1
+                else:
+                    break
+            if js_frames:
+                app_js = [f for f in js_frames if not _is_library_frame(f[2])]
+                chosen_js = app_js[0] if app_js else js_frames[0]
+                end_ln = js_frames[-1][0]
+                fn_part = f" in {chosen_js[1]}" if chosen_js[1] else ""
+                sig = f"js:{headline}:{chosen_js[2]}"
+                if sig not in seen_sigs:
+                    seen_sigs.add(sig)
+                    traces.append(
+                        f"  [L{start_ln}-L{end_ln}] JS/TS {headline} -> "
+                        f"[L{chosen_js[0]}] {chosen_js[2]}{fn_part}"
+                    )
+                i = j
+                continue
+
+        i += 1
+
+    if not traces:
+        return []
+    return [f"Stack Traces ({len(traces)} detected):", *traces]
 def _digest_log(lines: list[str], max_items: int) -> list[str]:
     out: list[str] = []
     level_counts: Counter[str] = Counter()
@@ -797,6 +1075,11 @@ def _digest_log(lines: list[str], max_items: int) -> list[str]:
 
     counts_str = ", ".join(f"{k}={v}" for k, v in level_counts.most_common()) or "unstructured output"
     out.append(f"Log Telemetry ({len(lines)} lines): {counts_str}")
+
+    if max_items > 0:
+        stack_block = _extract_log_stack_traces(lines, max_traces=min(4, max(1, max_items // 4)))
+        if stack_block:
+            out.extend(stack_block)
 
     if severe_groups:
         out.append("Error / Failure Hotspots (deduplicated with exact line coords):")
@@ -1020,6 +1303,152 @@ def _format_line_locs(locs: list[int]) -> str:
     if len(locs) <= 3:
         return "[" + ", ".join(f"L{x}" for x in locs) + "]"
     return f"[L{locs[0]}..L{locs[-1]} x{len(locs)}]"
+
+
+_JSONL_TS_KEYS = ("timestamp", "ts", "time", "@timestamp", "created_at", "date")
+_JSONL_ERR_LEVELS = frozenset({"error", "err", "fatal", "critical", "panic", "warn", "warning"})
+
+
+def _compact_jsonl_preview(obj: dict[str, Any], max_chars: int = 105) -> str:
+    parts: list[str] = []
+    for k, v in list(obj.items())[:6]:
+        if isinstance(v, str):
+            sv = v.replace("\r", " ").replace("\n", " ")
+            val = f'"{sv[:36]}..."' if len(sv) > 36 else f'"{sv}"'
+        elif isinstance(v, (bool, int, float)) or v is None:
+            val = json.dumps(v)
+        elif isinstance(v, list):
+            val = f"[{len(v)}]"
+        elif isinstance(v, dict):
+            val = f"{{{len(v)}}}"
+        else:
+            val = str(v)[:24]
+        parts.append(f"{k}={val}")
+        if sum(len(p) for p in parts) >= max_chars:
+            break
+    joined = ", ".join(parts)
+    return joined[:max_chars] + ("..." if len(joined) > max_chars else "")
+
+
+def _digest_jsonl(lines: list[str], max_items: int) -> list[str]:
+    """Build a structured schema, timestamp, and anomaly digest for JSONL / NDJSON streams."""
+    valid_records = 0
+    non_json_lines = 0
+    key_counts: Counter[str] = Counter()
+    shape_counts: Counter[tuple[str, ...]] = Counter()
+    ts_key_used: str | None = None
+    first_ts: str | None = None
+    last_ts: str | None = None
+    anomalies: list[tuple[int, str, str]] = []  # (lineno, tag, preview)
+    seen_anomaly_sigs: set[tuple[str, str]] = set()
+    total_anomalies = 0
+    head_rec: tuple[int, dict[str, Any]] | None = None
+    tail_rec: tuple[int, dict[str, Any]] | None = None
+
+    n = len(lines)
+    # Cap JSON parsing on huge streams by scanning first 2500 + last 2500 lines
+    if n > 5000:
+        indices = list(range(2500)) + list(range(n - 2500, n))
+        sampled_note = f" (sampled 5,000 of {n:,} lines)"
+    else:
+        indices = list(range(n))
+        sampled_note = ""
+
+    max_anom = max(0, min(max_items, 10))
+    for i in indices:
+        s = lines[i].strip()
+        if not s:
+            continue
+        lineno = i + 1
+        try:
+            obj = json.loads(s)
+        except Exception:
+            non_json_lines += 1
+            continue
+        if not isinstance(obj, dict):
+            non_json_lines += 1
+            continue
+
+        valid_records += 1
+        if head_rec is None:
+            head_rec = (lineno, obj)
+        tail_rec = (lineno, obj)
+
+        keys = tuple(obj.keys())
+        for k in keys:
+            key_counts[k] += 1
+        shape_counts[tuple(sorted(keys))] += 1
+
+        # Timestamp tracking
+        if ts_key_used is None:
+            for tk in _JSONL_TS_KEYS:
+                tv = obj.get(tk)
+                if isinstance(tv, (str, int, float)) and not isinstance(tv, bool) and str(tv).strip():
+                    ts_key_used = tk
+                    first_ts = str(tv).strip()[:40]
+                    last_ts = first_ts
+                    break
+        else:
+            tv = obj.get(ts_key_used)
+            if isinstance(tv, (str, int, float)) and not isinstance(tv, bool) and str(tv).strip():
+                last_ts = str(tv).strip()[:40]
+
+        # Anomaly / error detection
+        reasons: list[str] = []
+        for lk in ("level", "severity", "lvl"):
+            lv = obj.get(lk)
+            if isinstance(lv, str) and lv.strip().lower() in _JSONL_ERR_LEVELS:
+                reasons.append(f"{lk}={lv.strip()}")
+                break
+        for sk in ("status", "status_code", "statusCode", "http_status"):
+            sv = obj.get(sk)
+            if isinstance(sv, int) and not isinstance(sv, bool) and sv >= 400:
+                reasons.append(f"{sk}={sv}")
+                break
+        for ek in ("error", "err", "exception"):
+            ev = obj.get(ek)
+            if ev not in (None, "", False, {}, []):
+                reasons.append(f"{ek}")
+                break
+
+        if reasons:
+            total_anomalies += 1
+            tag = " ".join(reasons)
+            msg_sig = str(obj.get("msg") or obj.get("message") or obj.get("error") or tag)[:60]
+            sig = (tag, msg_sig)
+            if sig not in seen_anomaly_sigs and len(anomalies) < max_anom:
+                seen_anomaly_sigs.add(sig)
+                anomalies.append((lineno, tag, _compact_jsonl_preview(obj)))
+
+    extra = f", {non_json_lines} non-object line(s)" if non_json_lines else ""
+    out = [f"JSONL Stream: {valid_records} records across {n} lines{extra}{sampled_note}"]
+    if max_items <= 0:
+        return out
+
+    if key_counts:
+        top_keys = ", ".join(f"{k} ({c})" for k, c in key_counts.most_common(min(8, max(3, max_items))))
+        out.append(f"  Schema ({len(shape_counts)} shape(s)): top keys = {top_keys}")
+
+    if ts_key_used and first_ts and last_ts:
+        if first_ts == last_ts:
+            out.append(f"  Timestamp ({ts_key_used}): {first_ts}")
+        else:
+            out.append(f"  Timestamp Range ({ts_key_used}): {first_ts} .. {last_ts}")
+
+    if total_anomalies and anomalies:
+        out.append(f"  Anomalies / Errors ({total_anomalies} record(s)):")
+        for lineno, tag, preview in anomalies:
+            out.append(f"    [L{lineno}] ({tag}) {preview}")
+        if total_anomalies > len(anomalies):
+            out.append(f"    ... (+{total_anomalies - len(anomalies)} more anomalous record(s))")
+
+    if head_rec is not None and max_items >= 3:
+        out.append("  Sample Records:")
+        out.append(f"    [L{head_rec[0]}] {_compact_jsonl_preview(head_rec[1])}")
+        if tail_rec is not None and tail_rec[0] != head_rec[0]:
+            out.append(f"    [L{tail_rec[0]}] {_compact_jsonl_preview(tail_rec[1])}")
+
+    return out
 
 
 def _digest_json(text: str, lines: list[str], max_items: int) -> list[str]:

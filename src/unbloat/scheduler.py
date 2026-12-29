@@ -15,6 +15,7 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from .errors import UnbloatError
 from .vault import UnbloatVault
 
 
@@ -91,7 +92,7 @@ class CacheAwareScheduler:
     def __init__(self, pricing: ProviderPricing | str = "anthropic-sonnet") -> None:
         if isinstance(pricing, str):
             if pricing not in PRICING_PRESETS:
-                raise ValueError(f"Unknown pricing preset '{pricing}'. Valid: {list(PRICING_PRESETS)}")
+                raise UnbloatError(f"Unknown pricing preset '{pricing}'. Valid: {list(PRICING_PRESETS)}")
             self.pricing = PRICING_PRESETS[pricing]
         else:
             self.pricing = pricing
@@ -255,7 +256,8 @@ class CacheAwareScheduler:
         now: float | None = None,
     ) -> dict[str, Any]:
         st = vault.stats()
-        ts = now if now is not None else time.time()
+        clock_fn = getattr(vault, "_clock", time.time)
+        ts = now if now is not None else clock_fn()
         # Cache warmth is set by the last PROVIDER call. `last_turn_at` only says when the
         # vault was last touched, so a long chat with no fold looked "cold" while the
         # provider cache was still hot.

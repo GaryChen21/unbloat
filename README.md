@@ -500,8 +500,9 @@ flowchart LR
 ## CLI and MCP usage
 
 ```bash
+unbloat init --preset web3                                    # optional .unbloat.toml (default, web3, k8s, security)
 unbloat run -- pytest -vv                                     # fold noisy command output
-unbloat fold production_worker.log                            # fold a log, module, JSON or spec
+unbloat fold production_worker.log                            # fold a log, module, JSON, JSONL or spec
 unbloat fold tx_receipt.json --preserve-field txHash --preserve-pattern "0x[0-9a-fA-F]{40}"  # keep exact fields/values verbatim
 unbloat unfold s_9f81c2a0 188-205                             # exact verbatim lines
 unbloat search s_9f81c2a0 "Deadlock|ERROR"                    # regex inside a folded slot
@@ -510,6 +511,9 @@ unbloat branch start auth-401 "Diagnose intermittent refresh 401"
 unbloat checkpoint --active-tokens 24000 --reclaimable-tokens 9500 --provider openai-frontier
 unbloat stats                                                 # session savings meter
 ```
+
+See [`STABILITY.md`](./STABILITY.md) for the **Stable**, **Experimental**, and **Internal** API, CLI,
+MCP, and on-disk `schema_version: 1` compatibility contract.
 
 MCP exposes the same operations as `unbloat_fold`, `unbloat_unfold`, `unbloat_search`,
 `unbloat_board`, `unbloat_branch`, `unbloat_checkpoint`, `unbloat_budget`, `unbloat_stats` and
@@ -598,6 +602,14 @@ python benchmarks/generate_assets.py                    # re-render the four REA
 ```
 
 ## What's new
+
+**0.9.20** (Pre-1.0 Release Candidate) adds zero-dependency `.unbloat.toml` project configuration
+and `unbloat init` presets (`default`, `web3`/`onchain`, `k8s`, `security`), dedicated JSONL/NDJSON
+digests with anomaly anchors, structured stack trace extraction (Python, JS/TS, Go, Rust, JVM) in
+log digests, richer TypeScript/JavaScript outlines, a typed `UnbloatError` hierarchy, `schema_version: 1`
+vault metadata (backward-compatible with `0.9.x` vaults), `clock=` injection, CLI/MCP parity
+(`--no-redact`, `mcp-proxy`, `max_lines`, `max_matches`, `budget --provider`), and [`STABILITY.md`](./STABILITY.md)
+locked by `tests/test_contract.py`.
 
 **0.9.11** is a security and reliability hardening release across CLI, preserve extraction,
 `api-proxy`, and `proxy`: `_run_captured` avoids pipe-close deadlocks on surviving grandchildren,
