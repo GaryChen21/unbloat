@@ -19,6 +19,7 @@ tool hooks. Nothing in the folding engine branches on a model name or a provider
 [![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%202025--06--18-00A67E.svg)](./mcp_config.json)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skill-Universal-orange.svg)](./skills/unbloat/SKILL.md)
 [![Glama MCP Server](https://glama.ai/mcp/servers/GaryChen21/unbloat/badges/score.svg)](https://glama.ai/mcp/servers/GaryChen21/unbloat)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/garychen21/unbloat)
 
 Works with any MCP-capable agent and any OpenAI- or Anthropic-compatible endpoint. Setups in
 use today include **Claude Code, Google Antigravity, Cursor, Codex, Gemini CLI, Claude Desktop,
