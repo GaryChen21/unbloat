@@ -835,7 +835,7 @@ class TestUnbloatV06Features(unittest.TestCase):
         self.assertEqual(self.vault.restore(r2.slot_id), original_no_nl)
 
         # Display strips trailing \r on CRLF lines.
-        shown = self.vault.unfold(r1.slot_id, 11, 11)
+        shown = self.vault.unfold(r1.slot_id, start_line=11, end_line=11)
         self.assertNotIn("\r", shown)
 
     def test_provider_calibrated_tokenizer(self) -> None:
@@ -1032,7 +1032,7 @@ class TestUnbloatV07DigestTypes(unittest.TestCase):
         # the suppressed sibling noise is collapsed, not enumerated
         self.assertIn("Low-signal suppressions", res.rendered)
         line = next(i for i, ln in enumerate(text.splitlines(), 1) if "BUG" in ln)
-        self.assertIn("signature check bypassed", self.vault.unfold(res.slot_id, line, line))
+        self.assertIn("signature check bypassed", self.vault.unfold(res.slot_id, start_line=line, end_line=line))
 
     def test_test_report_detected_from_txt_and_points_at_failing_assertion(self) -> None:
         lines = ["collected 3 items", ""]
@@ -1114,13 +1114,13 @@ class TestUnbloatV08Features(unittest.TestCase):
         self.assertEqual(self.vault.restore(res.slot_id), blob)
 
         # Default unfold caps at 4,000 chars and emits paging hint.
-        u1 = self.vault.unfold(res.slot_id, 1, 1)
+        u1 = self.vault.unfold(res.slot_id, start_line=1, end_line=1)
         self.assertLess(len(u1), 4600)
         self.assertIn("char_start=4000", u1)
 
         # Explicit char_start/char_end slice works via vault and MCP.
         idx = blob.index("NEEDLE_TOKEN_9988")
-        u2 = self.vault.unfold(res.slot_id, 1, 1, char_start=idx - 10, char_end=idx + 30)
+        u2 = self.vault.unfold(res.slot_id, start_line=1, end_line=1, char_start=idx - 10, char_end=idx + 30)
         self.assertIn("NEEDLE_TOKEN_9988", u2)
         self.assertLess(len(u2), 200)
 
@@ -1344,7 +1344,7 @@ class TestUnbloatV09AuditFixes(unittest.TestCase):
         text = "\n".join(body)
         res = self.vault.fold(text, label="weird.log")
         target = next(i for i, ln in enumerate(text.split("\n"), start=1) if "boom_deadlock" in ln)
-        got = self.vault.unfold(res.slot_id, target, target)
+        got = self.vault.unfold(res.slot_id, start_line=target, end_line=target)
         self.assertIn("boom_deadlock", got)
 
     # --- 7. unfold_ranges obeys the per-line cap ---------------------------------
@@ -2574,8 +2574,8 @@ class TestUnbloatV098HardeningAndHonesty(unittest.TestCase):
         self.assertEqual(st_dup["cached_ref_folds"], 1)
 
         # 4. fold_net_saved can be negative when unfold exceeds raw_tokens_ingested
-        vault2.unfold(r1.slot_id, 1, 80)
-        vault2.unfold(r1.slot_id, 1, 80)
+        vault2.unfold(r1.slot_id, start_line=1, end_line=80)
+        vault2.unfold(r1.slot_id, start_line=1, end_line=80)
         st_neg = vault2.stats()
         self.assertLess(st_neg["fold_net_saved"], 0)
 
@@ -2828,7 +2828,7 @@ class TestUnbloatV099Features(unittest.TestCase):
             "    body = '\\n'.join(f'worker={wid} iter={i} line={j} payload=ok' for j in range(60))\n"
             "    res = v.fold(body, label=f'w{wid}_{i}.log')\n"
             "    assert res.folded\n"
-            "    out = v.unfold(res.slot_id, 1, 5)\n"
+            "    out = v.unfold(res.slot_id, start_line=1, end_line=5)\n"
             "    assert f'worker={wid}' in out\n"
             "    if i % 3 == 0:\n"
             "        v.prune(max_age_days=365)\n"
@@ -3881,6 +3881,352 @@ class TestUnbloatV0922Features(unittest.TestCase):
         self.assertTrue(r_deep.folded)
         self.assertIn("Preserved Values:", r_deep.rendered)
         self.assertIn(f"[L1] {tx_deep}", r_deep.rendered)
+
+
+class TestUnbloatV0923FeaturesAndAudit(unittest.TestCase):
+    """Tests for v0.9.23 parser upgrades (diff, multi-runner tests, Rust/Go, CSV/TSV) and Pillar 2 security fixes."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_upgraded_diff_digest_multifile_changed_defs_budget_and_linear_speed(self) -> None:
+        import time
+        from unbloat.parser import build_structural_digest, detect_content_type
+
+        patch_lines = [
+            "diff --git a/src/auth.rs b/src/auth.rs",
+            "--- a/src/auth.rs",
+            "+++ b/src/auth.rs",
+            "@@ -10,6 +10,14 @@",
+            " fn unchanged_context_helper() {}",
+            "-pub fn verify_legacy(tok: &str) -> bool {",
+            "+pub fn verify_signature(tok: &str, key: &[u8]) -> bool {",
+        ]
+        for i in range(30):
+            patch_lines.append(f"+    let step_{i} = check_byte(tok, {i});")
+        patch_lines += [
+            "diff --git a/src/server.go b/src/server.go",
+            "--- a/src/server.go",
+            "+++ b/src/server.go",
+            "@@ -40,4 +40,12 @@",
+            "+func (s *Server) HandleLogin(w ResponseWriter) error {",
+        ]
+        for i in range(25):
+            patch_lines.append(f"+    logStep({i})")
+        patch_text = "\n".join(patch_lines)
+
+        self.assertEqual(detect_content_type(patch_text, "changes.txt"), "diff")
+        vault = UnbloatVault(root_dir=self.root / ".v_diff", min_fold_tokens=40)
+        res = vault.fold(patch_text, label="feature.patch")
+        self.assertTrue(res.folded)
+        self.assertEqual(res.content_type, "diff")
+        self.assertIn("Changed Files:", res.rendered)
+        self.assertIn("src/auth.rs (+31 / -1)", res.rendered)
+        self.assertIn("src/server.go (+26 / -0)", res.rendered)
+        self.assertIn("Changed Definitions:", res.rendered)
+        self.assertIn("+pub fn verify_signature", res.rendered)
+        self.assertIn("-pub fn verify_legacy", res.rendered)
+        self.assertIn("+func (s *Server) HandleLogin", res.rendered)
+        self.assertNotIn("unchanged_context_helper", res.rendered)
+        self.assertEqual(vault.restore(res.slot_id), patch_text)
+
+        # Budget respected and 1-hunk `diff -u` + 120 KB line run in O(n)
+        tight = vault.fold(patch_text + "\n", label="tight.patch", budget_tokens=180, allow_cached_ref=False)
+        self.assertLessEqual(tight.emitted_tokens, 198)
+
+        one_hunk = "--- a/cfg.py\n+++ b/cfg.py\n@@ -1,2 +1,3 @@\n x = 1\n+def reload_cfg():\n+    " + ("a" * 120_000)
+        t0 = time.perf_counter()
+        d1 = build_structural_digest(one_hunk, source_hint="one.txt")
+        self.assertLess(time.perf_counter() - t0, 0.5)
+        self.assertEqual(d1.content_type, "diff")
+        self.assertTrue(any("+def reload_cfg" in ln for ln in d1.summary_lines))
+
+    def test_upgraded_test_runner_digest_cargo_go_and_vitest(self) -> None:
+        from unbloat.parser import build_structural_digest, detect_content_type
+
+        # 1. Cargo test
+        cargo_lines = ["running 62 tests"]
+        for i in range(60):
+            cargo_lines.append(f"test engine::tests::case_{i:02d} ... ok")
+        cargo_lines += [
+            "test engine::tests::skip_bench ... ignored",
+            "test engine::tests::reject_replay ... FAILED",
+            "",
+            "failures:",
+            "thread 'engine::tests::reject_replay' panicked at src/engine.rs:144:9:",
+            "assertion `left == right` failed: nonce reused",
+            "  left: 42",
+            " right: 41",
+            "",
+            "test result: FAILED. 60 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.18s",
+        ]
+        cargo_txt = "\n".join(cargo_lines)
+        self.assertEqual(detect_content_type(cargo_txt, "cargo.txt"), "testreport")
+        d_cargo = "\n".join(build_structural_digest(cargo_txt, "cargo.txt").summary_lines)
+        self.assertIn("1 failing marker(s), 60 passing marker(s), 1 skipped", d_cargo)
+        self.assertIn("reject_replay ... FAILED", d_cargo)
+        self.assertIn("panicked at src/engine.rs:144:9", d_cargo)
+        self.assertNotIn("case_05 ... ok", d_cargo)
+
+        # 2. Go test
+        go_lines = [f"=== RUN   TestWorker_{i}\n--- PASS: TestWorker_{i} (0.00s)" for i in range(40)]
+        go_lines += [
+            "=== RUN   TestPoolLimit",
+            "--- FAIL: TestPoolLimit (0.02s)",
+            "    pool_test.go:88: expected pool cap 16, got 32",
+            "FAIL\tgithub.com/acme/pool\t0.312s",
+        ]
+        go_txt = "\n".join(go_lines)
+        self.assertEqual(detect_content_type(go_txt, "go.txt"), "testreport")
+        d_go = "\n".join(build_structural_digest(go_txt, "go.txt").summary_lines)
+        self.assertIn("--- FAIL: TestPoolLimit", d_go)
+        self.assertIn("pool_test.go:88: expected pool cap 16", d_go)
+
+        # 3. Jest / Vitest
+        vitest_lines = [f" ✓ src/math.test.ts > case {i}" for i in range(45)]
+        vitest_lines += [
+            " × src/auth.test.ts > rejects expired jwt",
+            "   AssertionError: expected 200 to deeply equal 401",
+            "   Expected: 401",
+            "   Received: 200",
+            " Test Files  1 failed | 4 passed (5)",
+            "      Tests  1 failed | 45 passed (46)",
+        ]
+        vt_txt = "\n".join(vitest_lines)
+        self.assertEqual(detect_content_type(vt_txt, "vitest.txt"), "testreport")
+        d_vt = "\n".join(build_structural_digest(vt_txt, "vitest.txt").summary_lines)
+        self.assertIn("rejects expired jwt", d_vt)
+        self.assertIn("Expected: 401", d_vt)
+
+    def test_rust_and_go_structural_outlines(self) -> None:
+        from unbloat.parser import build_structural_digest
+
+        rust_src = "\n".join(
+            [
+                "use std::fmt;",
+                "pub use crate::errors::AppError;",
+                "pub const MAX_SLOTS: usize = 512;",
+                "macro_rules! ensure_valid { ($x:expr) => { $x }; }",
+                "pub mod storage;",
+                "pub trait Codec { fn encode(&self) -> Vec<u8>; }",
+                "pub struct Vault<'a, T> { data: &'a [T] }",
+                "pub enum State { Hot, Cold }",
+                "impl<'a, T: Into<String> + Clone> fmt::Display for Vault<'a, T> {",
+                "    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { Ok(()) }",
+                "}",
+                "pub async fn sync_all() -> Result<(), AppError> { Ok(()) }",
+            ]
+        )
+        d_rs = "\n".join(build_structural_digest(rust_src, "lib.rs").summary_lines)
+        for expected in (
+            "pub const MAX_SLOTS",
+            "macro_rules! ensure_valid",
+            "pub mod storage",
+            "pub trait Codec",
+            "pub struct Vault",
+            "pub enum State",
+            "impl<'a, T: Into<String> + Clone> fmt::Display",
+            "pub async fn sync_all",
+        ):
+            self.assertIn(expected, d_rs)
+
+        go_src = "\n".join(
+            [
+                "package gateway",
+                'import "context"',
+                "type (",
+                "    Router struct {",
+                "        port int",
+                "    }",
+                "    Middleware interface {",
+                "        Wrap() error",
+                "    }",
+                ")",
+                "func NewRouter(port int) *Router { return &Router{port: port} }",
+                "func (r *Router) Serve(ctx context.Context) error { return nil }",
+            ]
+        )
+        d_go = "\n".join(build_structural_digest(go_src, "router.go").summary_lines)
+        for expected in ("Router struct", "Middleware interface", "func NewRouter", "func (r *Router) Serve"):
+            self.assertIn(expected, d_go)
+
+    def test_csv_and_tsv_structural_digest_quoted_commas_2col_and_oversized_cells(self) -> None:
+        import time
+        from unbloat.parser import build_structural_digest, detect_content_type
+
+        # 1. Quoted commas + 15 uniform rows + outlier + byte-exact restore
+        csv_rows = ["id,customer,region,status"]
+        for i in range(1, 16):
+            st = "declined" if i == 9 else "settled"
+            csv_rows.append(f'{i},"Customer, #{i}",ap-southeast,{st}')
+        csv_txt = "\n".join(csv_rows)
+        self.assertEqual(detect_content_type(csv_txt, "payments.txt"), "table")
+
+        vault = UnbloatVault(root_dir=self.root / ".v_csv", min_fold_tokens=40)
+        res = vault.fold(csv_txt, label="payments.csv")
+        self.assertTrue(res.folded)
+        self.assertEqual(res.content_type, "table")
+        self.assertIn("Table (csv, 15 rows x 4 cols, 16 lines):", res.rendered)
+        self.assertIn("[L1] Columns: id, customer, region, status", res.rendered)
+        self.assertIn("[L2] First:", res.rendered)
+        self.assertIn("[L16] Last:", res.rendered)
+        self.assertIn("OUTLIER [L10] status=declined", res.rendered)
+        self.assertEqual(vault.restore(res.slot_id), csv_txt)
+
+        # 2. Extensionless 2-column TSV (>=12 rows) & oversized >70 KB cell fallback
+        tsv_txt = "\n".join(["metric\tvalue"] + [f"lat_p{i}\t{i * 3}ms" for i in range(1, 14)])
+        self.assertEqual(detect_content_type(tsv_txt, ""), "table")
+        d_tsv = "\n".join(build_structural_digest(tsv_txt, "metrics.tsv").summary_lines)
+        self.assertIn("Table (tsv, 13 rows x 2 cols", d_tsv)
+
+        huge_csv = "\n".join(["id,blob"] + [f"{i},{'x' * 70_000 if i == 5 else 'short'}" for i in range(1, 14)])
+        t0 = time.perf_counter()
+        d_huge = "\n".join(build_structural_digest(huge_csv, "huge.csv").summary_lines)
+        self.assertLess(time.perf_counter() - t0, 0.5)
+        self.assertIn("Table (csv, 13 rows x 2 cols", d_huge)
+
+    def test_pillar2_audit_no_secret_leak_inf_overflow_and_oversized_line(self) -> None:
+        from unbloat.audit import MAX_AUDIT_LINE_CHARS, audit_transcripts, format_audit_report
+
+        fake_secret = "sk-ant-" + "SecretKeyLeakCheck9988776655443322"
+        ansi_evil = "\x1b[31mEVIL_MODEL\x1b[0m"
+        t_path = self.root / f"sess_{fake_secret}.jsonl"
+        big_tool_out = "\n".join(f"2026-12-30T00:00:{i%60:02d}Z INFO line={i}" for i in range(120))
+
+        # Include `1e400` (JSON Infinity -> used to raise OverflowError in _as_int), bool timestamp,
+        # secret inside tool_name/model/filename, and an oversized single line (> MAX_AUDIT_LINE_CHARS).
+        with t_path.open("w", encoding="utf-8") as fh:
+            fh.write(
+                '{"type":"assistant","timestamp":true,"message":{"id":"m1","role":"assistant",'
+                f'"model":{json.dumps(ansi_evil + " " + fake_secret)},'
+                '"usage":{"input_tokens":1e400,"cache_read_input_tokens":500},'
+                f'"content":[{{"type":"tool_use","id":"tu1","name":{json.dumps("fetch_" + fake_secret)},"input":{{}}}}]}}\n'
+            )
+            fh.write("x" * (MAX_AUDIT_LINE_CHARS + 4096) + "\n")
+            fh.write(
+                json.dumps(
+                    {
+                        "type": "user",
+                        "timestamp": "2026-12-30T01:00:00Z",
+                        "message": {
+                            "role": "user",
+                            "content": [{"type": "tool_result", "tool_use_id": "tu1", "content": big_tool_out}],
+                        },
+                    }
+                )
+                + "\n"
+            )
+            fh.write(
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "timestamp": "2026-12-30T01:00:05Z",
+                        "message": {"id": "m2", "role": "assistant", "content": "done", "usage": {"input_tokens": 1800}},
+                    }
+                )
+                + "\n"
+            )
+
+        rep = audit_transcripts([t_path], threshold_tokens=50)
+        rendered = format_audit_report(rep)
+        serialized = json.dumps(rep)
+        self.assertEqual(rep["sessions_audited"], 1)
+        self.assertNotIn(fake_secret, rendered)
+        self.assertNotIn(fake_secret, serialized)
+        self.assertNotIn("\x1b", rendered)
+        self.assertNotIn("\x1b", serialized)
+
+    def test_pillar2_onboarding_hooks_and_scheduler_hardening(self) -> None:
+        import io
+        import os
+        from unittest import mock
+        from unbloat.cli import main
+        from unbloat.errors import UnbloatError
+        from unbloat.hooks import handle_post_tool, handle_pre_tool_bash, render_hook_snippet
+        from unbloat.onboarding import _validate_toml_structure_fallback, run_setup
+        from unbloat.scheduler import CacheAwareScheduler, ProviderPricing
+
+        # 1. Onboarding: block ~/.ssh config target & validate Python 3.10 TOML structure fallback
+        fake_home = self.root / "home"
+        ssh_dir = fake_home / ".ssh"
+        ssh_dir.mkdir(parents=True)
+        with self.assertRaises(UnbloatError):
+            run_setup(
+                "cursor",
+                apply=True,
+                config_path=ssh_dir / "mcp.json",
+                home_dir=fake_home,
+                cwd=self.root,
+                env={},
+            )
+        with self.assertRaises(UnbloatError):
+            _validate_toml_structure_fallback('model = "gpt-5"\nbroken_line_no_equals\n')
+
+        # 2. Hooks: anti-command-injection runner, non-dict/non-str/Inf timeout guards, and CLI fail-open on broken .unbloat.toml
+        self.assertIsNone(
+            handle_pre_tool_bash(
+                {"tool_name": "Bash", "tool_input": {"command": "pytest -q"}},
+                runner="unbloat; rm -rf /",
+            )
+        )
+        with self.assertRaises(UnbloatError):
+            render_hook_snippet("claude-code", runner="unbloat && whoami")
+        self.assertIsNone(handle_pre_tool_bash("not-a-dict"))  # type: ignore[arg-type]
+        self.assertIsNone(handle_pre_tool_bash({"tool_name": "Bash", "tool_input": {"command": ["pytest"]}}))
+        inf_wrap = handle_pre_tool_bash(
+            {"tool_name": "Bash", "tool_input": {"command": "pytest -q", "timeout": float("inf")}}
+        )
+        assert inf_wrap is not None
+        self.assertEqual(inf_wrap["hookSpecificOutput"]["updatedInput"]["command"], "unbloat run -- pytest -q")
+        self.assertIsNone(handle_post_tool(None, UnbloatVault(root_dir=self.root / ".vh")))  # type: ignore[arg-type]
+
+        bad_proj = self.root / "hook_bad_toml"
+        bad_proj.mkdir()
+        (bad_proj / ".unbloat.toml").write_text("min_fold_tokens = 1\n", encoding="utf-8")
+        from contextlib import redirect_stdout
+        hook_out = io.StringIO()
+        prev_cwd = Path.cwd()
+        try:
+            os.chdir(bad_proj)
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("UNBLOAT_CONFIG", None)
+                with mock.patch("sys.stdin", io.StringIO('{"tool_name":"Bash","tool_input":{"command":"pytest -q"}}')):
+                    with redirect_stdout(hook_out):
+                        rc_hook = main(["--dir", str(self.root / ".vh2"), "hook", "pre-tool"])
+        finally:
+            os.chdir(prev_cwd)
+        self.assertEqual(rc_hook, 0)
+        self.assertIn("unbloat run -- pytest -q", hook_out.getvalue())
+
+        # 3. Scheduler: reject bool/NaN/Inf/bad pricing, clamp negative elapsed, brand-new vault is cold, sub-minute TTL label
+        sched = CacheAwareScheduler("anthropic-sonnet")
+        for bad_kwargs in (
+            {"active_context_tokens": True, "reclaimable_tokens": 500, "elapsed_seconds": 10.0},
+            {"active_context_tokens": 5000, "reclaimable_tokens": 500, "elapsed_seconds": float("nan")},
+            {"active_context_tokens": 5000, "reclaimable_tokens": 500, "elapsed_seconds": float("inf")},
+        ):
+            with self.assertRaises(UnbloatError):
+                sched.evaluate(**bad_kwargs)  # type: ignore[arg-type]
+        with self.assertRaises(UnbloatError):
+            CacheAwareScheduler(ProviderPricing("bad", -1.0, 1.0, 0.1, 300))
+        with self.assertRaises(UnbloatError):
+            CacheAwareScheduler(123)  # type: ignore[arg-type]
+
+        neg_dec = sched.evaluate(20_000, 1_000, -50.0, expected_remaining_turns=3)
+        self.assertEqual(neg_dec.elapsed_seconds, 0.0)
+        self.assertEqual(neg_dec.ttl_remaining_seconds, 300.0)
+
+        short_sched = CacheAwareScheduler(ProviderPricing("ShortTTL", 3.0, 1.25, 0.10, 45))
+        short_dec = short_sched.evaluate(40_000, 1_000, 5.0, expected_remaining_turns=2)
+        self.assertIn(">45s pause", short_dec.reason)
+
+        fresh_vault = UnbloatVault(root_dir=self.root / ".fresh_v", clock=lambda: 100.0)
+        fresh_eval = sched.evaluate_from_vault(fresh_vault, active_context_tokens=20_000, reclaimable_tokens=5_000)
+        self.assertFalse(fresh_eval["cache_is_hot"])
 
 
 if __name__ == "__main__":

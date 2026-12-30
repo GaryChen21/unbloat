@@ -77,6 +77,17 @@ _TS_EXTRA_DEF_RE = re.compile(
     r"|(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*\s*[A-Za-z_$][\w$]*"
     r")"
 )
+_RUST_GO_EXTRA_DEF_RE = re.compile(
+    r"^\s*(?:"
+    # Rust `impl` blocks with nested generics/lifetimes (`impl<'a, T: Into<U>> Trait for Type<'a, T>`)
+    r"(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?impl(?:\s*<[^;{]{0,200}>)?\s+[A-Za-z_'(]"
+    # Rust `macro_rules! name` and `pub const` / `pub static` items
+    r"|(?:pub(?:\([^)]*\))?\s+)?macro_rules!\s+[A-Za-z_][A-Za-z0-9_]*"
+    r"|(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+(?:mut\s+)?[A-Za-z_][A-Za-z0-9_]*\s*:"
+    # Go grouped `type ( Name struct {` / `Name interface {` declarations
+    r"|[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^;\]{]{1,120}\])?\s+(?:struct|interface)\s*\{"
+    r")"
+)
 _TS_CONST_PREFIX_RE = re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+[A-Za-z_$][\w$]*\b(.*)$")
 _MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _NUMBERED_SEC_RE = re.compile(r"^(\d+(?:\.\d+){0,3})[.)]\s+([A-Z][^\n]{3,90})$")
@@ -135,25 +146,34 @@ class StructuralDigest:
 
 
 def _looks_like_diff(text: str) -> bool:
-    lines = text.splitlines()[:400]
+    lines: list[str] = []
+    for raw in _split_lines(text):
+        lines.append(_rstrip_cr(raw)[:512])
+        if len(lines) >= 400:
+            break
     if any(ln.startswith("diff --git ") for ln in lines):
         return True
     hunks = sum(1 for ln in lines if _DIFF_HUNK_RE.match(ln))
+    has_minus_hdr = any(ln.startswith("--- ") for ln in lines)
+    has_plus_hdr = any(ln.startswith("+++ ") for ln in lines)
+    if has_minus_hdr and has_plus_hdr and hunks >= 1:
+        return True
     added = sum(1 for ln in lines if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---")))
     return hunks >= 2 and added >= 4
 
 
 _TEST_VERDICT_RE = re.compile(
-    r"(^={3,}.*\b\d+ (?:failed|passed|error)\b.*={3,}$"
-    r"|^={3,}.*\b(?:failed|passed)\b.*={3,}$"
+    r"(^={3,}[^\r\n]{0,240}?\b\d+ (?:failed|passed|errors?|skipped)\b[^\r\n]{0,240}?={3,}$"
+    r"|^={3,}[^\r\n]{0,240}?\b(?:failed|passed)\b[^\r\n]{0,240}?={3,}$"
     # pytest prints "4 passed, 2 warnings in 0.11s" and "1 failed, 4 passed, 1 xfailed in ...";
     # only allowing failed/passed/skipped/error tokens made ordinary runs classify as a
     # document or a log.
     r"|^[ \t]*\d+ (?:passed|failed)(?:, \d+ \w+)* in [\d.]+s"
-    r"|^[ \t]*Test Files\s+\d+|^[ \t]*Tests:\s+\d+"
-    r"|^[ \t]*ok\s+\S+\s+[\d.]+s"
+    r"|^[ \t]*Test Files\s+\d+|^[ \t]*Test Suites?:\s+\d+|^[ \t]*Tests:\s+\d+"
+    r"|^[ \t]*(?:ok|FAIL)\s+\S+\s+[\d.]+s"
     r"|^[ \t]*--- FAIL: \S+"
-    r"|^[ \t]*test result: (?:ok|FAILED)\.)",
+    r"|^[ \t]*test result: (?:ok|FAILED)\."
+    r"|^[ \t]*Ran \d+ tests? in [\d.]+s)",
     re.MULTILINE,
 )
 _TEST_DETAIL_RE = re.compile(r"^\s*E\s+\w*(?:Error|Exception|assert)\b|^\s*\[?ERROR\]?\s", re.MULTILINE)
@@ -167,7 +187,10 @@ def _looks_like_test_report(text: str) -> bool:
     "this run looks green" over a log full of real failures. A verdict line (pytest/go
     test/jest/cargo) or a real assertion-detail block is now required.
     """
-    sample = "\n".join(text.splitlines()[:800])
+    raw_lines = _split_lines(text)
+    head_slice = [_rstrip_cr(ln)[:512] for ln in raw_lines[:600]]
+    tail_slice = [_rstrip_cr(ln)[:512] for ln in raw_lines[-200:]] if len(raw_lines) > 600 else []
+    sample = "\n".join(head_slice + tail_slice)
     if _TEST_VERDICT_RE.search(sample):
         return True
     details = len(_TEST_DETAIL_RE.findall(sample))
@@ -215,7 +238,7 @@ def detect_content_type(text: str, source_hint: str = "") -> str:
                 return "code"
         if _looks_like_pdf_text(text):
             return "pdf"
-        if _detect_table_kind(text) is not None and not _has_markdown_headings(text):
+        if _detect_table_kind(text, ext=ext) is not None and not _has_markdown_headings(text):
             return "table"
         return "document"
 
@@ -227,7 +250,7 @@ def detect_content_type(text: str, source_hint: str = "") -> str:
         return "code"
     if _looks_like_pdf_text(text):
         return "pdf"
-    if _detect_table_kind(text) is not None and not _has_markdown_headings(text):
+    if _detect_table_kind(text, ext=ext) is not None and not _has_markdown_headings(text):
         return "table"
     return "document"
 
@@ -389,6 +412,7 @@ def _is_code_definition(line: str) -> bool:
         _CODE_DEF_RE.match(probe)
         or _MODIFIED_METHOD_RE.match(probe)
         or _TS_EXTRA_DEF_RE.match(probe)
+        or _RUST_GO_EXTRA_DEF_RE.match(probe)
         or _is_ts_arrow_def(probe)
     )
 
@@ -438,18 +462,61 @@ def _looks_like_pdf_text(text: str) -> bool:
     return markers >= 2
 
 
-def _detect_table_kind(text: str) -> str | None:
-    sample = [ln.strip() for ln in text.splitlines()[:40] if ln.strip()]
-    if len(sample) < 4:
+def _count_delimited_cols(line: str, delim: str) -> int:
+    """Linear O(1) quote-aware column counter on bounded line prefix (`0` if unclosed quote)."""
+    probe = line[:4096]
+    in_quote = False
+    delims = 0
+    i = 0
+    n = len(probe)
+    while i < n:
+        ch = probe[i]
+        if ch == '"':
+            if in_quote and i + 1 < n and probe[i + 1] == '"':
+                i += 2
+                continue
+            in_quote = not in_quote
+        elif ch == delim and not in_quote:
+            delims += 1
+        i += 1
+    if in_quote:
+        return 0
+    return delims + 1
+
+
+def _detect_table_kind(text: str, ext: str = "") -> str | None:
+    sample: list[str] = []
+    for raw in _split_lines(text):
+        s = _rstrip_cr(raw).strip()
+        if not s:
+            continue
+        sample.append(s)
+        if len(sample) >= 40:
+            break
+    min_rows = 2 if ext in {".csv", ".tsv"} else 4
+    if len(sample) < min_rows:
         return None
     md_rows = sum(1 for ln in sample if ln.startswith("|") and ln.count("|") >= 3)
-    if md_rows >= 4 and md_rows / len(sample) >= 0.6:
+    if len(sample) >= 4 and md_rows >= 4 and md_rows / len(sample) >= 0.6:
         return "markdown"
     for delim, kind in (("\t", "tsv"), (",", "csv")):
-        counts = [ln.count(delim) for ln in sample[:15]]
-        if counts[0] >= 2:
-            same = sum(1 for c in counts if c == counts[0])
-            if same / len(counts) >= 0.75:
+        probe_rows = sample[:25]
+        col_counts = [_count_delimited_cols(ln, delim) for ln in probe_rows]
+        first_cols = col_counts[0]
+        if first_cols < 2:
+            continue
+        same = sum(1 for c in col_counts if c == first_cols)
+        ratio = same / len(col_counts)
+        if ext in {".csv", ".tsv"}:
+            if ratio >= 0.70:
+                return kind
+        elif first_cols >= 3:
+            if len(probe_rows) >= 4 and ratio >= 0.75:
+                return kind
+        elif first_cols == 2 and len(sample) >= 11 and ratio >= 0.90:
+            # Extensionless 2-column CSV/TSV requires >=10 uniform data rows + header and
+            # compact cells so ordinary prose sentences with one comma do not false-match.
+            if all(len(ln) <= 240 and not ln.startswith(("#", "//", "- ", "* ")) for ln in probe_rows):
                 return kind
     return None
 
@@ -802,8 +869,8 @@ def _digest_generic_code(lines: list[str], max_items: int) -> list[str]:
     imports_count = 0
 
     for idx, line in enumerate(lines, start=1):
-        stripped = line.strip()
-        if stripped.startswith(("import ", "from ", "#include ", "use ", "require(")):
+        stripped = line[:512].strip()
+        if stripped.startswith(("import ", "from ", "#include ", "use ", "pub use ", "require(", "package ")):
             imports_count += 1
             continue
         if _is_code_definition(line):
@@ -1128,68 +1195,132 @@ def _digest_log(lines: list[str], max_items: int) -> list[str]:
     return out
 
 
-def _digest_diff(lines: list[str], max_items: int) -> list[str]:
-    """Outline a unified diff: files, hunk coordinates, and risky added lines.
+def _clean_diff_path(raw: str) -> str:
+    s = raw.strip().split("\t", 1)[0].strip()
+    if s.startswith(("a/", "b/")) and len(s) > 2:
+        return s[2:]
+    return s
 
-    A diff is not source code: a symbol outline of a patch is useless (every hunk repeats
-    the same `def` header). What a reviewer needs is *which file, which hunk, and which
-    added line is dangerous* — with exact 1-based coordinates to unfold.
-    """
+
+def _digest_diff(lines: list[str], max_items: int) -> list[str]:
+    """Outline a unified diff: per-file spans & +/- stats, hunk coordinates, changed definitions, and risky added lines."""
     out: list[str] = []
-    files = [ln[len("diff --git "):].strip() for ln in lines if ln.startswith("diff --git ")]
-    if not files:
-        # `diff -u a/x b/x` (no `diff --git` header) still names each file on a `+++` line.
-        for ln in lines:
-            if ln.startswith("+++ ") and not ln.startswith("+++ /dev/null"):
-                name = ln[4:].strip()
-                if name not in files:
-                    files.append(name)
-    added = sum(1 for ln in lines if ln.startswith("+") and not ln.startswith("+++"))
-    removed = sum(1 for ln in lines if ln.startswith("-") and not ln.startswith("---"))
+    # Single O(n) pass collecting per-file spans, +/- counts, hunks, changed symbol definitions, and risk signals.
+    file_records: list[list[Any]] = []  # [display_name, start_line, end_line, added, removed]
+    seen_git_headers = any(ln.startswith("diff --git ") for ln in lines)
+    cur_rec: list[Any] | None = None
+    hunks: list[tuple[int, str]] = []
+    changed_defs: list[tuple[int, str]] = []
+    seen_defs: set[str] = set()
+    total_added = 0
+    total_removed = 0
+
+    high: dict[str, list[int]] = {}
+    low: dict[str, list[int]] = {}
+    high_samples: dict[str, str] = {}
+    low_samples: dict[str, str] = {}
+
+    n_lines = len(lines)
+    for idx, ln in enumerate(lines, start=1):
+        probe = ln[:512]
+        if probe.startswith("diff --git "):
+            if cur_rec is not None:
+                cur_rec[2] = idx - 1
+            raw_pair = probe[len("diff --git ") :].strip()
+            parts = raw_pair.split()
+            disp = _clean_diff_path(parts[-1]) if parts else raw_pair
+            cur_rec = [disp, idx, n_lines, 0, 0, raw_pair]
+            file_records.append(cur_rec)
+            continue
+
+        if probe.startswith("--- ") and not seen_git_headers:
+            if cur_rec is not None:
+                cur_rec[2] = idx - 1
+            src_name = _clean_diff_path(probe[4:])
+            cur_rec = [src_name, idx, n_lines, 0, 0, src_name]
+            file_records.append(cur_rec)
+            continue
+
+        if probe.startswith("+++ ") and not probe.startswith("+++ /dev/null"):
+            plus_raw = probe[4:].strip()
+            clean_plus = _clean_diff_path(plus_raw)
+            if cur_rec is None:
+                cur_rec = [clean_plus, max(1, idx - 1), n_lines, 0, 0, plus_raw]
+                file_records.append(cur_rec)
+            else:
+                cur_rec[0] = clean_plus
+                cur_rec[5] = plus_raw
+            continue
+
+        if _DIFF_HUNK_RE.match(probe):
+            hunk_file = cur_rec[5] if cur_rec is not None else "(inline)"
+            hunks.append((idx, f"{hunk_file}  {probe.strip()[:60]}"))
+            continue
+
+        if probe.startswith("+") and not probe.startswith("+++"):
+            total_added += 1
+            if cur_rec is not None:
+                cur_rec[3] += 1
+            body_after_sign = probe[1:]
+            if _is_code_definition(body_after_sign):
+                sig_txt = "+" + body_after_sign.strip().rstrip("{").strip()[:90]
+                if sig_txt not in seen_defs:
+                    seen_defs.add(sig_txt)
+                    changed_defs.append((idx, sig_txt))
+            txt = probe.strip()
+            if _DIFF_RISK_HIGH_RE.search(txt):
+                sig = _normalize_diff_signature(txt)
+                high.setdefault(sig, []).append(idx)
+                high_samples.setdefault(sig, txt)
+            elif _DIFF_RISK_RE.search(txt):
+                sig = _normalize_diff_signature(txt)
+                low.setdefault(sig, []).append(idx)
+                low_samples.setdefault(sig, txt)
+        elif probe.startswith("-") and not probe.startswith("---"):
+            total_removed += 1
+            if cur_rec is not None:
+                cur_rec[4] += 1
+            body_after_sign = probe[1:]
+            if _is_code_definition(body_after_sign):
+                sig_txt = "-" + body_after_sign.strip().rstrip("{").strip()[:90]
+                if sig_txt not in seen_defs:
+                    seen_defs.add(sig_txt)
+                    changed_defs.append((idx, sig_txt))
+
+    if cur_rec is not None:
+        cur_rec[2] = n_lines
+
     out.append(
-        f"Unified diff: {len(files) or 1} file(s), {len(lines)} lines, "
-        f"+{added} added / -{removed} removed"
+        f"Unified diff: {len(file_records) or 1} file(s), {n_lines} lines, "
+        f"+{total_added} added / -{total_removed} removed"
     )
 
-    current_file = files[0] if files else "(inline)"
-    hunks: list[tuple[int, str]] = []
-    for idx, ln in enumerate(lines, start=1):
-        if ln.startswith("diff --git "):
-            current_file = ln[len("diff --git "):].strip()
-        elif ln.startswith("+++ ") and not ln.startswith("+++ /dev/null"):
-            current_file = ln[4:].strip()
-        elif _DIFF_HUNK_RE.match(ln):
-            hunks.append((idx, f"{current_file}  {ln.strip()[:60]}"))
+    if len(file_records) >= 2 and max_items > 0:
+        file_budget = max(4, min(12, max_items // 2))
+        out.append("Changed Files:")
+        for rec in file_records[:file_budget]:
+            out.append(f"  [L{rec[1]}-L{rec[2]}] {rec[0]} (+{rec[3]} / -{rec[4]})")
+        if len(file_records) > file_budget:
+            out.append(f"  ... (+{len(file_records) - file_budget} more files)")
 
-    hunk_budget = max(6, max_items // 2)
-    if hunks:
+    hunk_budget = max(6, max_items // 2) if max_items > 0 else 0
+    if hunks and hunk_budget > 0:
         out.append("Hunk Index (exact anchors):")
         for lineno, desc in hunks[:hunk_budget]:
             out.append(f"  [L{lineno}] {desc}")
         if len(hunks) > hunk_budget:
             out.append(f"  ... (+{len(hunks) - hunk_budget} more hunks)")
 
-    # Two tiers: a `# noqa` on every line is noise, not a finding. High-signal patterns are
-    # listed individually; low-signal ones are collapsed into one grouped counter.
-    high: dict[str, list[int]] = {}
-    low: dict[str, list[int]] = {}
-    high_samples: dict[str, str] = {}
-    low_samples: dict[str, str] = {}
-    for idx, ln in enumerate(lines, start=1):
-        if not ln.startswith("+") or ln.startswith("+++"):
-            continue
-        txt = ln.strip()
-        if _DIFF_RISK_HIGH_RE.search(txt):
-            sig = _normalize_diff_signature(txt)
-            high.setdefault(sig, []).append(idx)
-            high_samples.setdefault(sig, txt)
-        elif _DIFF_RISK_RE.search(txt):
-            sig = _normalize_diff_signature(txt)
-            low.setdefault(sig, []).append(idx)
-            low_samples.setdefault(sig, txt)
+    if changed_defs and max_items > 0:
+        def_budget = max(3, min(10, max_items // 2))
+        out.append("Changed Definitions:")
+        for lineno, d_sig in changed_defs[:def_budget]:
+            out.append(f"  [L{lineno}] {d_sig}")
+        if len(changed_defs) > def_budget:
+            out.append(f"  ... (+{len(changed_defs) - def_budget} more changed definitions)")
 
-    risk_budget = max(4, max_items // 2)
-    if high:
+    risk_budget = max(4, max_items // 2) if max_items > 0 else 0
+    if high and risk_budget > 0:
         out.append("Risky Added Lines — high signal (review these first):")
         for sig, locs in list(high.items())[:risk_budget]:
             out.append(f"  {_format_line_locs(locs)} {high_samples[sig][:110]}")
@@ -1216,54 +1347,121 @@ def _normalize_diff_signature(line: str) -> str:
 
 
 def _digest_testreport(lines: list[str], max_items: int) -> list[str]:
-    """Outline a test-runner report (pytest / go test / jest / cargo): failures first."""
+    """Outline a test-runner report (pytest / unittest / jest / vitest / cargo test / go test): failures first."""
     out: list[str] = []
     failed_names: list[tuple[int, str]] = []
+    seen_failed: set[str] = set()
     detail_lines: list[tuple[int, str]] = []
     passed = 0
+    errors = 0
+    skipped = 0
 
     for idx, ln in enumerate(lines, start=1):
-        s = ln.strip()
-        if re.match(r"^(?:FAILED|FAIL|✕)\s+\S+", s) or re.match(r"^--- FAIL: \S+", s):
-            failed_names.append((idx, s[:100]))
-        elif re.match(r"^ERROR\s+(?:\S+::\S+|\S+\.\w+)(?:\s+-\s.*)?$", s):
-            # pytest collection/setup errors. Captured log records (`ERROR    root:app.py:12 msg`)
-            # start with the same word but carry a message after the location.
-            failed_names.append((idx, s[:100]))
+        s = ln[:512].strip()
+        if not s:
+            continue
+        # Failing test headers across pytest, unittest, jest/vitest, go test, and cargo test
+        if (
+            re.match(r"^(?:FAILED|FAIL:?|✕|×|●)\s+\S+", s)
+            or re.match(r"^--- FAIL: \S+", s)
+            or re.match(r"^test\s+\S+\s+\.\.\.\s+FAILED\b", s)
+        ):
+            key = s[:100]
+            if key not in seen_failed:
+                seen_failed.add(key)
+                failed_names.append((idx, key))
+        elif re.match(r"^ERROR:?\s+(?:\S+::\S+|\S+\s*\([^)]+\)|\S+\.\w+)(?:\s+-\s.*)?$", s):
+            errors += 1
+            key = s[:100]
+            if key not in seen_failed:
+                seen_failed.add(key)
+                failed_names.append((idx, key))
         elif re.match(r"^_+\s+(?:\S+|ERROR (?:collecting|at \w+ of) .+?)\s+_+$", s):
-            failed_names.append((idx, s.strip("_ ")[:100]))
-        elif re.match(r"^E\s+\S", s) or s.startswith(("panic:", "AssertionError", "Error:")):
+            stripped_hdr = s.strip("_ ")[:100]
+            if stripped_hdr.startswith("ERROR "):
+                errors += 1
+            if stripped_hdr not in seen_failed:
+                seen_failed.add(stripped_hdr)
+                failed_names.append((idx, stripped_hdr))
+        # Assertion / panic / mismatch details across Python, JS/TS, Rust, and Go
+        elif (
+            re.match(r"^E\s+\S", s)
+            or s.startswith(
+                (
+                    "panic:",
+                    "AssertionError",
+                    "Error:",
+                    "TypeError:",
+                    "expect(",
+                    "Expected:",
+                    "Received:",
+                    "assertion ",
+                    "left: ",
+                    "right: ",
+                )
+            )
+            or re.match(r"^thread '[^']+' panicked at\b", s)
+            or re.match(r"^\S+_test\.go:\d+:\s+\S", s)
+        ):
             detail_lines.append((idx, s[:115]))
-        elif re.search(r"\bPASSED\b", s) or re.match(r"^ok\s+\S+", s):
+        # Skipped / ignored markers
+        elif (
+            re.search(r"\bSKIPPED\b", s)
+            or re.match(r"^test\s+\S+\s+\.\.\.\s+ignored\b", s)
+            or re.match(r"^--- SKIP: \S+", s)
+            or re.match(r"^(?:○|↓)\s+\S+", s)
+        ):
+            skipped += 1
+        # Passing markers (folded into summary count)
+        elif (
+            re.search(r"\bPASSED\b", s)
+            or re.match(r"^ok\s+\S+", s)
+            or re.match(r"^test\s+\S+\s+\.\.\.\s+ok\b", s)
+            or re.match(r"^--- PASS: \S+", s)
+            or re.match(r"^(?:✓|√|PASS)\s+\S+", s)
+        ):
             passed += 1
 
     verdict = ""
     for ln in reversed(lines):
-        if re.search(r"(?:\d+ (?:failed|passed|errors?\b)|^FAIL|^ok\s)", ln.strip()):
-            verdict = ln.strip()[:110]
+        s_rev = ln[:512].strip()
+        if re.search(
+            r"(?:\d+ (?:failed|passed|errors?\b)|^FAIL\b|^ok\s|^test result: (?:ok|FAILED)\.|^Ran \d+ tests? in )",
+            s_rev,
+        ):
+            verdict = s_rev[:110]
             break
 
+    extra_counts = ""
+    if errors:
+        extra_counts += f", {errors} error marker(s)"
+    if skipped:
+        extra_counts += f", {skipped} skipped"
     out.append(
         f"Test Report ({len(lines)} lines): {len(failed_names)} failing marker(s), "
-        f"{passed} passing marker(s)"
+        f"{passed} passing marker(s){extra_counts}"
     )
-    budget = max(4, max_items // 2)
-    if failed_names:
+    budget = max(4, max_items // 2) if max_items > 0 else 0
+    if failed_names and budget > 0:
         out.append("Failing Tests (exact anchors):")
         for lineno, name in failed_names[:budget]:
             out.append(f"  [L{lineno}] {name}")
-    if detail_lines:
+        if len(failed_names) > budget:
+            out.append(f"  ... (+{len(failed_names) - budget} more failing tests)")
+    if detail_lines and budget > 0:
         out.append("Failure Detail (assertions / errors):")
         for lineno, txt in detail_lines[:budget]:
             out.append(f"  [L{lineno}] {txt}")
+        if len(detail_lines) > budget:
+            out.append(f"  ... (+{len(detail_lines) - budget} more failure detail lines)")
     if verdict:
         out.append(f"Final Verdict: {verdict}")
     if not failed_names and not detail_lines:
-        if re.search(r"\b[1-9]\d* (?:failed|error)|^FAIL", verdict, re.IGNORECASE):
+        if re.search(r"\b[1-9]\d* (?:failed|error)|^FAIL\b|test result: FAILED", verdict, re.IGNORECASE):
             out.append(
                 "Verdict reports failures but no detail lines were parseable — unfold the tail of the report."
             )
-        elif re.search(r"\b[1-9]\d* passed|^ok\s|test result: ok", verdict):
+        elif re.search(r"\b[1-9]\d* passed|^ok\s|test result: ok|^Ran \d+ tests?", verdict):
             out.append("No failure markers found and the verdict reports a pass; tail verdict above.")
         else:
             out.append("No failure markers and no pass verdict found — unfold the tail before calling this run green.")
@@ -1975,32 +2173,144 @@ def _collapse_numbered_symbols(entries: list[tuple[str, dict[str, Any] | None]])
     return out
 
 
-def _digest_table(text: str, lines: list[str], max_items: int) -> list[str]:
-    """Build a compact schema + outlier digest for CSV, TSV, or Markdown tables."""
-    kind = _detect_table_kind(text) or ("tsv" if "\t" in (lines[0] if lines else "") else "csv")
-    if kind == "markdown":
-        raw_rows = [
-            (idx, [c.strip() for c in ln.strip().strip("|").split("|")])
-            for idx, ln in enumerate(lines, start=1)
-            if ln.strip().startswith("|")
-            and not re.fullmatch(r"[\s|:\-]+", ln.strip())
-        ]
-    else:
-        import csv as _csv
-        import io as _io
+def _split_delimited_row_bounded(line: str, delim: str, max_cols: int = 64) -> list[str]:
+    """Linear O(1) CSV/TSV single-line cell splitter on `line[:8192]` (immune to 128 KiB csv.Error)."""
+    probe = line[:8192]
+    cells: list[str] = []
+    cur: list[str] = []
+    in_quote = False
+    i = 0
+    n = len(probe)
+    while i < n:
+        ch = probe[i]
+        if ch == '"':
+            if in_quote and i + 1 < n and probe[i + 1] == '"':
+                cur.append('"')
+                i += 2
+                continue
+            in_quote = not in_quote
+        elif ch == delim and not in_quote:
+            if len(cells) < max_cols:
+                cells.append("".join(cur).strip())
+            else:
+                cells.append("")
+            cur = []
+        else:
+            if len(cur) < 256:
+                cur.append(ch)
+        i += 1
+    cells.append("".join(cur).strip())
+    return cells
 
-        delim = "\t" if kind == "tsv" else ","
-        raw_rows = []
-        # Parse the whole text, not line by line: a quoted field containing a newline is
-        # one record, and the per-line parser counted its continuation as a row.
+
+def _digest_csv(text: str, lines: list[str], kind: str, max_items: int) -> list[str]:
+    """Linear-time O(n) structural digest for CSV and TSV tables with exact `[L...]` anchors."""
+    import csv as _csv
+    import io as _io
+
+    delim = "\t" if kind == "tsv" else ","
+    raw_rows: list[tuple[int, list[str]]] = []
+    # Use stdlib csv.reader for RFC 4180 multi-line quoted records when lines are normal-sized,
+    # falling back seamlessly to bounded O(n) line splitting on oversized (>64 KiB) or malformed rows.
+    has_oversized_line = any(len(ln) > 65536 for ln in lines[:2000])
+    if not has_oversized_line and len(text) <= 2 * 1024 * 1024:
         reader = _csv.reader(_io.StringIO(text), delimiter=delim)
         try:
             for fields in reader:
                 if not any(f.strip() for f in fields):
                     continue
-                raw_rows.append((reader.line_num, [c.strip() for c in fields]))
+                raw_rows.append((reader.line_num, [c.strip()[:240] for c in fields[:64]]))
+                if len(raw_rows) >= 25_000:
+                    break
         except _csv.Error:
-            raw_rows = []
+            pass
+
+    if not raw_rows:
+        for idx, ln in enumerate(lines, start=1):
+            if not ln.strip():
+                continue
+            raw_rows.append((idx, _split_delimited_row_bounded(ln, delim)))
+            if len(raw_rows) >= 25_000:
+                break
+
+    if not raw_rows:
+        return _head_tail_anchors(lines)
+
+    hdr_line, header = raw_rows[0]
+    data_rows = raw_rows[1:]
+    # Only estimate remaining rows by non-empty lines when the 25,000-record scan ceiling was hit;
+    # below that, `len(data_rows)` is exact even when RFC 4180 quoted fields span multiple lines.
+    if len(raw_rows) >= 25_000 and len(lines) > raw_rows[-1][0]:
+        extra_non_empty = sum(1 for ln in lines[raw_rows[-1][0] :] if ln.strip())
+        total_data_rows = len(data_rows) + extra_non_empty
+    else:
+        total_data_rows = len(data_rows)
+    tail_override: list[tuple[int, list[str]]] = []
+    if len(raw_rows) >= 25_000 and len(lines) > raw_rows[-1][0]:
+        for rev_idx in range(len(lines), max(hdr_line, len(lines) - 20), -1):
+            if lines[rev_idx - 1].strip():
+                tail_override.append((rev_idx, _split_delimited_row_bounded(lines[rev_idx - 1], delim)))
+                if len(tail_override) >= 2:
+                    break
+        tail_override.reverse()
+
+    ncols = len(header)
+    col_preview = ", ".join(header[:12]) + (f", +{ncols - 12} more" if ncols > 12 else "")
+    out = [
+        f"Table ({kind}, {total_data_rows} rows x {ncols} cols, {len(lines)} lines):",
+        f"  [L{hdr_line}] Columns: {col_preview}",
+    ]
+    if max_items <= 0:
+        return out
+
+    if data_rows:
+        first_ln, first_vals = data_rows[0]
+        out.append(f"  [L{first_ln}] First: " + " | ".join(first_vals[:8])[:110])
+        if len(data_rows) >= 4 and max_items >= 6:
+            sec_ln, sec_vals = data_rows[1]
+            out.append(f"  [L{sec_ln}] Row 2: " + " | ".join(sec_vals[:8])[:110])
+    if len(data_rows) > 1:
+        eff_tail = tail_override if tail_override else data_rows[-2:]
+        if len(data_rows) >= 4 and max_items >= 6 and len(eff_tail) == 2 and eff_tail[0][0] > data_rows[1][0]:
+            prev_ln, prev_vals = eff_tail[0]
+            out.append(f"  [L{prev_ln}] Tail-1: " + " | ".join(prev_vals[:8])[:110])
+        last_ln, last_vals = eff_tail[-1]
+        out.append(f"  [L{last_ln}] Last:  " + " | ".join(last_vals[:8])[:110])
+
+    outliers: list[tuple[int, str]] = []
+    if len(data_rows) >= 6:
+        seen_lines: set[int] = set()
+        for ci in range(min(ncols, 12)):
+            vals = [(ln_no, r[ci]) for ln_no, r in data_rows if ci < len(r)]
+            counts = Counter(v for _, v in vals)
+            if 2 <= len(counts) <= 4:
+                top_val, top_cnt = counts.most_common(1)[0]
+                if top_cnt >= 0.7 * len(vals):
+                    col_name = header[ci] or f"col{ci}"
+                    for ln_no, v in vals:
+                        if v != top_val and counts[v] <= 2 and ln_no not in seen_lines:
+                            seen_lines.add(ln_no)
+                            outliers.append((ln_no, f"{col_name}={v} (typical: {top_val})"))
+    cap = max(0, min(4, max_items - len(out)))
+    for ln_no, note in outliers[:cap]:
+        out.append(f"  OUTLIER [L{ln_no}] {note}")
+    if len(outliers) > cap:
+        out.append(f"  ... (+{len(outliers) - cap} more outlier rows; use `search`)")
+    return out
+
+
+def _digest_table(text: str, lines: list[str], max_items: int) -> list[str]:
+    """Build a compact schema + sample + outlier digest for CSV, TSV, or Markdown tables."""
+    kind = _detect_table_kind(text) or ("tsv" if "\t" in (lines[0][:4096] if lines else "") else "csv")
+    if kind != "markdown":
+        return _digest_csv(text, lines, kind, max_items)
+
+    raw_rows = [
+        (idx, [c.strip() for c in ln[:4096].strip().strip("|").split("|")])
+        for idx, ln in enumerate(lines, start=1)
+        if ln.lstrip().startswith("|")
+        and not re.fullmatch(r"[\s|:\-]+", ln[:4096].strip())
+    ]
 
     if not raw_rows:
         return _head_tail_anchors(lines)

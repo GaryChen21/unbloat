@@ -19,19 +19,31 @@ Never sends data over the network and never prints raw transcript contents.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
+import re
+import stat
+import urllib.parse
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
-import hashlib
 from pathlib import Path
 from typing import Any
 
+from .config import _is_inside, _resolve_real_path
 from .parser import build_structural_digest, pretty_json_verbatim
 from .scheduler import PRICING_PRESETS
 from .tokenizer import count_tokens, tokenizer_backend
-from .vault import resolve_vault_dir
+from .vault import redact_secrets_text, resolve_vault_dir
+
+MAX_AUDIT_FILE_BYTES = 128 * 1024 * 1024   # 128 MiB cap per JSONL transcript file
+MAX_AUDIT_LINE_CHARS = 8 * 1024 * 1024     # 8 Mi chars cap per JSONL record line
+MAX_AUDIT_DB_BYTES = 256 * 1024 * 1024     # 256 MiB cap per Hermes SQLite database
+MAX_AUDIT_DB_ROWS = 200_000                # max SQLite message rows scanned per DB
+MAX_AUDIT_SCAN_FILES = 2_500               # max JSONL files enumerated per directory scan
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 
 def _measure_real_fold_tokens(
@@ -112,11 +124,92 @@ def _has_compaction_marker(items: list[tuple[str, str]]) -> bool:
     )
 
 
+def _sanitize_audit_identifier(raw: Any, *, fallback: str = "unknown", max_len: int = 80) -> str:
+    """Redact secrets and strip control/ANSI sequences from labels, model names, and session IDs."""
+    if not isinstance(raw, str):
+        raw = str(raw) if raw is not None else ""
+    cleaned = _CONTROL_CHARS_RE.sub(" ", raw).strip()
+    if not cleaned:
+        return fallback
+    redacted, _ = redact_secrets_text(cleaned)
+    redacted = _CONTROL_CHARS_RE.sub(" ", redacted).strip()
+    if not redacted:
+        return fallback
+    return redacted[:max_len]
+
+
+def _is_sensitive_audit_path(path: Path) -> bool:
+    try:
+        real_target = _resolve_real_path(path)
+        home = _resolve_real_path(Path.home())
+        for name in (".ssh", ".aws", ".gnupg"):
+            if _is_inside(real_target, _resolve_real_path(home / name)):
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def _is_safe_regular_file(path: Path, max_bytes: int) -> bool:
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+        return False
+    if _is_sensitive_audit_path(path):
+        return False
+    return True
+
+
+def _iter_safe_jsonl_files(root: Path, filename_prefix: str = "", limit: int = MAX_AUDIT_SCAN_FILES) -> list[Path]:
+    """Walk `root` without following symlinked directories or entering credential dirs."""
+    results: list[Path] = []
+    if _is_sensitive_audit_path(root):
+        return results
+    stack = [root]
+    visited_dirs: set[tuple[int, int]] = set()
+    while stack and len(results) < limit:
+        cur = stack.pop()
+        try:
+            st_dir = cur.stat()
+            if st_dir.st_ino:
+                ident = (st_dir.st_dev, st_dir.st_ino)
+                if ident in visited_dirs:
+                    continue
+                visited_dirs.add(ident)
+            entries = sorted(os.scandir(cur), key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name == "transcript_full":
+                        continue
+                    stack.append(Path(entry.path))
+                elif entry.is_file(follow_symlinks=False):
+                    if entry.name.endswith(".jsonl") and (
+                        not filename_prefix or entry.name.startswith(filename_prefix)
+                    ):
+                        fp = Path(entry.path)
+                        if _is_safe_regular_file(fp, MAX_AUDIT_FILE_BYTES):
+                            results.append(fp)
+                            if len(results) >= limit:
+                                break
+            except OSError:
+                continue
+    return sorted(results)
+
+
 def _clean_model_name(raw: Any) -> str | None:
     if not isinstance(raw, str):
         return None
     val = raw.strip()
-    return val or None
+    if not val:
+        return None
+    return _sanitize_audit_identifier(val, fallback="unknown-model", max_len=96)
 
 
 def _infer_provider_from_model(model: str | None) -> str | None:
@@ -153,23 +246,28 @@ def _as_int(value: Any) -> int:
     if value is None or isinstance(value, bool):
         return 0
     try:
-        return int(float(value))
-    except (TypeError, ValueError):
+        fv = float(value)
+        if not math.isfinite(fv) or fv < 0:
+            return 0
+        return int(fv)
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
 def _parse_timestamp(raw: Any) -> float | None:
-    if raw is None:
+    if raw is None or isinstance(raw, bool):
         return None
     if isinstance(raw, (int, float)):
-        return float(raw) if raw > 0 else None
+        fv = float(raw)
+        return fv if (math.isfinite(fv) and fv > 0) else None
     if isinstance(raw, str) and raw.strip():
         s = raw.strip()
         if s.endswith("Z"):
             s = s[:-1] + "+00:00"
         try:
-            return datetime.fromisoformat(s).timestamp()
-        except ValueError:
+            ts = datetime.fromisoformat(s).timestamp()
+            return ts if (math.isfinite(ts) and ts > 0) else None
+        except (ValueError, OverflowError, OSError):
             return None
     return None
 
@@ -403,79 +501,96 @@ def _records_from_jsonl(path: Path) -> tuple[list[_Record], bool]:
     saw_antigravity = False
     codex_model: str | None = None
     codex_total: Any = None
-    with path.open("r", encoding="utf-8", errors="replace") as fh:
-        for raw_line in fh:
-            raw_line = raw_line.strip()
-            if not raw_line:
-                continue
-            try:
-                entry = json.loads(raw_line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(entry, dict):
-                continue
+    if not _is_safe_regular_file(path, MAX_AUDIT_FILE_BYTES):
+        return records, saw_antigravity
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            while True:
+                chunk = fh.readline(MAX_AUDIT_LINE_CHARS + 1)
+                if not chunk:
+                    break
+                if len(chunk) > MAX_AUDIT_LINE_CHARS and not chunk.endswith("\n"):
+                    # Drain oversized corrupt single line in bounded 64 KiB pieces without OOM
+                    while True:
+                        tail = fh.readline(65536)
+                        if not tail or tail.endswith("\n"):
+                            break
+                    continue
+                raw_line = chunk.strip()
+                if not raw_line:
+                    continue
+                try:
+                    entry = json.loads(raw_line)
+                except (json.JSONDecodeError, ValueError, RecursionError):
+                    continue
+                if not isinstance(entry, dict):
+                    continue
 
-            ag = _normalize_antigravity_entry(entry)
-            if ag is not None:
-                saw_antigravity = True
-                records.append(ag)
-                continue
-            if "source" in entry and "type" in entry:
-                saw_antigravity = True
-                continue
+                ag = _normalize_antigravity_entry(entry)
+                if ag is not None:
+                    saw_antigravity = True
+                    records.append(ag)
+                    continue
+                if "source" in entry and "type" in entry:
+                    saw_antigravity = True
+                    continue
 
-            codex_payload = entry.get("payload")
-            if isinstance(codex_payload, dict) and entry.get("type") in ("turn_context", "session_meta"):
-                cm = _clean_model_name(codex_payload.get("model"))
-                if cm:
-                    codex_model = cm
-                continue
-            if isinstance(codex_payload, dict) and entry.get("type") in ("response_item", "event_msg"):
-                info = codex_payload.get("info")
-                total = info.get("total_token_usage") if isinstance(info, dict) else None
-                if total is not None:
-                    if total == codex_total:
-                        continue  # Codex repeats the event on rate-limit updates; no new request
-                    codex_total = total
-                codex = _normalize_codex_entry(entry, tool_names)
-                if codex is not None:
-                    if codex.model is None and codex_model:
-                        codex.model = codex_model
-                    records.append(codex)
-                continue
+                codex_payload = entry.get("payload")
+                if isinstance(codex_payload, dict) and entry.get("type") in ("turn_context", "session_meta"):
+                    cm = _clean_model_name(codex_payload.get("model"))
+                    if cm:
+                        codex_model = cm
+                    continue
+                if isinstance(codex_payload, dict) and entry.get("type") in ("response_item", "event_msg"):
+                    info = codex_payload.get("info")
+                    total = info.get("total_token_usage") if isinstance(info, dict) else None
+                    if total is not None:
+                        if total == codex_total:
+                            continue  # Codex repeats the event on rate-limit updates; no new request
+                        codex_total = total
+                    codex = _normalize_codex_entry(entry, tool_names)
+                    if codex is not None:
+                        if codex.model is None and codex_model:
+                            codex.model = codex_model
+                        records.append(codex)
+                    continue
 
-            if entry.get("type") in ("summary", "compact_boundary") or entry.get("subtype") == "compact_boundary":
+                if entry.get("type") in ("summary", "compact_boundary") or entry.get("subtype") == "compact_boundary":
+                    records.append(
+                        _Record(
+                            role="system",
+                            items=[],
+                            ts=_parse_timestamp(entry.get("timestamp") or entry.get("created_at")),
+                            compaction_boundary=True,
+                        )
+                    )
+                    continue
+
+                claude = _normalize_claude_entry(entry, tool_names, seen_msg_ids)
+                if claude is None:
+                    continue
+                role, items, usage, model = claude
+                if not items and not usage:
+                    continue
+                is_compact = _has_compaction_marker(items)
                 records.append(
                     _Record(
-                        role="system",
-                        items=[],
-                        ts=_parse_timestamp(entry.get("timestamp") or entry.get("created_at")),
-                        compaction_boundary=True,
+                        role=role,
+                        items=items,
+                        ts=_parse_timestamp(entry.get("timestamp")),
+                        usage=usage,
+                        model=model,
+                        compaction_boundary=is_compact,
                     )
                 )
-                continue
-
-            claude = _normalize_claude_entry(entry, tool_names, seen_msg_ids)
-            if claude is None:
-                continue
-            role, items, usage, model = claude
-            if not items and not usage:
-                continue
-            is_compact = _has_compaction_marker(items)
-            records.append(
-                _Record(
-                    role=role,
-                    items=items,
-                    ts=_parse_timestamp(entry.get("timestamp")),
-                    usage=usage,
-                    model=model,
-                    compaction_boundary=is_compact,
-                )
-            )
+    except OSError:
+        return records, saw_antigravity
     return records, saw_antigravity
 
 
 def _is_sqlite_file(path: Path) -> bool:
+    if not _is_safe_regular_file(path, MAX_AUDIT_DB_BYTES):
+        return False
     try:
         with path.open("rb") as fh:
             return fh.read(16) == b"SQLite format 3\x00"
@@ -492,8 +607,11 @@ def _records_from_hermes_db_with_usage(path: Path) -> list[tuple[str, list[_Reco
     """
     import sqlite3
 
+    if not _is_safe_regular_file(path, MAX_AUDIT_DB_BYTES):
+        return []
+    quoted_posix = urllib.parse.quote(path.resolve().as_posix(), safe="/:")
     try:
-        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        con = sqlite3.connect(f"file:{quoted_posix}?mode=ro", uri=True)
     except sqlite3.Error:
         return []
     try:
@@ -534,9 +652,12 @@ def _records_from_hermes_db_with_usage(path: Path) -> list[tuple[str, list[_Reco
 
         wanted = [c for c in ("session_id", "id", "role", "content", "tool_name", "tool_calls", "timestamp") if c in cols]
         order = "message_id" if "message_id" in cols else ("id" if "id" in cols else "rowid")
-        query = f"select {', '.join(wanted)} from messages order by session_id, {order}"
+        query = f"select {', '.join(wanted)} from messages order by session_id, {order} limit {MAX_AUDIT_DB_ROWS}"
         sessions: dict[str, list[_Record]] = {}
+        total_chars = 0
         for row in con.execute(query):
+            if total_chars > MAX_AUDIT_DB_BYTES:
+                break
             data = dict(zip(wanted, row))
             role = str(data.get("role") or "")
             if role not in ("user", "assistant", "tool", "system"):
@@ -546,10 +667,12 @@ def _records_from_hermes_db_with_usage(path: Path) -> list[tuple[str, list[_Reco
             items: list[tuple[str, str]] = []
             content = data.get("content")
             if content:
+                s_content = _stringify(content)[:MAX_AUDIT_LINE_CHARS]
+                total_chars += len(s_content)
                 if role == "tool":
-                    items.append((f"tool_result:{data.get('tool_name') or 'tool'}", _stringify(content)))
+                    items.append((f"tool_result:{data.get('tool_name') or 'tool'}", s_content))
                 else:
-                    items.append((f"{role}:message", _stringify(content)))
+                    items.append((f"{role}:message", s_content))
             calls = data.get("tool_calls")
             if calls:
                 parsed = calls
@@ -612,9 +735,7 @@ def _load_sessions_with_usage(path: Path) -> list[tuple[str, list[_Record], dict
     """Return [(session_label, records, session_usage), ...] for one file or directory source."""
     if path.is_dir():
         # transcript_full mirrors the same steps as transcript; reading both double counts.
-        files = sorted(
-            p for p in path.rglob("*.jsonl") if p.is_file() and not any("transcript_full" in part for part in p.parts)
-        )
+        files = _iter_safe_jsonl_files(path)
         if not files:
             return []
         out: list[tuple[str, list[_Record], dict[str, int]]] = []
@@ -753,39 +874,71 @@ def _build_turns(records: list[_Record], ttl_s: float) -> tuple[list[_Turn], int
 
 def discover_default_transcripts(limit: int = 25) -> list[Path]:
     """Find recent local agent transcripts from every supported agent that is installed."""
-    home = Path.home()
+    try:
+        home = Path.home()
+    except OSError:
+        return []
     found: list[Path] = []
 
     claude = home / ".claude" / "projects"
-    if claude.is_dir():
-        found.extend(p for p in claude.rglob("*.jsonl") if p.is_file())
+    if claude.is_dir() and not claude.is_symlink():
+        found.extend(_iter_safe_jsonl_files(claude))
 
-    for brain in home.glob(".gemini/antigravity*/brain"):
+    try:
+        ag_brains = list(home.glob(".gemini/antigravity*/brain"))
+    except OSError:
+        ag_brains = []
+    for brain in ag_brains:
+        if brain.is_symlink():
+            continue
         try:
-            conversations = [d for d in brain.iterdir() if d.is_dir()]
+            conversations = [d for d in brain.iterdir() if d.is_dir() and not d.is_symlink()]
         except OSError:
             continue
         for conv in conversations:
             transcript = conv / ".system_generated" / "logs" / "chunks" / "transcript"
             flat_transcript = conv / ".system_generated" / "logs" / "transcript.jsonl"
-            if transcript.is_dir() and any(transcript.glob("*.jsonl")):
-                found.append(transcript)
-            elif flat_transcript.is_file():
-                found.append(flat_transcript)
+            try:
+                if transcript.is_dir() and not transcript.is_symlink() and any(transcript.glob("*.jsonl")):
+                    found.append(transcript)
+                elif (
+                    flat_transcript.is_file()
+                    and not flat_transcript.is_symlink()
+                    and _is_safe_regular_file(flat_transcript, MAX_AUDIT_FILE_BYTES)
+                ):
+                    found.append(flat_transcript)
+            except OSError:
+                continue
 
-    codex_home = Path(os.environ.get("CODEX_HOME") or (home / ".codex"))
+    codex_env = os.environ.get("CODEX_HOME", "").strip()
+    codex_home = Path(codex_env).expanduser() if codex_env else (home / ".codex")
     for sub in ("sessions", "archived_sessions"):
         codex_dir = codex_home / sub
-        if codex_dir.is_dir():
-            found.extend(p for p in codex_dir.rglob("rollout-*.jsonl") if p.is_file())
+        if codex_dir.is_dir() and not codex_dir.is_symlink():
+            found.extend(_iter_safe_jsonl_files(codex_dir, filename_prefix="rollout-"))
 
-    for db in (
-        home / "AppData" / "Local" / "hermes" / "state.db",
-        home / ".local" / "share" / "hermes" / "state.db",
-        home / ".hermes" / "state.db",
-    ):
-        if db.is_file():
-            found.append(db)
+    hermes_candidates: list[Path] = []
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        hermes_candidates.append(Path(local_app) / "hermes" / "state.db")
+    hermes_candidates.append(home / "AppData" / "Local" / "hermes" / "state.db")
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg_data:
+        hermes_candidates.append(Path(xdg_data).expanduser() / "hermes" / "state.db")
+    hermes_candidates.append(home / ".local" / "share" / "hermes" / "state.db")
+    hermes_candidates.append(home / ".hermes" / "state.db")
+
+    seen_dbs: set[Path] = set()
+    for db in hermes_candidates:
+        try:
+            if db.is_symlink() or not _is_safe_regular_file(db, MAX_AUDIT_DB_BYTES):
+                continue
+            resolved_db = db.resolve()
+            if resolved_db not in seen_dbs:
+                seen_dbs.add(resolved_db)
+                found.append(db)
+        except OSError:
+            continue
 
     def _mtime(p: Path) -> float:
         if p.is_file():
@@ -974,8 +1127,8 @@ def audit_transcripts(
                     total_estimated_saved_replay += saved_replay
                     all_bombs.append(
                         BloatItem(
-                            session=session_label,
-                            label=label,
+                            session=_sanitize_audit_identifier(session_label, fallback="session", max_len=80),
+                            label=_sanitize_audit_identifier(label, fallback="tool_result:tool", max_len=80),
                             tokens=tok,
                             remaining_turns=remaining,
                             replay_tokens=replay,
@@ -1005,6 +1158,9 @@ def audit_transcripts(
         }
         for b in all_bombs[:top_n]
     ]
+
+    if total_cumulative_replay > 0 and total_estimated_saved_replay > total_cumulative_replay:
+        total_estimated_saved_replay = total_cumulative_replay
 
     est_uncached_cost = total_cumulative_replay * base_rate
     est_cached_cost = total_cumulative_replay * base_rate * read_mult

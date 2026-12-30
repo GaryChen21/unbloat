@@ -324,7 +324,8 @@ Run `unbloat init --preset <name>` at the root of a repository to configure proj
 - **`security`**: enables `redact_secrets = true` by default and preserves `cve`, `severity`, `rule_id`, `file`, `line`, plus `CVE-\d{4}-\d{4,7}`.
 
 See [`STABILITY.md`](./STABILITY.md) for the **Stable**, **Experimental**, and **Internal** API, CLI,
-MCP, and on-disk `schema_version: 1` compatibility contract (enforced in CI by `tests/test_contract.py`).
+MCP, and on-disk `schema_version: 1` compatibility contract (enforced in CI by `tests/test_contract.py`),
+and [`SECURITY.md`](./SECURITY.md) for the local-only trust model, redaction order, and DoS bounds.
 
 ![Offline transcript audit and the commands that wrap an MCP server](https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/04_audit_and_proxy.png)
 
@@ -607,7 +608,7 @@ python benchmarks/generate_assets.py                    # re-render the four REA
   terse-output prose mode). Live accuracy parity was measured separately in Studies 2, 4, 5
   and 6 across 12 models.
 - **Secrets.** On POSIX systems, vault files are written with `0600` permissions (and the vault root with `0700`). Add `.unbloat/` to `.gitignore`
-  and enable `--redact` / `UNBLOAT_REDACT_SECRETS=1` if logs may contain credentials.
+  and enable `--redact` / `UNBLOAT_REDACT_SECRETS=1` if logs may contain credentials (see [`SECURITY.md`](./SECURITY.md)).
 - **Cross-provider token accounting.** `tiktoken` (`o200k_base`) is exact for OpenAI-family
   models; `count_tokens(..., provider=...)` applies calibrated multipliers otherwise
   (directional, not measured). Use server-reported `usage.input_tokens`, which `unbloat audit`
@@ -619,10 +620,10 @@ python benchmarks/generate_assets.py                    # re-render the four REA
 
 ## Recent releases
 
+- **0.9.23**: upgrades unified diff (per-file spans & changed symbol definitions), multi-runner test report (`pytest`, `jest`/`vitest`, `cargo test`, `go test`), Rust/Go structural outlines, and `O(n)` CSV/TSV digests; hardens `audit`, `onboarding`, `hooks`, and `scheduler`; locks keyword-only `UnbloatVault` / `FoldResult` signatures; and adds [`SECURITY.md`](./SECURITY.md).
 - **0.9.22**: adds AST unbounded-repeat detection (`_has_unbounded_repeat`, `MAX_PRESERVE_UNBOUNDED_LINE_CHARS`) in `_extract_preserved_patterns` so `a.*b` on ultra-long lines runs ~60x faster on CPython 3.10 while bounded patterns (66-char tx hashes, 42-char addresses) still scan up to 64 KiB per line, and restructures `README.md` around a 30-second quickstart and Study 7 proof.
 - **0.9.21**: adds `unbloat doctor [--json]` (read-only diagnostics across 7 AI coding clients) and `unbloat setup --client <name>` (dry-run by default; atomic merge with `.unbloat.bak` backup on `--apply`), hardens `.unbloat.toml` (64 KiB cap, symlink escape & credential-dir guards, numeric bounds, Python 3.10 `tomllib` parity), and ships multi-OS / Python 3.10-3.13 GitHub Actions CI.
 - **0.9.20**: Pre-1.0 Release Candidate adding `.unbloat.toml` project config & `unbloat init` presets (`default`, `web3`/`onchain`, `k8s`, `security`), dedicated JSONL/NDJSON digests, multi-language stack trace extraction, typed `UnbloatError` hierarchy, `schema_version: 1` vault metadata, and [`STABILITY.md`](./STABILITY.md).
-- **0.9.10 - 0.9.11**: opt-in `preserve_fields` and `preserve_patterns` verbatim extraction with `[L...]` anchors, PR #1 bug sweep, and security/concurrency hardening across CLI, MCP, `api-proxy`, and `mcp-proxy`.
 
 Full release history from `0.5.0` onward is in [`CHANGELOG.md`](./CHANGELOG.md).
 

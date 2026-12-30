@@ -408,12 +408,18 @@ def _diff_opcodes(a: list[str], b: list[str]) -> Iterator[tuple[str, int, int, i
 
 _SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("PEM_KEY", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")),
-    ("ANTHROPIC_KEY", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}\b")),
-    ("OPENAI_KEY", re.compile(r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}\b")),
-    ("GITHUB_TOKEN", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
-    ("PYPI_TOKEN", re.compile(r"\bpypi-[A-Za-z0-9_\-]{20,}\b")),
-    ("AWS_ACCESS_KEY", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("SLACK_TOKEN", re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{16,}\b")),
+    ("ANTHROPIC_KEY", re.compile(r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_\-]{20,}\b")),
+    ("OPENAI_KEY", re.compile(r"(?<![A-Za-z0-9])sk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}\b")),
+    (
+        "GITHUB_TOKEN",
+        re.compile(
+            r"(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"
+            r"|(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}\b"
+        ),
+    ),
+    ("PYPI_TOKEN", re.compile(r"(?<![A-Za-z0-9])pypi-[A-Za-z0-9_\-]{20,}\b")),
+    ("AWS_ACCESS_KEY", re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])")),
+    ("SLACK_TOKEN", re.compile(r"(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9\-]{16,}\b")),
     # The key and value may be quoted (JSON, Python dict, or JSON escaped inside a string), and
     # a token uses the full RFC 6750 alphabet: stopping at `/`, `+` or `=` left its tail behind.
     ("BEARER_TOKEN", re.compile(
@@ -518,7 +524,7 @@ BOARD_SNAPSHOT_KEEP = 3               # retain last N prior board generations fo
 SLOT_ID_RE = re.compile(r"^s_[0-9a-f]{8,64}$")
 
 
-@dataclass
+@dataclass(kw_only=True)
 class FoldResult:
     slot_id: str
     folded: bool
@@ -1113,6 +1119,7 @@ class UnbloatVault:
     def fold_file(
         self,
         path: str | Path,
+        *,
         label: str | None = None,
         max_outline_items: int = 26,
         timestamp: float | None = None,
@@ -1143,6 +1150,7 @@ class UnbloatVault:
     def fold(
         self,
         content: str,
+        *,
         label: str = "payload",
         max_outline_items: int = 26,
         timestamp: float | None = None,
@@ -1166,7 +1174,17 @@ class UnbloatVault:
         compiled_preserve = self._validate_preserve_patterns(merged_patterns) if merged_patterns else []
         budget_tokens = budget_tokens if budget_tokens is not None else self.default_budget_tokens
         if not content:
-            return FoldResult("inline", False, "inline", 0, 0, 0, 0, False, content)
+            return FoldResult(
+                slot_id="inline",
+                folded=False,
+                content_type="inline",
+                line_count=0,
+                raw_tokens=0,
+                emitted_tokens=0,
+                saved_tokens=0,
+                deduplicated=False,
+                rendered=content,
+            )
         n_bytes = len(content.encode("utf-8", errors="replace"))
         if n_bytes > MAX_FOLD_BYTES:
             raise ContentTooLargeError(
@@ -1466,6 +1484,7 @@ class UnbloatVault:
     def unfold(
         self,
         slot_id: str,
+        *,
         start_line: int = 1,
         end_line: int | None = None,
         timestamp: float | None = None,
@@ -1533,6 +1552,7 @@ class UnbloatVault:
         self,
         slot_id: str,
         ranges: list[tuple[int, int | None]],
+        *,
         timestamp: float | None = None,
         max_lines: int = MAX_UNFOLD_LINES,
     ) -> str:
@@ -1543,7 +1563,13 @@ class UnbloatVault:
         if not ranges:
             raise UnbloatError("Provide at least one (start_line, end_line) range.")
         if len(ranges) == 1:
-            return self.unfold(slot_id, ranges[0][0], ranges[0][1], timestamp=timestamp, max_lines=max_lines)
+            return self.unfold(
+                slot_id,
+                start_line=ranges[0][0],
+                end_line=ranges[0][1],
+                timestamp=timestamp,
+                max_lines=max_lines,
+            )
 
         slot = self._read_slot(slot_id)
         lines: list[str] = slot["lines"]
@@ -1615,6 +1641,7 @@ class UnbloatVault:
         self,
         slot_id: str,
         query: str,
+        *,
         context_lines: int = 2,
         max_matches: int = 12,
         timestamp: float | None = None,
@@ -1699,6 +1726,7 @@ class UnbloatVault:
         self,
         name: str,
         path: str | Path,
+        *,
         note: str = "",
         timestamp: float | None = None,
     ) -> dict[str, Any]:
@@ -1711,6 +1739,7 @@ class UnbloatVault:
         name: str,
         old_text: str,
         new_text: str,
+        *,
         note: str = "",
         replace_all: bool = False,
         timestamp: float | None = None,
@@ -1764,6 +1793,7 @@ class UnbloatVault:
         self,
         name: str,
         content: str,
+        *,
         note: str = "",
         timestamp: float | None = None,
     ) -> dict[str, Any]:
@@ -1854,7 +1884,7 @@ class UnbloatVault:
             "receipt": receipt,
         }
 
-    def board_get(self, name: str, since_version: int | None = None) -> str:
+    def board_get(self, name: str, *, since_version: int | None = None) -> str:
         slug = _slugify(name, "default")
         path = self.boards_dir / f"{slug}.json"
         if not path.exists():
@@ -2110,6 +2140,7 @@ class UnbloatVault:
 
     def prune(
         self,
+        *,
         max_age_days: float | None = None,
         keep_newest: int | None = None,
         max_bytes: int | None = None,

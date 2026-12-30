@@ -246,7 +246,7 @@ class TestPublicContract(unittest.TestCase):
         vault = UnbloatVault(root_dir=vdir)
         self.assertEqual(vault.restore("s_0123456789ab"), raw_crlf)
         self.assertEqual(vault.restore("s_abcdef012345"), raw_minified)
-        self.assertIn("alpha", vault.unfold("s_0123456789ab", 1, 2))
+        self.assertIn("alpha", vault.unfold("s_0123456789ab", start_line=1, end_line=2))
         self.assertIn("milestone 1", vault.board_get("roadmap"))
         self.assertEqual(vault.branch_get("legacy-exp")["goal"], "check legacy branch")
         st = vault.stats()
@@ -338,6 +338,64 @@ class TestPublicContract(unittest.TestCase):
                     if f"budget {budget} exceeded: floor is" not in res.rendered:
                         # Header re-stamping adds the `raw -> emitted tok (-pct%)` token tag (~10 tok)
                         self.assertLessEqual(res.emitted_tokens, budget + 18, f"Budget overflow on trial {trial}")
+
+    def test_vault_and_fold_result_keyword_only_signature_contract(self) -> None:
+        import inspect
+
+        expected_pos_and_kw = {
+            "fold": (["self", "content"], {"label", "budget_tokens", "focus", "redact_secrets", "preserve_fields", "preserve_patterns"}),
+            "fold_file": (["self", "path"], {"label", "budget_tokens", "focus", "redact_secrets", "preserve_fields", "preserve_patterns"}),
+            "unfold": (["self", "slot_id"], {"start_line", "end_line", "max_lines", "char_start", "char_end"}),
+            "unfold_ranges": (["self", "slot_id", "ranges"], {"max_lines"}),
+            "search": (["self", "slot_id", "query"], {"context_lines", "max_matches"}),
+            "board_set": (["self", "name", "content"], {"note"}),
+            "board_set_file": (["self", "name", "path"], {"note"}),
+            "board_patch": (["self", "name", "old_text", "new_text"], {"note", "replace_all"}),
+            "board_get": (["self", "name"], {"since_version"}),
+            "prune": (["self"], {"max_age_days", "keep_newest", "max_bytes", "dry_run", "exclude_slot_ids"}),
+        }
+        for method_name, (pos_names, required_kw_only) in expected_pos_and_kw.items():
+            sig = inspect.signature(getattr(UnbloatVault, method_name))
+            actual_pos = [
+                p.name
+                for p in sig.parameters.values()
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ]
+            actual_kw = {
+                p.name
+                for p in sig.parameters.values()
+                if p.kind == inspect.Parameter.KEYWORD_ONLY
+            }
+            self.assertEqual(actual_pos, pos_names, f"Positional args drifted on UnbloatVault.{method_name}")
+            self.assertTrue(
+                required_kw_only.issubset(actual_kw),
+                f"Missing keyword-only args on UnbloatVault.{method_name}: {required_kw_only - actual_kw}",
+            )
+
+        # FoldResult must require keyword construction
+        with self.assertRaises(TypeError):
+            FoldResult("s_0123456789ab", True, "log", 10, 100, 20, 80, False, "x")  # type: ignore[misc]
+        fr = FoldResult(
+            slot_id="s_0123456789ab",
+            folded=True,
+            content_type="log",
+            line_count=10,
+            raw_tokens=100,
+            emitted_tokens=20,
+            saved_tokens=80,
+            deduplicated=False,
+            rendered="x",
+        )
+        self.assertEqual(fr.auto_pruned, 0)
+
+        # Positional optional arguments on locked methods must raise TypeError
+        vault = UnbloatVault(root_dir=self.root / ".kw_vault")
+        with self.assertRaises(TypeError):
+            vault.fold("hello", "bad_positional_label")  # type: ignore[misc]
+        with self.assertRaises(TypeError):
+            vault.unfold("s_0123456789ab", 1, 10)  # type: ignore[misc]
+        with self.assertRaises(TypeError):
+            vault.prune(14)  # type: ignore[misc]
 
 
 if __name__ == "__main__":

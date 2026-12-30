@@ -170,7 +170,7 @@ class TestVaultFixes(TempVaultCase):
         rows = ",".join('{"price":19.90,"qty":1E5,"note":"caf\\u00e9"}' for _ in range(60))
         text = '{"dup":1,"dup":2,"empty":[],"rows":[' + rows + "]}"
         slot = self.vault.fold(text, label="prices.json").slot_id
-        shown = self.vault.unfold(slot, 1, 12)
+        shown = self.vault.unfold(slot, start_line=1, end_line=12)
         self.assertIn('"price": 19.90', shown)
         self.assertIn('"qty": 1E5', shown)
         self.assertIn('"dup": 1', shown)

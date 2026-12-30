@@ -27,6 +27,7 @@ from .config import PRESET_ALIASES, load_config, render_starter_config
 from .errors import UnbloatError
 from .hooks import (
     DEFAULT_HOOK_THRESHOLD_TOKENS,
+    MAX_HOOK_STDIN_BYTES,
     handle_post_tool,
     handle_pre_tool_bash,
     render_hook_snippet,
@@ -507,6 +508,46 @@ def _run(argv: list[str] | None = None) -> int:
         print(format_setup_report(setup_res))
         return 0
 
+    if args.cmd == "hook":
+        if args.hook_cmd == "snippet":
+            print(render_hook_snippet(client=args.client, runner=args.runner))
+            return 0
+        # Live PreToolUse / PostToolUse hooks must ALWAYS fail-open (exit 0, no stderr crash)
+        # even on oversized stdin or a malformed .unbloat.toml in the current directory.
+        try:
+            in_buf = getattr(sys.stdin, "buffer", None)
+            if in_buf is not None:
+                raw_bytes = in_buf.read(MAX_HOOK_STDIN_BYTES + 1)
+                if isinstance(raw_bytes, str):
+                    raw_bytes = raw_bytes.encode("utf-8", errors="replace")
+                if len(raw_bytes) > MAX_HOOK_STDIN_BYTES:
+                    return 0
+                raw_in = raw_bytes.decode("utf-8", errors="replace").strip()
+            else:
+                raw_txt = sys.stdin.read(MAX_HOOK_STDIN_BYTES + 1)
+                if len(raw_txt) > MAX_HOOK_STDIN_BYTES:
+                    return 0
+                raw_in = raw_txt.strip()
+            if not raw_in:
+                return 0
+            payload = json.loads(raw_in)
+            if not isinstance(payload, dict):
+                return 0
+            if args.hook_cmd == "pre-tool":
+                out = handle_pre_tool_bash(payload, runner=args.runner)
+            else:
+                try:
+                    hook_cfg = load_config(config_path=cfg_arg)
+                except Exception:
+                    hook_cfg = None
+                vault = UnbloatVault(root_dir=args.dir, config=hook_cfg)
+                out = handle_post_tool(payload, vault=vault, threshold_tokens=args.threshold)
+            if out is not None:
+                print(json.dumps(out, ensure_ascii=False))
+        except Exception:
+            return 0
+        return 0
+
     cfg = load_config(config_path=cfg_arg)
 
     if args.cmd == "mcp":
@@ -539,28 +580,6 @@ def _run(argv: list[str] | None = None) -> int:
             mode=args.mode,
             ttl_seconds=args.ttl,
         )
-
-    if args.cmd == "hook":
-        if args.hook_cmd == "snippet":
-            print(render_hook_snippet(client=args.client, runner=args.runner))
-            return 0
-        raw_in = sys.stdin.read().strip()
-        if not raw_in:
-            return 0
-        try:
-            payload = json.loads(raw_in)
-        except json.JSONDecodeError:
-            return 0
-        if not isinstance(payload, dict):
-            return 0
-        if args.hook_cmd == "pre-tool":
-            out = handle_pre_tool_bash(payload, runner=args.runner)
-        else:
-            vault = UnbloatVault(root_dir=args.dir, config=cfg)
-            out = handle_post_tool(payload, vault=vault, threshold_tokens=args.threshold)
-        if out is not None:
-            print(json.dumps(out, ensure_ascii=False))
-        return 0
 
     if args.cmd == "audit":
         targets: list[Path] = []

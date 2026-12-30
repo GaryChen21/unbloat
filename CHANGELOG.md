@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.23
+
+- **Structural parser upgrades (`parser.py`).**
+  - Unified diff / Git patch digest (`_digest_diff`) now surfaces per-file `[Lstart-Lend]` spans with `+added / -removed` counts on multi-file patches and extracts added/removed symbol definitions (`Changed Definitions:`) with `[L...]` anchors while keeping unchanged context lines folded and 1-hunk `diff -u` patches detected.
+  - Test runner report digest (`_digest_testreport`) expands `O(n)` bounded detection and failure-first extraction across `pytest`, Python `unittest`, `jest`/`vitest`, `cargo test`, and `go test` (surfacing error/skipped counts, failing test names, and panic/expect/assertion lines with `[L...]` anchors while folding repetitive passing lines).
+  - Rust and Go structural code outlines add bounded `O(1)` (`line[:512]`) detection for nested-generic `impl<...>`, `macro_rules!`, `pub const` / `pub static`, and grouped Go `type ( Name struct/interface )` blocks.
+  - CSV / TSV structural digest (`_digest_csv` / `_detect_table_kind`) adds quote-aware column counting (supporting 2-column tables and quoted commas), head/tail sample rows with `[L...]` anchors, and linear fallback on oversized (`>64 KiB`) cells without `csv.Error` data loss.
+- **Security and reliability audit across `audit.py`, `onboarding.py`, `hooks.py`, `scheduler.py`, and `bin/unbloat.mjs`.**
+  - `audit.py`: caps JSONL file/line sizes and SQLite row/byte reads, skips symlinked directories and blocks credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`), guards `_as_int` / `_parse_timestamp` against `bool`/`NaN`/`Inf` (`OverflowError`), URI-quotes SQLite paths, and redacts/strips secrets and control characters from reported labels, model names, and session IDs.
+  - `onboarding.py`: blocks symlink target clobbering and credential/system directory writes in `unbloat setup`, caps config/ledger reads at 4 MiB, and adds a Python 3.10 structural TOML validator so malformed Codex `config.toml` files are never overwritten.
+  - `hooks.py` & `cli.py`: caps hook stdin reads at 16 MiB, validates `--runner` against shell metacharacters, guards non-dict/non-string inputs and `Inf` timeouts, and ensures live `pre-tool` / `post-tool` hooks always fail open (`exit 0`) even when a workspace contains an invalid `.unbloat.toml`.
+  - `scheduler.py`: rejects `bool`, `NaN`, and `Inf` numeric inputs and invalid `ProviderPricing` instances with `UnbloatError`, clamps negative elapsed times, treats brand-new zero-activity vaults as cold, and formats sub-minute TTL pauses accurately.
+  - `bin/unbloat.mjs`: skips symbolic links during skill directory copying.
+- **Pre-1.0 keyword-only API lock, `SECURITY.md`, and CI hardening.**
+  - Locked `FoldResult` to `@dataclass(kw_only=True)` and added keyword-only `*` separators after primary positional arguments on `UnbloatVault` core methods (`fold`, `fold_file`, `unfold`, `unfold_ranges`, `search`, `board_set`, `board_set_file`, `board_patch`, `board_get`, `prune`), enforced in `tests/test_contract.py` and documented in `STABILITY.md`.
+  - Added `SECURITY.md` documenting Unbloat's zero-network/zero-telemetry model, redaction order, DoS bounds, and offline verification commands, and set `timeout-minutes: 25` in `.github/workflows/ci.yml`.
+
 ## 0.9.22
 
 - **Python 3.10 regex backtracking fix for `preserve_patterns` (`vault.py`).**

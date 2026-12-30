@@ -12,6 +12,7 @@ jobs:
   test-matrix:
     name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -116,7 +117,7 @@ jobs:
               assert content == skill_files[fname], f"Bundled skill out of sync: {fname}"
 
           # 3. Verify zero em-dashes (\u2014) in public markdown docs
-          for doc_name in ("README.md", "CHANGELOG.md", "STABILITY.md"):
+          for doc_name in ("README.md", "CHANGELOG.md", "STABILITY.md", "SECURITY.md"):
               txt = root.joinpath(doc_name).read_text(encoding="utf-8")
               count = txt.count("\u2014")
               assert count == 0, f"Found {count} em-dash character(s) in {doc_name}"

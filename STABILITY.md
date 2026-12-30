@@ -35,8 +35,17 @@ Items in the **Stable** tier follow Semantic Versioning. Breaking changes to nam
 
 ### Python Public API (`unbloat`)
 
-- `UnbloatVault` core methods: `fold`, `fold_file`, `unfold`, `unfold_ranges`, `search`, `restore`, `list_slots`, `board_set`, `board_set_file`, `board_patch`, `board_get`, `list_boards`, `stats`, `prune`, plus constructor options `root_dir`, `min_fold_tokens`, `max_vault_bytes`, `redact_secrets`, `config`, `auto_config`, and `clock`.
-- `FoldResult` dataclass fields (`slot_id`, `folded`, `content_type`, `line_count`, `raw_tokens`, `emitted_tokens`, `saved_tokens`, `deduplicated`, `rendered`, `auto_pruned`).
+- `UnbloatVault` core methods (locked to keyword-only optional arguments via `*` starting in `0.9.23`):
+  - `fold(content, *, label=..., budget_tokens=..., focus=..., focus_context=..., focus_max_lines=..., redact_secrets=..., preserve_fields=..., preserve_patterns=...)`
+  - `fold_file(path, *, label=..., budget_tokens=..., focus=..., focus_context=..., focus_max_lines=..., redact_secrets=..., preserve_fields=..., preserve_patterns=...)`
+  - `unfold(slot_id, *, start_line=1, end_line=None, max_lines=..., char_start=None, char_end=None)`
+  - `unfold_ranges(slot_id, ranges, *, max_lines=...)`
+  - `search(slot_id, query, *, context_lines=2, max_matches=12)`
+  - `restore(slot_id)` and `list_slots()`
+  - `board_set(name, content, *, note="")`, `board_set_file(name, path, *, note="")`, `board_patch(name, old_text, new_text, *, note="", replace_all=False)`, `board_get(name, *, since_version=None)`, and `list_boards()`
+  - `stats()` and `prune(*, max_age_days=None, keep_newest=None, max_bytes=None, dry_run=False, exclude_slot_ids=None)`
+  - Constructor options: `root_dir`, `min_fold_tokens`, `max_vault_bytes`, `redact_secrets`, `config`, `auto_config`, and `clock`.
+- `FoldResult` keyword-only dataclass (`@dataclass(kw_only=True)`) fields (`slot_id`, `folded`, `content_type`, `line_count`, `raw_tokens`, `emitted_tokens`, `saved_tokens`, `deduplicated`, `rendered`, `auto_pruned`).
 - Configuration API: `UnbloatConfig`, `load_config`, `discover_config_path`, `BUILTIN_PRESETS`, and `.unbloat.toml` / `unbloat.toml` keys (`preset`, `redact_secrets`, `min_fold_tokens`, `budget_tokens`, `max_vault_bytes`, `preserve_fields`, `preserve_patterns`).
 - Tokenizer helpers: `count_tokens`, `tokenizer_backend`.
 - Typed exception hierarchy:

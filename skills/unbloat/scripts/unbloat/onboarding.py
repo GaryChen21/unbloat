@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .config import InvalidConfigError, build_config_from_dict, parse_toml
+from .config import InvalidConfigError, _is_inside, _resolve_real_path, build_config_from_dict, parse_toml
 from .errors import UnbloatError
 from .tokenizer import tokenizer_backend
 from .vault import (
@@ -53,6 +53,48 @@ DOCTOR_CLIENTS = (
 )
 
 _TOML_MANAGED_MARKER = "# Managed by unbloat setup"
+MAX_CLIENT_CONFIG_BYTES = 4 * 1024 * 1024  # 4 MiB ceiling on client config / ledger reads
+
+
+def _read_bounded_utf8(path: Path, max_bytes: int = MAX_CLIENT_CONFIG_BYTES) -> str:
+    st = path.stat()
+    if not stat.S_ISREG(st.st_mode):
+        raise UnbloatError(f"Config path '{path}' is not a regular file.")
+    if st.st_size > max_bytes:
+        raise UnbloatError(f"Config file '{path}' ({st.st_size} bytes) exceeds {max_bytes} byte safety ceiling.")
+    with path.open("rb") as fh:
+        raw = fh.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise UnbloatError(f"Config file '{path}' exceeds {max_bytes} byte safety ceiling.")
+    return raw.decode("utf-8").replace("\r\n", "\n")
+
+
+def _validate_setup_target_security(target: Path, eff_home: Path) -> None:
+    """Block symlink clobbering, credential-directory writes, and OS/program install roots."""
+    if target.is_symlink():
+        raise UnbloatError(
+            f"Refusing to modify symlinked config '{target}'; pass --config-path pointing to the real target file."
+        )
+    for anc in target.parents:
+        if anc.is_symlink():
+            break
+    real_target = _resolve_real_path(target)
+    real_parent = _resolve_real_path(target.parent)
+    if _is_system_or_install_dir(real_parent):
+        raise UnbloatError(f"Refusing to write client config inside system/install directory '{target.parent}'.")
+    for home_root in {eff_home, Path.home()}:
+        try:
+            real_home = _resolve_real_path(home_root)
+            for name in (".ssh", ".aws", ".gnupg"):
+                sens = _resolve_real_path(real_home / name)
+                if _is_inside(real_target, sens) or _is_inside(real_parent, sens):
+                    raise UnbloatError(
+                        f"Refusing to access or write client config inside sensitive directory '~/{name}'."
+                    )
+        except UnbloatError:
+            raise
+        except OSError:
+            continue
 
 
 # ---------------------------------------------------------------------------
@@ -356,14 +398,75 @@ def _render_codex_unbloat_section(cmd_bin: str, cmd_args: list[str], env_map: di
     return "\n".join(lines)
 
 
+def _validate_toml_structure_fallback(text: str) -> None:
+    """Lightweight structural sanity check on Python 3.10 where `tomllib` is absent."""
+    arr_depth = 0
+    in_triple: str | None = None
+    for lineno, raw_ln in enumerate(text.splitlines(), start=1):
+        if in_triple is not None:
+            if in_triple in raw_ln:
+                in_triple = None
+            continue
+        for delim in ('"""', "'''"):
+            if raw_ln.count(delim) % 2 == 1:
+                in_triple = delim
+                break
+        if in_triple is not None:
+            continue
+        # Verify balanced single-line quotes outside comments
+        in_q: str | None = None
+        esc = False
+        comment_at = len(raw_ln)
+        for idx, ch in enumerate(raw_ln):
+            if in_q == '"':
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_q = None
+            elif in_q == "'":
+                if ch == "'":
+                    in_q = None
+            else:
+                if ch in ('"', "'"):
+                    in_q = ch
+                elif ch == "#":
+                    comment_at = idx
+                    break
+        if in_q is not None:
+            raise UnbloatError(f"Refusing to modify malformed TOML config (unterminated quote at line {lineno}).")
+        stripped = raw_ln[:comment_at].strip()
+        if not stripped:
+            continue
+        if arr_depth == 0:
+            if stripped.startswith("["):
+                if _parse_toml_table_header(raw_ln) is None:
+                    raise UnbloatError(
+                        f"Refusing to modify malformed TOML config (invalid table header at line {lineno})."
+                    )
+            elif "=" not in stripped:
+                raise UnbloatError(
+                    f"Refusing to modify malformed TOML config (expected key = value at line {lineno})."
+                )
+        arr_depth += _bracket_delta_lenient(raw_ln)
+        if arr_depth < 0:
+            raise UnbloatError(f"Refusing to modify malformed TOML config (unmatched ']' at line {lineno}).")
+    if in_triple is not None or arr_depth != 0:
+        raise UnbloatError("Refusing to modify malformed TOML config (unclosed multi-line block).")
+
+
 def _merge_or_remove_codex_toml(existing_text: str, new_block: str | None) -> str:
     """Surgically insert, replace, or remove `[mcp_servers.unbloat]` (and subtables) in TOML."""
     cleaned = existing_text[1:] if existing_text.startswith("\ufeff") else existing_text
-    if _tomllib is not None and cleaned.strip():
-        try:
-            _tomllib.loads(cleaned)
-        except Exception as exc:
-            raise UnbloatError(f"Refusing to modify malformed TOML config: {exc}") from exc
+    if cleaned.strip():
+        if _tomllib is not None:
+            try:
+                _tomllib.loads(cleaned)
+            except Exception as exc:
+                raise UnbloatError(f"Refusing to modify malformed TOML config: {exc}") from exc
+        else:
+            _validate_toml_structure_fallback(cleaned)
 
     raw_lines = cleaned.splitlines()
     # Identify line spans `[start, end)` belonging to `[mcp_servers.unbloat]` or `[mcp_servers.unbloat.*]`
@@ -455,12 +558,15 @@ def _merge_or_remove_codex_toml(existing_text: str, new_block: str | None) -> st
 
 def _atomic_write_with_backup(target_path: Path, new_content: str, *, clock_fn=time.time) -> Path | None:
     """Create `<file>.unbloat.bak.<timestamp>` if `target_path` exists and changed, then replace atomically."""
+    if target_path.is_symlink():
+        raise UnbloatError(f"Refusing to overwrite symlink '{target_path}'.")
     target_path.parent.mkdir(parents=True, exist_ok=True)
     new_bytes = new_content.encode("utf-8")
     backup_path: Path | None = None
 
     if target_path.exists():
-        if not target_path.is_file():
+        st = target_path.stat()
+        if not stat.S_ISREG(st.st_mode):
             raise UnbloatError(f"Target config path '{target_path}' exists and is not a regular file.")
         existing_bytes = target_path.read_bytes()
         if existing_bytes == new_bytes:
@@ -517,7 +623,7 @@ def _inspect_claude_hooks_readonly(eff_home: Path) -> bool:
     if not settings_path.is_file():
         return False
     try:
-        raw = settings_path.read_text(encoding="utf-8")
+        raw = _read_bounded_utf8(settings_path)
         data = json.loads(raw)
     except Exception:
         return False
@@ -550,7 +656,7 @@ def _inspect_client_readonly(
 
     if file_exists:
         try:
-            text = cfg_path.read_text(encoding="utf-8")
+            text = _read_bounded_utf8(cfg_path)
             if client == "codex":
                 mcp_configured, parse_error = _codex_toml_has_unbloat(text)
             else:
@@ -566,7 +672,7 @@ def _inspect_client_readonly(
                         )
         except json.JSONDecodeError as exc:
             parse_error = f"Invalid JSON: {exc.msg} (line {exc.lineno})"
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError, UnbloatError) as exc:
             parse_error = f"Unreadable config: {exc}"
 
     entry: dict[str, Any] = {
@@ -751,7 +857,7 @@ def run_doctor(
 
     if ledger_exists:
         try:
-            ledger_data = json.loads(ledger_path.read_text(encoding="utf-8"))
+            ledger_data = json.loads(_read_bounded_utf8(ledger_path))
             if isinstance(ledger_data, dict):
                 sv = ledger_data.get("schema_version")
                 schema_version = int(sv) if isinstance(sv, int) and not isinstance(sv, bool) else None
@@ -988,7 +1094,7 @@ def run_setup(
 
     if config_path is not None and str(config_path).strip():
         cp = Path(config_path).expanduser()
-        target = (cp if cp.is_absolute() else (eff_cwd / cp)).resolve()
+        target = Path(os.path.abspath(cp if cp.is_absolute() else (eff_cwd / cp)))
     else:
         target, _ = resolve_client_config_path(
             client_key,
@@ -996,6 +1102,8 @@ def run_setup(
             env=eff_env,
             platform_name=eff_plat,
         )
+
+    _validate_setup_target_security(target, eff_home)
 
     action = "uninstall" if uninstall else "install"
     apply_cmd_parts = ["unbloat", "setup", "--client", client_key]
@@ -1020,9 +1128,7 @@ def run_setup(
         existing_text = ""
         file_existed = target.exists()
         if file_existed:
-            if not target.is_file():
-                raise UnbloatError(f"Target config path '{target}' exists and is not a regular file.")
-            existing_text = target.read_text(encoding="utf-8")
+            existing_text = _read_bounded_utf8(target)
 
         new_text = _merge_or_remove_codex_toml(existing_text, None if uninstall else snippet)
         will_change = (new_text != existing_text) if file_existed else (not uninstall)
@@ -1059,9 +1165,7 @@ def run_setup(
     root_obj: dict[str, Any] = {}
     existing_raw = ""
     if file_existed:
-        if not target.is_file():
-            raise UnbloatError(f"Target config path '{target}' exists and is not a regular file.")
-        existing_raw = target.read_text(encoding="utf-8")
+        existing_raw = _read_bounded_utf8(target)
         if existing_raw.strip():
             try:
                 loaded = json.loads(existing_raw)

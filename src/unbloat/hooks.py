@@ -13,10 +13,14 @@ import re
 import shlex
 from typing import Any
 
+from .errors import UnbloatError
 from .tokenizer import count_tokens
-from .vault import UnbloatVault
+from .vault import MAX_FOLD_BYTES, UnbloatVault
 
 DEFAULT_HOOK_THRESHOLD_TOKENS = 400
+MAX_HOOK_STDIN_BYTES = 16 * 1024 * 1024
+_MAX_HOOK_TIMEOUT_SECONDS = 86_400
+_SAFE_RUNNER_RE = re.compile(r"^[A-Za-z0-9_./:\\ -]+$")
 
 # Commands whose stdout/stderr is routinely bulky and non-interactive.
 BULKY_COMMAND_PREFIXES = (
@@ -55,7 +59,18 @@ BULKY_COMMAND_PREFIXES = (
 # runner in front of the pipeline, so `git diff > fix.patch` would redirect the DIGEST
 # into fix.patch, and `git log | wc -l` would count digest lines instead of commits.
 # Wrapping is an optimisation; when in doubt, leave the user's command untouched.
-_UNSAFE_WRAP_RE = re.compile(r"[\r\n]|<<|>>|[|><&;`]|\$\(")
+_UNSAFE_WRAP_RE = re.compile(r"[\x00-\x1f\x7f]|<<|>>|[|><&;`]|\$\(|\$\{")
+
+
+def _is_safe_runner(runner: Any) -> bool:
+    if not isinstance(runner, str):
+        return False
+    s = runner.strip()
+    if not s or len(s) > 256:
+        return False
+    if _UNSAFE_WRAP_RE.search(s) or not _SAFE_RUNNER_RE.match(s):
+        return False
+    return True
 
 
 def _extract_response_text(resp: Any) -> str:
@@ -126,8 +141,13 @@ def _host_timeout_seconds(tool_input: dict[str, Any]) -> int:
     """The agent's own limit for this call in seconds (hosts send milliseconds), or 0."""
     for key in ("timeout", "timeout_ms"):
         value = tool_input.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
-            return math.ceil(value / 1000)
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            and value > 0
+        ):
+            return min(_MAX_HOOK_TIMEOUT_SECONDS, math.ceil(value / 1000))
     return 0
 
 
@@ -139,14 +159,20 @@ def handle_pre_tool_bash(
 
     Returns a Claude Code `PreToolUse` JSON dict, or `None` to leave untouched.
     """
-    tool_name = str(payload.get("tool_name", ""))
-    if tool_name not in ("Bash", "bash", "run_command", "shell"):
+    if not isinstance(payload, dict) or not _is_safe_runner(runner):
+        return None
+    runner = runner.strip()
+    raw_tool_name = payload.get("tool_name")
+    if not isinstance(raw_tool_name, str) or raw_tool_name not in ("Bash", "bash", "run_command", "shell"):
         return None
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return None
-    cmd = str(tool_input.get("command") or "").strip()
-    if not cmd or _UNSAFE_WRAP_RE.search(cmd):
+    raw_cmd = tool_input.get("command")
+    if not isinstance(raw_cmd, str):
+        return None
+    cmd = raw_cmd.strip()
+    if not cmd or len(cmd) > 16_384 or cmd.startswith("(") or _UNSAFE_WRAP_RE.search(cmd):
         return None
     if cmd.startswith(f"{runner} ") or "unbloat run" in cmd or "unbloat fold" in cmd or "unbloat_run.py" in cmd:
         return None
@@ -195,12 +221,25 @@ def handle_post_tool(
     output replacement, stores the slot and emits a concise `additionalContext` tip.
     Returns `None` when the payload should pass through untouched.
     """
-    tool_name = str(payload.get("tool_name", ""))
+    if not isinstance(payload, dict):
+        return None
+    raw_tool_name = payload.get("tool_name")
+    if not isinstance(raw_tool_name, str):
+        return None
+    tool_name = raw_tool_name.strip()
     if not tool_name or _is_unbloat_tool(tool_name):
         return None
 
+    try:
+        if isinstance(threshold_tokens, bool):
+            eff_threshold = DEFAULT_HOOK_THRESHOLD_TOKENS
+        else:
+            eff_threshold = max(60, int(threshold_tokens))
+    except (TypeError, ValueError, OverflowError):
+        eff_threshold = DEFAULT_HOOK_THRESHOLD_TOKENS
+
     text = _extract_response_text(payload.get("tool_response"))
-    if not text:
+    if not text or len(text.encode("utf-8", errors="replace")) > MAX_FOLD_BYTES:
         return None
     # Already folded — either a bare digest, or the `[exit=N]` header `unbloat run` prints
     # in front of it. Re-folding produced `[exit=0]\n[UNBLOAT:...]` digests-of-digests.
@@ -208,12 +247,11 @@ def handle_post_tool(
     if head.startswith("[UNBLOAT:") or re.match(r"^\[exit=-?\d+\]\s*\[UNBLOAT:", head) or "\n[UNBLOAT:" in head:
         return None
 
-    vault.mark_api_activity()
-    if count_tokens(text) < max(60, int(threshold_tokens)):
-        return None
-
     try:
-        res = vault.fold(content=text, label=f"hook:{tool_name}")
+        vault.mark_api_activity()
+        if count_tokens(text) < eff_threshold:
+            return None
+        res = vault.fold(content=text, label=f"hook:{tool_name[:120]}")
     except Exception:
         # Above the 8 MiB fold ceiling (or a vault error) the hook must pass the payload
         # through untouched; the old path exited 1 with a traceback and emitted no JSON.
@@ -246,6 +284,9 @@ def handle_post_tool(
 
 def render_hook_snippet(client: str = "claude-code", runner: str = "unbloat") -> str:
     """Return a ready-to-paste JSON configuration snippet for the requested client."""
+    if not _is_safe_runner(runner):
+        raise UnbloatError("Unsafe `--runner` value; shell metacharacters and control characters are not allowed.")
+    runner = runner.strip()
     if client == "claude-code":
         cfg = {
             "hooks": {

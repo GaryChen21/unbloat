@@ -89,13 +89,59 @@ class CheckpointDecision:
 class CacheAwareScheduler:
     """Economic decision engine determining WHEN to compact or hand off linear chat context."""
 
+    @staticmethod
+    def _checked_int(val: Any, name: str, *, min_val: int = 0) -> int:
+        if isinstance(val, bool):
+            raise UnbloatError(f"`{name}` must be an integer, got boolean.")
+        if isinstance(val, float) and not math.isfinite(val):
+            raise UnbloatError(f"`{name}` must be finite, got {val!r}.")
+        try:
+            iv = int(val)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise UnbloatError(f"`{name}` must be an integer, got {val!r}.") from exc
+        return max(min_val, iv)
+
+    @staticmethod
+    def _checked_nonneg_float(val: Any, name: str) -> float:
+        if isinstance(val, bool):
+            raise UnbloatError(f"`{name}` must be a number, got boolean.")
+        try:
+            fv = float(val)
+        except (TypeError, ValueError) as exc:
+            raise UnbloatError(f"`{name}` must be a number, got {val!r}.") from exc
+        if not math.isfinite(fv):
+            raise UnbloatError(f"`{name}` must be finite, got {val!r}.")
+        return max(0.0, fv)
+
+    @staticmethod
+    def _format_pause_ttl(ttl_seconds: int) -> str:
+        if ttl_seconds >= 60 and ttl_seconds % 60 == 0:
+            return f"{ttl_seconds // 60}m"
+        return f"{ttl_seconds}s"
+
     def __init__(self, pricing: ProviderPricing | str = "anthropic-sonnet") -> None:
         if isinstance(pricing, str):
             if pricing not in PRICING_PRESETS:
                 raise UnbloatError(f"Unknown pricing preset '{pricing}'. Valid: {list(PRICING_PRESETS)}")
             self.pricing = PRICING_PRESETS[pricing]
-        else:
+        elif isinstance(pricing, ProviderPricing):
+            if (
+                isinstance(pricing.ttl_seconds, bool)
+                or not isinstance(pricing.ttl_seconds, int)
+                or pricing.ttl_seconds < 0
+                or not math.isfinite(pricing.input_per_mtok)
+                or pricing.input_per_mtok < 0
+                or not math.isfinite(pricing.cache_write_multiplier)
+                or pricing.cache_write_multiplier < 0
+                or not math.isfinite(pricing.cache_read_multiplier)
+                or pricing.cache_read_multiplier < 0
+            ):
+                raise UnbloatError("Invalid ProviderPricing parameters: rates, multipliers, and TTL must be finite and >= 0.")
             self.pricing = pricing
+        else:
+            raise UnbloatError(
+                f"`pricing` must be a preset name or ProviderPricing instance, got {type(pricing).__name__}."
+            )
 
     def evaluate(
         self,
@@ -106,10 +152,12 @@ class CacheAwareScheduler:
         compaction_overhead_tokens: int = 0,
     ) -> CheckpointDecision:
         """Evaluate exact dollar cost of compacting now vs keeping the prefix untouched."""
-        L = max(0, int(active_context_tokens))
-        W = max(0, min(L, int(reclaimable_tokens)))
+        L = self._checked_int(active_context_tokens, "active_context_tokens", min_val=0)
+        W = min(L, self._checked_int(reclaimable_tokens, "reclaimable_tokens", min_val=0))
         S = max(0, L - W)  # Surviving crisp context after folding/stripping dead branches
-        R = max(1, int(expected_remaining_turns))
+        R = self._checked_int(expected_remaining_turns, "expected_remaining_turns", min_val=1)
+        overhead = self._checked_int(compaction_overhead_tokens, "compaction_overhead_tokens", min_val=0)
+        elapsed_seconds = self._checked_nonneg_float(elapsed_seconds, "elapsed_seconds")
 
         p = self.pricing
         unit = p.input_per_mtok / 1_000_000.0
@@ -142,7 +190,7 @@ class CacheAwareScheduler:
             # Hold: Turn 1 pays beta*L, remaining (R-1) rapid turns pay gamma*L.
             cost_hold = unit * (beta * L + (R - 1) * gamma * L)
             # Compact now: Turn 1 pays beta*S (+ optional overhead), remaining (R-1) turns pay gamma*S.
-            cost_compact = unit * (beta * S + (R - 1) * gamma * S + compaction_overhead_tokens)
+            cost_compact = unit * (beta * S + (R - 1) * gamma * S + overhead)
             savings = cost_hold - cost_compact
 
             if savings <= 0:
@@ -168,8 +216,8 @@ class CacheAwareScheduler:
             # Cold path break-even is not always 1: with a large compaction overhead the
             # saving only appears after R turns of beta-paid prefill on the smaller prefix.
             #   beta*W + (R-1)*gamma*W > overhead  ->  R > 1 + (overhead - beta*W)/(gamma*W)
-            if gamma > 0:
-                cold_r_star = max(1, math.floor(1 + (compaction_overhead_tokens - beta * W) / (gamma * W)) + 1)
+            if gamma > 0 and W > 0:
+                cold_r_star = max(1, math.floor(1 + (overhead - beta * W) / (gamma * W)) + 1)
             else:
                 cold_r_star = 1
 
@@ -197,14 +245,14 @@ class CacheAwareScheduler:
         cost_hold = unit * (R * gamma * L)
         # If we COMPACT NOW: we invalidate the prefix, paying `beta * S` on the immediate turn
         # and `gamma * S` on the following (R - 1) turns, plus any compaction overhead.
-        cost_compact = unit * (beta * S + (R - 1) * gamma * S + compaction_overhead_tokens)
+        cost_compact = unit * (beta * S + (R - 1) * gamma * S + overhead)
         savings = cost_hold - cost_compact
 
         # Exact closed-form break-even horizon R*:
         # R * gamma * L >= beta * S + (R - 1) * gamma * S + overhead
         # R * gamma * W >= (beta - gamma) * S + overhead
         denom = gamma * W
-        numer = (beta - gamma) * S + compaction_overhead_tokens
+        numer = (beta - gamma) * S + overhead
         r_star = max(1, math.ceil(numer / denom)) if denom > 0 else 999999
 
         if savings >= 0 and R >= r_star:
@@ -243,7 +291,7 @@ class CacheAwareScheduler:
             reason=(
                 f"PROTECT HOT CACHE ({ttl_rem:.0f}s TTL left): mutating prefix right now breaks the "
                 f"{int((1 - gamma) * 100)}% cache discount and requires {r_star} turns to break even "
-                f"(> {R} expected turns). Keep appending; compact after a >{p.ttl_seconds // 60}m pause."
+                f"(> {R} expected turns). Keep appending; compact after a >{self._format_pause_ttl(p.ttl_seconds)} pause."
             ),
         )
 
@@ -257,13 +305,39 @@ class CacheAwareScheduler:
     ) -> dict[str, Any]:
         st = vault.stats()
         clock_fn = getattr(vault, "_clock", time.time)
-        ts = now if now is not None else clock_fn()
+        if now is not None:
+            if isinstance(now, bool):
+                raise UnbloatError("`now` must be a timestamp number, got boolean.")
+            raw_ts = float(now)
+            if not math.isfinite(raw_ts):
+                raise UnbloatError(f"`now` must be finite, got {now!r}.")
+            ts = raw_ts
+        else:
+            ts = float(clock_fn())
+            if not math.isfinite(ts):
+                ts = time.time()
         # Cache warmth is set by the last PROVIDER call. `last_turn_at` only says when the
         # vault was last touched, so a long chat with no fold looked "cold" while the
         # provider cache was still hot.
-        last_api = float(st.get("last_api_call_at") or 0.0)
-        last_activity = max(float(st["last_turn_at"]), last_api)
-        elapsed = max(0.0, ts - last_activity)
+        raw_api = st.get("last_api_call_at") or 0.0
+        raw_turn = st.get("last_turn_at") or 0.0
+        last_api = float(raw_api) if not isinstance(raw_api, bool) else 0.0
+        last_turn = float(raw_turn) if not isinstance(raw_turn, bool) else 0.0
+        if not math.isfinite(last_api) or last_api < 0:
+            last_api = 0.0
+        if not math.isfinite(last_turn) or last_turn < 0:
+            last_turn = 0.0
+        has_vault_ops = any(
+            int(st.get(k, 0)) > 0
+            for k in ("folds_count", "unfolds_count", "searches_count", "active_boards", "branches_tracked")
+        )
+        effective_turn = last_turn if has_vault_ops else 0.0
+        last_activity = max(effective_turn, last_api)
+        if last_activity <= 0.0:
+            # Brand-new vault with zero recorded activity has no warm provider prefix yet.
+            elapsed = float(max(self.pricing.ttl_seconds, 0))
+        else:
+            elapsed = max(0.0, ts - last_activity)
         decision = self.evaluate(
             active_context_tokens=active_context_tokens,
             reclaimable_tokens=reclaimable_tokens,

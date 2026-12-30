@@ -66,12 +66,12 @@ function resolvePython() {
 function copyDirRecursive(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    if (entry.name === "__pycache__" || entry.name.endsWith(".pyc")) continue;
+    if (entry.name === "__pycache__" || entry.name.endsWith(".pyc") || entry.isSymbolicLink()) continue;
     const s = path.join(src, entry.name);
     const d = path.join(dest, entry.name);
     if (entry.isDirectory()) {
       copyDirRecursive(s, d);
-    } else {
+    } else if (entry.isFile()) {
       fs.copyFileSync(s, d);
     }
   }
