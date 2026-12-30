@@ -125,147 +125,435 @@ def encode_jsonrpc(message: Any) -> bytes:
 TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
         "name": "unbloat_fold",
-        "description": "Losslessly fold a file (`path`, preferred) or `content` into the vault; returns a line-indexed X-Ray map. Optional `focus` inlines matching lines in one turn.",
+        "description": (
+            "Losslessly fold a bulky file (via `path`, preferred) or inline text (via `content`) into the "
+            "local Unbloat vault and return a compact, line-indexed X-Ray map with a `slot_id`. "
+            "Use for logs, diffs, JSON, test outputs, or source files over ~1,000 tokens; skip for small "
+            "files that are cheaper to read directly. Pass `focus` to inline matching lines in the same turn, "
+            "and reuse `label` to emit a delta digest. Writes a content-addressed slot to local disk "
+            "(non-destructive, no network); credential dirs (~/.ssh, ~/.aws, ~/.gnupg) are blocked unless "
+            "explicitly allowed via UNBLOAT_ALLOWED_ROOTS. Follow up with `unbloat_search` or `unbloat_unfold` "
+            "using the returned `slot_id`."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "File path on disk (preferred; avoids raw ingress)."},
-                "content": {"type": "string", "description": "Inline payload when not on disk."},
-                "label": {"type": "string", "description": "Source label; reusing a label emits a delta digest."},
-                "budget_tokens": {"type": "integer", "description": "Max digest tokens."},
-                "focus": {"type": "string", "description": "Regex/keyword to inline matching lines in this reply."},
-                "focus_context": {"type": "integer", "default": 3},
-                "focus_max_lines": {"type": "integer", "default": 40},
-                "redact_secrets": {"type": "boolean", "description": "Mask API/private keys before vaulting."},
+                "path": {
+                    "type": "string",
+                    "description": "Local file path to fold directly from disk (preferred over `content` to avoid raw token ingress). Provide either `path` or `content`.",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Inline UTF-8 text payload to fold when the data is not stored on disk. Provide either `path` or `content`.",
+                },
+                "label": {
+                    "type": "string",
+                    "description": "Human-readable source label (e.g. 'pytest.log'). Reusing an existing label produces a compact delta digest against the previous fold.",
+                },
+                "budget_tokens": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Maximum target token budget for the returned X-Ray digest (integer >= 1).",
+                },
+                "focus": {
+                    "type": "string",
+                    "description": "Optional regex or keyword query to inline matching lines and surrounding context directly inside this fold reply.",
+                },
+                "focus_context": {
+                    "type": "integer",
+                    "default": 3,
+                    "minimum": 0,
+                    "description": "Number of context lines to include before and after each `focus` match (integer >= 0, default 3).",
+                },
+                "focus_max_lines": {
+                    "type": "integer",
+                    "default": 40,
+                    "minimum": 1,
+                    "description": "Maximum total lines to inline for `focus` matches (integer >= 1, default 40).",
+                },
+                "redact_secrets": {
+                    "type": "boolean",
+                    "description": "If true, masks detected API keys, tokens, and private keys before storing in the vault.",
+                },
                 "preserve_fields": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional field names (JSON keys or log key=value) whose full values are preserved verbatim with line anchors.",
+                    "description": "Optional JSON key names or log key=value field names whose full values are preserved verbatim with line anchors.",
                 },
                 "preserve_patterns": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional regex patterns whose full matched values are preserved verbatim with line anchors.",
+                    "description": "Optional regex patterns whose full matched substrings are preserved verbatim with line anchors.",
                 },
             },
+        },
+        "annotations": {
+            "title": "Fold Payload Into Vault",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
         },
     },
     {
         "name": "unbloat_unfold",
-        "description": "Read exact 1-based lines (`start_line`/`end_line`, or `ranges` for multi-span batch, max 500 lines) or `char_start`/`char_end` slice on long lines.",
+        "description": (
+            "Read exact, byte-faithful 1-based lines or character slices from a previously folded vault slot. "
+            "Use after `unbloat_fold` or `unbloat_search` to inspect exact code, errors, or values before "
+            "answering or editing; do not use to dump entire large files (capped at 500 lines per call). "
+            "Returns line-numbered verbatim text, or an error if `slot_id` is unknown or `ranges` is combined "
+            "with `start_line`/`end_line`/`char_start`/`char_end`. Strictly read-only, idempotent, and local."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "slot_id": {"type": "string"},
-                "start_line": {"type": "integer", "default": 1},
-                "end_line": {"type": "integer"},
-                "ranges": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": 2}},
-                "char_start": {"type": "integer"},
-                "char_end": {"type": "integer"},
-                "max_lines": {"type": "integer", "description": "Maximum lines to return (1..500)."},
+                "slot_id": {
+                    "type": "string",
+                    "description": "Vault slot identifier returned by `unbloat_fold` (e.g. 's_0123456789ab').",
+                },
+                "start_line": {
+                    "type": "integer",
+                    "default": 1,
+                    "minimum": 1,
+                    "description": "1-based inclusive starting line number (default 1). Cannot be combined with `ranges`.",
+                },
+                "end_line": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "1-based inclusive ending line number. Omit to read up to `max_lines` from `start_line`. Cannot be combined with `ranges`.",
+                },
+                "ranges": {
+                    "type": "array",
+                    "items": {
+                        "type": "array",
+                        "items": {"type": "integer", "minimum": 1},
+                        "minItems": 1,
+                        "maxItems": 2,
+                    },
+                    "description": "Batch of `[start_line, end_line]` (or `[start_line]`) 1-based spans to read in one call. Cannot be combined with `start_line`, `end_line`, `char_start`, or `char_end`.",
+                },
+                "char_start": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "0-based inclusive character offset for slicing very long single lines (e.g. minified JSON). Cannot be combined with `ranges`.",
+                },
+                "char_end": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "0-based exclusive character offset for slicing very long lines. Cannot be combined with `ranges`.",
+                },
+                "max_lines": {
+                    "type": "integer",
+                    "default": 500,
+                    "minimum": 1,
+                    "maximum": 500,
+                    "description": "Maximum total lines to return in this call (integer 1..500, default 500).",
+                },
             },
             "required": ["slot_id"],
+        },
+        "annotations": {
+            "title": "Unfold Exact Lines",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
         },
     },
     {
         "name": "unbloat_search",
-        "description": "Regex or case-insensitive search inside a folded slot.",
+        "description": (
+            "Search inside a folded vault slot using a regular expression (falling back to case-insensitive "
+            "substring matching) and return matching lines with line numbers and surrounding context. "
+            "Use to locate exact line spans before calling `unbloat_unfold`; skip if you already know the "
+            "exact line numbers. Returns formatted match hunks or a no-match notice; errors if `slot_id` "
+            "does not exist. Strictly read-only, idempotent, and local."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "slot_id": {"type": "string"},
-                "query": {"type": "string"},
-                "context_lines": {"type": "integer", "default": 2},
-                "max_matches": {"type": "integer", "default": 12, "description": "Maximum matching lines to return (1..200)."},
+                "slot_id": {
+                    "type": "string",
+                    "description": "Vault slot identifier returned by `unbloat_fold` (e.g. 's_0123456789ab').",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Regex pattern or case-insensitive keyword to search for within the slot.",
+                },
+                "context_lines": {
+                    "type": "integer",
+                    "default": 2,
+                    "minimum": 0,
+                    "description": "Number of context lines to include before and after each match (integer >= 0, default 2).",
+                },
+                "max_matches": {
+                    "type": "integer",
+                    "default": 12,
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "Maximum matching lines to return (integer 1..200, default 12).",
+                },
             },
             "required": ["slot_id", "query"],
+        },
+        "annotations": {
+            "title": "Search Folded Slot",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
         },
     },
     {
         "name": "unbloat_board",
-        "description": "Single-version whiteboard (`set` via `path`/`content`, `patch` via `old_text`/`new_text`, `get` with optional `since_version`, `list`).",
+        "description": (
+            "Manage single-version local whiteboards in the Unbloat vault to avoid repeating stale document "
+            "revisions in chat context. Use for specs, plans, or iterative drafts revised across multiple "
+            "turns; skip for one-off immutable files (use `unbloat_fold` instead). Actions: `set` saves a "
+            "new version (requires `path` or `content`), `patch` applies an exact string replacement "
+            "(requires `old_text` and `new_text`), `get` reads the latest version (or a delta since "
+            "`since_version`), and `list` returns JSON metadata of all boards. Local disk state only "
+            "(no network); `set` and `patch` update current board text while keeping revision history."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["set", "patch", "get", "list"]},
-                "name": {"type": "string"},
-                "path": {"type": "string"},
-                "content": {"type": "string"},
-                "old_text": {"type": "string"},
-                "new_text": {"type": "string"},
-                "replace_all": {"type": "boolean", "default": False},
-                "note": {"type": "string"},
-                "since_version": {"type": "integer"},
+                "action": {
+                    "type": "string",
+                    "enum": ["set", "patch", "get", "list"],
+                    "description": "Operation to perform: `set` (create/replace board), `patch` (in-place text replacement), `get` (read current content or version delta), or `list` (list all boards as JSON).",
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Board identifier (defaults to 'default'). Used by `set`, `patch`, and `get`.",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Local file path to load into the board when `action='set'` (preferred over `content`).",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Inline UTF-8 text to store when `action='set'` and `path` is not provided.",
+                },
+                "old_text": {
+                    "type": "string",
+                    "description": "Exact existing substring to replace when `action='patch'`.",
+                },
+                "new_text": {
+                    "type": "string",
+                    "description": "Replacement text when `action='patch'`.",
+                },
+                "replace_all": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "When `action='patch'`, replace all occurrences of `old_text` instead of only the first (default false).",
+                },
+                "note": {
+                    "type": "string",
+                    "description": "Optional short revision note recorded with `set` or `patch`.",
+                },
+                "since_version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional previous version integer for `action='get'` to return only changes since that revision.",
+                },
             },
             "required": ["action"],
+        },
+        "annotations": {
+            "title": "Manage Versioned Whiteboard",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
         },
     },
     {
         "name": "unbloat_branch",
-        "description": "Track exploratory attempts (`start`, `note`, `resolve`, `list`) in vault slots for clean handoffs.",
+        "description": (
+            "Quarantine exploratory debugging or hypothesis attempts into named local vault branches so "
+            "failed trials do not bloat the main conversation. Use when testing uncertain fixes or "
+            "multi-step investigations; skip for straightforward single-step edits. Actions: `start` opens "
+            "a branch with a goal in `text`, `note` appends an attempt in `text`, `resolve` archives the "
+            "branch with a final conclusion in `text` and returns a compact summary, and `list` returns "
+            "JSON metadata of all branches. Writes local vault state only (non-destructive, no network)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["start", "note", "resolve", "list"]},
-                "name": {"type": "string"},
-                "text": {"type": "string"},
+                "action": {
+                    "type": "string",
+                    "enum": ["start", "note", "resolve", "list"],
+                    "description": "Branch lifecycle action: `start` (open branch), `note` (log an attempt), `resolve` (close and summarize), or `list` (list all branches as JSON).",
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Short branch identifier (defaults to 'exp'). Used by `start`, `note`, and `resolve`.",
+                },
+                "text": {
+                    "type": "string",
+                    "description": "Goal description for `start`, attempt details for `note`, or final conclusion for `resolve`.",
+                },
             },
             "required": ["action"],
+        },
+        "annotations": {
+            "title": "Quarantine Exploration Branch",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
         },
     },
     {
         "name": "unbloat_checkpoint",
-        "description": "Compute 5-min prompt-cache break-even before compacting; emits handoff capsule when profitable.",
+        "description": (
+            "Evaluate 5-minute prompt-cache break-even economics before running context compaction (`/compact`) "
+            "and generate a handoff capsule when compaction is net-profitable. Use before compacting a long "
+            "session to avoid paying a cold cache-write penalty on a hot prefix; skip for routine file "
+            "reading. Returns a JSON decision report (recommendation, break-even turns, estimated cost "
+            "impact, and handoff capsule when profitable). Read-only calculation over local vault state "
+            "(no network, does not compact automatically)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "active_context_tokens": {"type": "integer"},
-                "reclaimable_tokens": {"type": "integer"},
-                "expected_remaining_turns": {"type": "integer", "default": 8},
-                "provider": {"type": "string", "enum": list(PRICING_PRESETS.keys()), "default": "anthropic-sonnet"},
+                "active_context_tokens": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Estimated total tokens currently in the active prompt context window.",
+                },
+                "reclaimable_tokens": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Estimated tokens that would be removed by compacting now.",
+                },
+                "expected_remaining_turns": {
+                    "type": "integer",
+                    "default": 8,
+                    "minimum": 1,
+                    "description": "Expected number of upcoming turns in this session (integer >= 1, default 8).",
+                },
+                "provider": {
+                    "type": "string",
+                    "enum": list(PRICING_PRESETS.keys()),
+                    "default": "anthropic-sonnet",
+                    "description": "Model provider pricing and prompt-cache TTL preset (default 'anthropic-sonnet').",
+                },
             },
             "required": ["active_context_tokens", "reclaimable_tokens"],
+        },
+        "annotations": {
+            "title": "Evaluate Cache-Aware Checkpoint",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
         },
     },
     {
         "name": "unbloat_budget",
-        "description": "Report context utilization (OK/CAUTION/HIGH/CRITICAL), recommended action, and vault disk usage.",
+        "description": (
+            "Report current context window utilization tier (OK, CAUTION, HIGH, or CRITICAL), recommended "
+            "next action, and local vault disk usage. Use periodically during long coding sessions to monitor "
+            "context pressure before hitting limits; use `unbloat_checkpoint` for exact cache break-even math "
+            "before compacting. Returns a JSON status object. Strictly read-only, idempotent, and local."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "window_tokens": {"type": "integer"},
-                "used_tokens": {"type": "integer"},
-                "expected_remaining_turns": {"type": "integer", "default": 8},
+                "window_tokens": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Total context window capacity of the active model in tokens (e.g. 200000).",
+                },
+                "used_tokens": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Current number of tokens consumed in the active context window.",
+                },
+                "expected_remaining_turns": {
+                    "type": "integer",
+                    "default": 8,
+                    "minimum": 1,
+                    "description": "Expected remaining turns in this session for action sizing (integer >= 1, default 8).",
+                },
                 "provider": {
                     "type": "string",
                     "enum": list(PRICING_PRESETS.keys()),
-                    "description": "Optional provider pricing/TTL preset.",
+                    "description": "Optional provider pricing and cache-TTL preset to include cost guidance.",
                 },
             },
             "required": ["window_tokens", "used_tokens"],
         },
-        "annotations": {"readOnlyHint": True},
+        "annotations": {
+            "title": "Check Context Budget",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
     },
     {
         "name": "unbloat_stats",
-        "description": "Return measured token savings, active slots/boards, idle time, and vault disk size.",
+        "description": (
+            "Return measured session token savings, fold/unfold/search counts, active vault slots and boards, "
+            "idle time since the last turn, and vault disk usage as JSON. Use whenever reporting concrete "
+            "Unbloat savings or inspecting vault health; never estimate savings without calling this tool. "
+            "Takes no parameters. Strictly read-only, idempotent, and local."
+        ),
         "inputSchema": {"type": "object", "properties": {}},
-        "annotations": {"readOnlyHint": True},
+        "annotations": {
+            "title": "Get Vault Savings Stats",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
     },
     {
         "name": "unbloat_prune",
-        "description": "Prune old vault slots by `max_age_days`, `keep_newest`, or `max_bytes` (`dry_run=true` previews).",
+        "description": (
+            "Permanently delete older folded vault slots according to age, count, or byte-size retention "
+            "rules (at least one of `max_age_days`, `keep_newest`, or `max_bytes` must be provided). "
+            "Use when vault disk usage grows large; preview first with `dry_run=true` before deleting, and "
+            "do not call while actively referencing older `slot_id` values. Returns a JSON summary of deleted "
+            "(or candidate) slots and bytes reclaimed. Destructive local disk operation when `dry_run=false` "
+            "(no network); preserves slots referenced by active/resolved branches and never deletes boards or branches."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "max_age_days": {"type": "number"},
-                "keep_newest": {"type": "integer"},
-                "max_bytes": {"type": "integer"},
-                "dry_run": {"type": "boolean", "default": False},
+                "max_age_days": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Delete slots older than this many days (non-negative number).",
+                },
+                "keep_newest": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Retain at most this many newest slots and delete older ones (integer >= 0).",
+                },
+                "max_bytes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Delete oldest slots until total vault slot size is at or below this byte limit (integer >= 0).",
+                },
+                "dry_run": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "If true, preview which slots would be removed without deleting any files (default false).",
+                },
             },
             "required": [],
         },
-        "annotations": {"destructiveHint": True},
+        "annotations": {
+            "title": "Prune Old Vault Slots",
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
     },
 ]
 
