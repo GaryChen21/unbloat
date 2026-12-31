@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use Unbloat in your work, please cite it as below."
+title: "Unbloat"
+abstract: "Lossless UTF-8 context-window folding, single-version whiteboards, clean-room branching, and 5-minute prompt-cache-aware compaction for AI coding agents."
+type: software
+authors:
+  - family-names: "Chen"
+    given-names: "Gary"
+    alias: "GaryChen21"
+version: "0.9.23"
+license: MIT
+repository-code: "https://github.com/GaryChen21/unbloat"
+url: "https://pypi.org/project/unbloat/"
+keywords:
+  - llm
+  - context-window
+  - prompt-caching
+  - mcp
+  - agent-skills
+  - token-optimization
+  - python
