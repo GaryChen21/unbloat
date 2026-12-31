@@ -1,0 +1,36 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.GaryChen21/unbloat",
+  "title": "Unbloat",
+  "description": "Lossless context-window folding and 5-minute prompt-cache-aware token optimizer for AI agents.",
+  "repository": {
+    "url": "https://github.com/GaryChen21/unbloat",
+    "source": "github"
+  },
+  "version": "0.9.25",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "unbloat",
+      "version": "0.9.25",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "UNBLOAT_ALLOWED_ROOTS",
+          "description": "Optional OS-path-separated allowlist of root directories that unbloat_fold may read from disk.",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

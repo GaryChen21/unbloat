@@ -1,3 +1,4 @@
+<!-- mcp-name: io.github.GaryChen21/unbloat -->
 # Unbloat
 
 > Don't cut your AI's context window with scissors. Unbloat it, losslessly.

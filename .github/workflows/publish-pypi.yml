@@ -79,6 +79,13 @@ jobs:
       - name: Publish to PyPI via Trusted Publishing (OIDC)
         uses: pypa/gh-action-pypi-publish@release/v1
 
+      - name: Publish to Official MCP Registry via GitHub OIDC
+        run: |
+          sleep 15
+          curl -fsSL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.63/mcp-publisher_linux_amd64.tar.gz | tar -xz mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
+
       - name: Create GitHub Release if missing
         if: github.event_name != 'release'
         env:

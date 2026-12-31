@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.25
+
+- **Official MCP Registry support (`server.json`).**
+  - Added validated `server.json` manifest (`io.github.GaryChen21/unbloat`), PyPI ownership marker in `README.md`, and automated GitHub OIDC publishing to `registry.modelcontextprotocol.io` in `.github/workflows/publish-pypi.yml`.
+
 ## 0.9.24
 
 - **MCP tool schema and annotations upgrade (`mcp_server.py`).**
