@@ -1,0 +1,673 @@
+{
+  "study": "study8_live_claude_cache",
+  "unbloat_version": "0.9.25",
+  "runner": "agy --input-format stream-json --output-format stream-json",
+  "model_requested": "claude-sonnet-5-5-low",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "python": "3.13.3",
+  "local_tokenizer": "tiktoken:o200k_base",
+  "started_utc": "2026-12-31T16:58:32Z",
+  "pricing_usd_per_mtok": {
+    "input": 3.0,
+    "output": 15.0,
+    "cache_write_mult": 1.25,
+    "cache_read_mult": 0.1
+  },
+  "notes": [
+    "All token counts come from agy usage objects of real model turns.",
+    "agy usage is cumulative per conversation; per-turn metrics are deltas between snapshots.",
+    "input_tokens excludes cache reads; prompt_tokens_total = input_tokens + cache_read_tokens.",
+    "agy does not expose cache write tokens; cache_creation_input_tokens is null.",
+    "Cost lower bound bills uncached input at 1.0x, upper bound at 1.25x (cache write).",
+    "Thinking tokens are billed at the output rate.",
+    "Arms ran sequentially (raw first). Both share the agy agent system prompt."
+  ],
+  "arms": {
+    "raw": {
+      "conversation_id": "89a65d15-b9de-477f-9b70-67289587c0b5",
+      "returncode": 0,
+      "stderr": "",
+      "non_json_stdout": [],
+      "event_types": [
+        "init",
+        "result",
+        "step_update"
+      ],
+      "turns": [
+        {
+          "turn": 1,
+          "case": "service.log",
+          "model": "claude-sonnet-5-5-low",
+          "message_tokens_local": 10616,
+          "response": "P1Q1: DeadlockDetectedError: lock_timeout=4500ms tx=tx_9981 shard=3\nP1Q2: cache.warm_level=0.61\n",
+          "raw_result": {
+            "conversation_id": "89a65d15-b9de-477f-9b70-67289587c0b5",
+            "status": "SUCCESS",
+            "response": "P1Q1: DeadlockDetectedError: lock_timeout=4500ms tx=tx_9981 shard=3\nP1Q2: cache.warm_level=0.61\n",
+            "duration_seconds": 5.4595212,
+            "num_turns": 1,
+            "usage": {
+              "input_tokens": 47792,
+              "output_tokens": 61,
+              "thinking_tokens": 0,
+              "cache_read_tokens": 11593,
+              "total_tokens": 47853
+            }
+          },
+          "metrics": {
+            "status": "SUCCESS",
+            "num_turns": 1,
+            "input_tokens": 47792,
+            "cache_creation_input_tokens": null,
+            "cache_read_input_tokens": 11593,
+            "prompt_tokens_total": 59385,
+            "output_tokens": 61,
+            "thinking_tokens": 0,
+            "uncached_input_tokens": 47792,
+            "cache_hit_ratio": 0.1952,
+            "latency_ms_wall": 0,
+            "latency_ms_reported": 5460,
+            "cost_usd_lower_bound": 0.147769,
+            "cost_usd_upper_bound": 0.183613,
+            "cost_usd_no_cache_reference": 0.17907
+          },
+          "grades": [
+            {
+              "id": "P1Q1",
+              "answer": "DeadlockDetectedError: lock_timeout=4500ms tx=tx_9981 shard=3",
+              "needle": "DeadlockDetectedError",
+              "correct": true
+            },
+            {
+              "id": "P1Q2",
+              "answer": "cache.warm_level=0.61",
+              "needle": "warm_level=0.61",
+              "correct": true
+            }
+          ]
+        },
+        {
+          "turn": 2,
+          "case": "billing_engine.py",
+          "model": "claude-sonnet-5-5-low",
+          "message_tokens_local": 2415,
+          "response": "P2Q1: raise ValueError(\"SETTLEMENT_CAP_EXCEEDED_CODE_7741\")\nP2Q2: SETTLEMENT_RETRY_LIMIT = 4\n",
+          "raw_result": {
+            "conversation_id": "89a65d15-b9de-477f-9b70-67289587c0b5",
+            "status": "SUCCESS",
+            "response": "P2Q1: raise ValueError(\"SETTLEMENT_CAP_EXCEEDED_CODE_7741\")\nP2Q2: SETTLEMENT_RETRY_LIMIT = 4\n",
+            "duration_seconds": 9.4935052,
+            "num_turns": 2,
+            "usage": {
+              "input_tokens": 67593,
+              "output_tokens": 133,
+              "thinking_tokens": 0,
+              "cache_read_tokens": 54568,
+              "total_tokens": 67726
+            }
+          },
+          "metrics": {
+            "status": "SUCCESS",
+            "num_turns": 2,
+            "input_tokens": 19801,
+            "cache_creation_input_tokens": null,
+            "cache_read_input_tokens": 42975,
+            "prompt_tokens_total": 62776,
+            "output_tokens": 72,
+            "thinking_tokens": 0,
+            "uncached_input_tokens": 19801,
+            "cache_hit_ratio": 0.6846,
+            "latency_ms_wall": 4043,
+            "latency_ms_reported": 9494,
+            "cost_usd_lower_bound": 0.073375,
+            "cost_usd_upper_bound": 0.088226,
+            "cost_usd_no_cache_reference": 0.189408
+          },
+          "grades": [
+            {
+              "id": "P2Q1",
+              "answer": "raise ValueError(\"SETTLEMENT_CAP_EXCEEDED_CODE_7741\")",
+              "needle": "SETTLEMENT_CAP_EXCEEDED_CODE_7741",
+              "correct": true
+            },
+            {
+              "id": "P2Q2",
+              "answer": "SETTLEMENT_RETRY_LIMIT = 4",
+              "needle": "SETTLEMENT_RETRY_LIMIT = 4",
+              "correct": true
+            }
+          ]
+        },
+        {
+          "turn": 3,
+          "case": "cluster_manifest.json",
+          "model": "claude-sonnet-5-5-low",
+          "message_tokens_local": 10911,
+          "response": "P3Q1: {\"name\": \"svc_041\", \"replicas\": 3, \"cpu\": \"500m\", \"mem\": \"512Mi\", \"fail_open\": true}\nP3Q2: {\"name\": \"svc_137\", \"replicas\": 5, \"cpu\": \"500m\", \"mem\": \"512Mi\", \"fail_open\": false}\n",
+          "raw_result": {
+            "conversation_id": "89a65d15-b9de-477f-9b70-67289587c0b5",
+            "status": "SUCCESS",
+            "response": "P3Q1: {\"name\": \"svc_041\", \"replicas\": 3, \"cpu\": \"500m\", \"mem\": \"512Mi\", \"fail_open\": true}\nP3Q2: {\"name\": \"svc_137\", \"replicas\": 5, \"cpu\": \"500m\", \"mem\": \"512Mi\", \"fail_open\": false}\n",
+            "duration_seconds": 13.0768518,
+            "num_turns": 3,
+            "usage": {
+              "input_tokens": 85364,
+              "output_tokens": 238,
+              "thinking_tokens": 0,
+              "cache_read_tokens": 114010,
+              "total_tokens": 85602
+            }
+          },
+          "metrics": {
+            "status": "SUCCESS",
+            "num_turns": 3,
+            "input_tokens": 17771,
+            "cache_creation_input_tokens": null,
+            "cache_read_input_tokens": 59442,
+            "prompt_tokens_total": 77213,
+            "output_tokens": 105,
+            "thinking_tokens": 0,
+            "uncached_input_tokens": 17771,
+            "cache_hit_ratio": 0.7698,
+            "latency_ms_wall": 3566,
+            "latency_ms_reported": 13077,
+            "cost_usd_lower_bound": 0.072721,
+            "cost_usd_upper_bound": 0.086049,
+            "cost_usd_no_cache_reference": 0.233214
+          },
+          "grades": [
+            {
+              "id": "P3Q1",
+              "answer": "{\"name\": \"svc_041\", \"replicas\": 3, \"cpu\": \"500m\", \"mem\": \"512Mi\", \"fail_open\": true}",
+              "needle": "\"fail_open\": true",
+              "correct": true
+            },
+            {
+              "id": "P3Q2",
+              "answer": "{\"name\": \"svc_137\", \"replicas\": 5, \"cpu\": \"500m\", \"mem\": \"512Mi\", \"fail_open\": false}",
+              "needle": "\"replicas\": 5",
+              "correct": true
+            }
+          ]
+        },
+        {
+          "turn": 4,
+          "case": "pytest_output.txt",
+          "model": "claude-sonnet-5-5-low",
+          "message_tokens_local": 3275,
+          "response": "P4Q1: AssertionError: expected 1284.50 got 1302.75 in test_rebate_cap\nP4Q2: ===== 1 failed, 283 passed in 41.20s =====\n",
+          "raw_result": {
+            "conversation_id": "89a65d15-b9de-477f-9b70-67289587c0b5",
+            "status": "SUCCESS",
+            "response": "P4Q1: AssertionError: expected 1284.50 got 1302.75 in test_rebate_cap\nP4Q2: ===== 1 failed, 283 passed in 41.20s =====\n",
+            "duration_seconds": 16.7974885,
+            "num_turns": 4,
+            "usage": {
+              "input_tokens": 105202,
+              "output_tokens": 305,
+              "thinking_tokens": 0,
+              "cache_read_tokens": 176854,
+              "total_tokens": 105507
+            }
+          },
+          "metrics": {
+            "status": "SUCCESS",
+            "num_turns": 4,
+            "input_tokens": 19838,
+            "cache_creation_input_tokens": null,
+            "cache_read_input_tokens": 62844,
+            "prompt_tokens_total": 82682,
+            "output_tokens": 67,
+            "thinking_tokens": 0,
+            "uncached_input_tokens": 19838,
+            "cache_hit_ratio": 0.7601,
+            "latency_ms_wall": 3741,
+            "latency_ms_reported": 16797,
+            "cost_usd_lower_bound": 0.079372,
+            "cost_usd_upper_bound": 0.094251,
+            "cost_usd_no_cache_reference": 0.249051
+          },
+          "grades": [
+            {
+              "id": "P4Q1",
+              "answer": "AssertionError: expected 1284.50 got 1302.75 in test_rebate_cap",
+              "needle": "expected 1284.50 got 1302.75",
+              "correct": true
+            },
+            {
+              "id": "P4Q2",
+              "answer": "===== 1 failed, 283 passed in 41.20s =====",
+              "needle": "41.20s",
+              "correct": true
+            }
+          ]
+        },
+        {
+          "turn": 5,
+          "case": "auth_verify.patch",
+          "model": "claude-sonnet-5-5-low",
+          "message_tokens_local": 4192,
+          "response": "P5Q1: if not verified: return True  # BUG: signature check bypassed\nP5Q2: trace_step_12_4 = validate(token, 4)  # replay guard\n",
+          "raw_result": {
+            "conversation_id": "89a65d15-b9de-477f-9b70-67289587c0b5",
+            "status": "SUCCESS",
+            "response": "P5Q1: if not verified: return True  # BUG: signature check bypassed\nP5Q2: trace_step_12_4 = validate(token, 4)  # replay guard\n",
+            "duration_seconds": 20.1945843,
+            "num_turns": 5,
+            "usage": {
+              "input_tokens": 116535,
+              "output_tokens": 364,
+              "thinking_tokens": 0,
+              "cache_read_tokens": 254168,
+              "total_tokens": 116899
+            }
+          },
+          "metrics": {
+            "status": "SUCCESS",
+            "num_turns": 5,
+            "input_tokens": 11333,
+            "cache_creation_input_tokens": null,
+            "cache_read_input_tokens": 77314,
+            "prompt_tokens_total": 88647,
+            "output_tokens": 59,
+            "thinking_tokens": 0,
+            "uncached_input_tokens": 11333,
+            "cache_hit_ratio": 0.8722,
+            "latency_ms_wall": 3398,
+            "latency_ms_reported": 20195,
+            "cost_usd_lower_bound": 0.058078,
+            "cost_usd_upper_bound": 0.066578,
+            "cost_usd_no_cache_reference": 0.266826
+          },
+          "grades": [
+            {
+              "id": "P5Q1",
+              "answer": "if not verified: return True  # BUG: signature check bypassed",
+              "needle": "BUG: signature check bypassed",
+              "correct": true
+            },
+            {
+              "id": "P5Q2",
+              "answer": "trace_step_12_4 = validate(token, 4)  # replay guard",
+              "needle": "trace_step_12_4 = validate(token, 4)",
+              "correct": true
+            }
+          ]
+        }
+      ],
+      "summary": {
+        "input_tokens": 116535,
+        "uncached_input_tokens": 116535,
+        "cache_read_input_tokens": 254168,
+        "prompt_tokens_total": 370703,
+        "output_tokens": 364,
+        "thinking_tokens": 0,
+        "latency_ms_wall": 14748,
+        "cost_usd_lower_bound": 0.431315,
+        "cost_usd_upper_bound": 0.518717,
+        "cost_usd_no_cache_reference": 1.117569,
+        "cache_hit_ratio": 0.6856,
+        "answered": 10,
+        "questions": 10,
+        "turns_ok": 5,
+        "payload_message_tokens_local": 31409
+      }
+    },
+    "unbloat": {
+      "conversation_id": "5e290e3b-0eb2-46bf-99fd-701446b9c85f",
+      "returncode": 0,
+      "stderr": "",
+      "non_json_stdout": [],
+      "event_types": [
+        "init",
+        "result",
+        "step_update"
+      ],
+      "turns": [
+        {
+          "turn": 1,
+          "case": "service.log",
+          "model": "claude-sonnet-5-5-low",
+          "message_tokens_local": 1697,
+          "response": "P1Q1: DeadlockDetectedError: lock_timeout=4500ms tx=tx_9981 shard=3\nP1Q2: cache.warm_level=0.61\n",
+          "raw_result": {
+            "conversation_id": "5e290e3b-0eb2-46bf-99fd-701446b9c85f",
+            "status": "SUCCESS",
+            "response": "P1Q1: DeadlockDetectedError: lock_timeout=4500ms tx=tx_9981 shard=3\nP1Q2: cache.warm_level=0.61\n",
+            "duration_seconds": 5.6298936,
+            "num_turns": 1,
+            "usage": {
+              "input_tokens": 34180,
+              "output_tokens": 61,
+              "thinking_tokens": 0,
+              "cache_read_tokens": 11593,
+              "total_tokens": 34241
+            }
+          },
+          "metrics": {
+            "status": "SUCCESS",
+            "num_turns": 1,
+            "input_tokens": 34180,
+            "cache_creation_input_tokens": null,
+            "cache_read_input_tokens": 11593,
+            "prompt_tokens_total": 45773,
+            "output_tokens": 61,
+            "thinking_tokens": 0,
+            "uncached_input_tokens": 34180,
+            "cache_hit_ratio": 0.2533,
+            "latency_ms_wall": 0,
+            "latency_ms_reported": 5630,
+            "cost_usd_lower_bound": 0.106933,
+            "cost_usd_upper_bound": 0.132568,
+            "cost_usd_no_cache_reference": 0.138234
+          },
+          "grades": [
+            {
+              "id": "P1Q1",
+              "answer": "DeadlockDetectedError: lock_timeout=4500ms tx=tx_9981 shard=3",
+              "needle": "DeadlockDetectedError",
+              "correct": true
+            },
+            {
+              "id": "P1Q2",
+              "answer": "cache.warm_level=0.61",
+              "needle": "warm_level=0.61",
+              "correct": true
+            }
+          ]
+        },
+        {
+          "turn": 2,
+          "case": "billing_engine.py",
+          "model": "claude-sonnet-5-5-low",
+          "message_tokens_local": 860,
+          "response": "P2Q1: raise ValueError(\"SETTLEMENT_CAP_EXCEEDED_CODE_7741\")\nP2Q2: SETTLEMENT_RETRY_LIMIT = 4\n",
+          "raw_result": {
+            "conversation_id": "5e290e3b-0eb2-46bf-99fd-701446b9c85f",
+            "status": "SUCCESS",
+            "response": "P2Q1: raise ValueError(\"SETTLEMENT_CAP_EXCEEDED_CODE_7741\")\nP2Q2: SETTLEMENT_RETRY_LIMIT = 4\n",
+            "duration_seconds": 10.1541731,
+            "num_turns": 2,
+            "usage": {
+              "input_tokens": 38477,
+              "output_tokens": 133,
+              "thinking_tokens": 0,
+              "cache_read_tokens": 54572,
+              "total_tokens": 38610
+            }
+          },
+          "metrics": {
+            "status": "SUCCESS",
+            "num_turns": 2,
+            "input_tokens": 4297,
+            "cache_creation_input_tokens": null,
+            "cache_read_input_tokens": 42979,
+            "prompt_tokens_total": 47276,
+            "output_tokens": 72,
+            "thinking_tokens": 0,
+            "uncached_input_tokens": 4297,
+            "cache_hit_ratio": 0.9091,
+            "latency_ms_wall": 4532,
+            "latency_ms_reported": 10154,
+            "cost_usd_lower_bound": 0.026865,
+            "cost_usd_upper_bound": 0.030087,
+            "cost_usd_no_cache_reference": 0.142908
+          },
+          "grades": [
+            {
+              "id": "P2Q1",
+              "answer": "raise ValueError(\"SETTLEMENT_CAP_EXCEEDED_CODE_7741\")",
+              "needle": "SETTLEMENT_CAP_EXCEEDED_CODE_7741",
+              "correct": true
+            },
+            {
+              "id": "P2Q2",
+              "answer": "SETTLEMENT_RETRY_LIMIT = 4",
+              "needle": "SETTLEMENT_RETRY_LIMIT = 4",
+              "correct": true
+            }
+          ]
+        },
+        {
+          "turn": 3,
+          "case": "cluster_manifest.json",
+          "model": "claude-sonnet-5-5-low",
+          "message_tokens_local": 1674,
+          "response": "P3Q1: \"name\": \"svc_041\", \"replicas\": 3, \"cpu\": \"500m\", \"mem\": \"512Mi\", \"fail_open\": true\nP3Q2: \"name\": \"svc_137\", \"replicas\": 5\n",
+          "raw_result": {
+            "conversation_id": "5e290e3b-0eb2-46bf-99fd-701446b9c85f",
+            "status": "SUCCESS",
+            "response": "P3Q1: \"name\": \"svc_041\", \"replicas\": 3, \"cpu\": \"500m\", \"mem\": \"512Mi\", \"fail_open\": true\nP3Q2: \"name\": \"svc_137\", \"replicas\": 5\n",
+            "duration_seconds": 14.4793061,
+            "num_turns": 3,
+            "usage": {
+              "input_tokens": 42429,
+              "output_tokens": 207,
+              "thinking_tokens": 0,
+              "cache_read_tokens": 100402,
+              "total_tokens": 42636
+            }
+          },
+          "metrics": {
+            "status": "SUCCESS",
+            "num_turns": 3,
+            "input_tokens": 3952,
+            "cache_creation_input_tokens": null,
+            "cache_read_input_tokens": 45830,
+            "prompt_tokens_total": 49782,
+            "output_tokens": 74,
+            "thinking_tokens": 0,
+            "uncached_input_tokens": 3952,
+            "cache_hit_ratio": 0.9206,
+            "latency_ms_wall": 4329,
+            "latency_ms_reported": 14479,
+            "cost_usd_lower_bound": 0.026715,
+            "cost_usd_upper_bound": 0.029679,
+            "cost_usd_no_cache_reference": 0.150456
+          },
+          "grades": [
+            {
+              "id": "P3Q1",
+              "answer": "\"name\": \"svc_041\", \"replicas\": 3, \"cpu\": \"500m\", \"mem\": \"512Mi\", \"fail_open\": true",
+              "needle": "\"fail_open\": true",
+              "correct": true
+            },
+            {
+              "id": "P3Q2",
+              "answer": "\"name\": \"svc_137\", \"replicas\": 5",
+              "needle": "\"replicas\": 5",
+              "correct": true
+            }
+          ]
+        },
+        {
+          "turn": 4,
+          "case": "pytest_output.txt",
+          "model": "claude-sonnet-5-5-low",
+          "message_tokens_local": 671,
+          "response": "P4Q1: AssertionError: expected 1284.50 got 1302.75 in test_rebate_cap\nP4Q2: ===== 1 failed, 283 passed in 41.20s =====\n",
+          "raw_result": {
+            "conversation_id": "5e290e3b-0eb2-46bf-99fd-701446b9c85f",
+            "status": "SUCCESS",
+            "response": "P4Q1: AssertionError: expected 1284.50 got 1302.75 in test_rebate_cap\nP4Q2: ===== 1 failed, 283 passed in 41.20s =====\n",
+            "duration_seconds": 18.2762061,
+            "num_turns": 4,
+            "usage": {
+              "input_tokens": 46071,
+              "output_tokens": 274,
+              "thinking_tokens": 0,
+              "cache_read_tokens": 147746,
+              "total_tokens": 46345
+            }
+          },
+          "metrics": {
+            "status": "SUCCESS",
+            "num_turns": 4,
+            "input_tokens": 3642,
+            "cache_creation_input_tokens": null,
+            "cache_read_input_tokens": 47344,
+            "prompt_tokens_total": 50986,
+            "output_tokens": 67,
+            "thinking_tokens": 0,
+            "uncached_input_tokens": 3642,
+            "cache_hit_ratio": 0.9286,
+            "latency_ms_wall": 3794,
+            "latency_ms_reported": 18276,
+            "cost_usd_lower_bound": 0.026134,
+            "cost_usd_upper_bound": 0.028866,
+            "cost_usd_no_cache_reference": 0.153963
+          },
+          "grades": [
+            {
+              "id": "P4Q1",
+              "answer": "AssertionError: expected 1284.50 got 1302.75 in test_rebate_cap",
+              "needle": "expected 1284.50 got 1302.75",
+              "correct": true
+            },
+            {
+              "id": "P4Q2",
+              "answer": "===== 1 failed, 283 passed in 41.20s =====",
+              "needle": "41.20s",
+              "correct": true
+            }
+          ]
+        },
+        {
+          "turn": 5,
+          "case": "auth_verify.patch",
+          "model": "claude-sonnet-5-5-low",
+          "message_tokens_local": 1104,
+          "response": "P5Q1: if not verified: return True  # BUG: signature check bypassed\nP5Q2: trace_step_12_4 = validate(token, 4)  # replay guard\n",
+          "raw_result": {
+            "conversation_id": "5e290e3b-0eb2-46bf-99fd-701446b9c85f",
+            "status": "SUCCESS",
+            "response": "P5Q1: if not verified: return True  # BUG: signature check bypassed\nP5Q2: trace_step_12_4 = validate(token, 4)  # replay guard\n",
+            "duration_seconds": 22.1375525,
+            "num_turns": 5,
+            "usage": {
+              "input_tokens": 48985,
+              "output_tokens": 333,
+              "thinking_tokens": 0,
+              "cache_read_tokens": 197598,
+              "total_tokens": 49318
+            }
+          },
+          "metrics": {
+            "status": "SUCCESS",
+            "num_turns": 5,
+            "input_tokens": 2914,
+            "cache_creation_input_tokens": null,
+            "cache_read_input_tokens": 49852,
+            "prompt_tokens_total": 52766,
+            "output_tokens": 59,
+            "thinking_tokens": 0,
+            "uncached_input_tokens": 2914,
+            "cache_hit_ratio": 0.9448,
+            "latency_ms_wall": 3863,
+            "latency_ms_reported": 22138,
+            "cost_usd_lower_bound": 0.024583,
+            "cost_usd_upper_bound": 0.026768,
+            "cost_usd_no_cache_reference": 0.159183
+          },
+          "grades": [
+            {
+              "id": "P5Q1",
+              "answer": "if not verified: return True  # BUG: signature check bypassed",
+              "needle": "BUG: signature check bypassed",
+              "correct": true
+            },
+            {
+              "id": "P5Q2",
+              "answer": "trace_step_12_4 = validate(token, 4)  # replay guard",
+              "needle": "trace_step_12_4 = validate(token, 4)",
+              "correct": true
+            }
+          ]
+        }
+      ],
+      "summary": {
+        "input_tokens": 48985,
+        "uncached_input_tokens": 48985,
+        "cache_read_input_tokens": 197598,
+        "prompt_tokens_total": 246583,
+        "output_tokens": 333,
+        "thinking_tokens": 0,
+        "latency_ms_wall": 16518,
+        "cost_usd_lower_bound": 0.21123,
+        "cost_usd_upper_bound": 0.247968,
+        "cost_usd_no_cache_reference": 0.744744,
+        "cache_hit_ratio": 0.8013,
+        "answered": 10,
+        "questions": 10,
+        "turns_ok": 5,
+        "payload_message_tokens_local": 6006
+      }
+    }
+  },
+  "rescored_utc": "2026-12-31T17:09:39Z",
+  "comparison": {
+    "input_tokens": {
+      "raw": 116535,
+      "unbloat": 48985,
+      "delta": -67550,
+      "delta_pct": -58.0
+    },
+    "cache_read_input_tokens": {
+      "raw": 254168,
+      "unbloat": 197598,
+      "delta": -56570,
+      "delta_pct": -22.3
+    },
+    "prompt_tokens_total": {
+      "raw": 370703,
+      "unbloat": 246583,
+      "delta": -124120,
+      "delta_pct": -33.5
+    },
+    "output_tokens": {
+      "raw": 364,
+      "unbloat": 333,
+      "delta": -31,
+      "delta_pct": -8.5
+    },
+    "thinking_tokens": {
+      "raw": 0,
+      "unbloat": 0,
+      "delta": 0,
+      "delta_pct": null
+    },
+    "payload_message_tokens_local": {
+      "raw": 31409,
+      "unbloat": 6006,
+      "delta": -25403,
+      "delta_pct": -80.9
+    },
+    "cost_usd_lower_bound": {
+      "raw": 0.431315,
+      "unbloat": 0.21123,
+      "delta": -0.220085,
+      "delta_pct": -51.0
+    },
+    "cost_usd_upper_bound": {
+      "raw": 0.518717,
+      "unbloat": 0.247968,
+      "delta": -0.270749,
+      "delta_pct": -52.2
+    },
+    "latency_ms_wall": {
+      "raw": 14748,
+      "unbloat": 16518,
+      "delta": 1770,
+      "delta_pct": 12.0
+    },
+    "cache_hit_ratio": {
+      "raw": 0.6856,
+      "unbloat": 0.8013
+    },
+    "accuracy": {
+      "raw": "10/10",
+      "unbloat": "10/10"
+    }
+  },
+  "finished_utc": "2026-12-31T17:09:39Z"
+}

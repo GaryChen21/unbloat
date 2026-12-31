@@ -354,7 +354,7 @@ request. Where the agent records token usage (Claude Code, Codex CLI, Antigravit
 report closes a turn, so parallel tool calls count once and each step of a tool loop counts.
 Sessions without usage count one request per user message and one per round of tool results.
 
-## Full benchmarks (Studies 1 to 6) and reproduce the research
+## Full benchmarks (Studies 1 to 6 and Study 8) and reproduce the research
 
 Full methodology, proofs, datasets and raw JSON are in [`docs/RESEARCH.md`](./docs/RESEARCH.md);
 everything below is reproducible with `python benchmarks/run_all.py`.
@@ -564,6 +564,24 @@ and **3/18 to 18/18** line refs. On `gemini-4-carbon-medium`, Unbloat also cut
 stopped hunting through truncated context. Reproduce with
 `python benchmarks/live_single_shot_parity.py`.*
 
+### Study 8: live multi-turn Claude Sonnet prompt-cache benchmark (0.9.25)
+
+*Live 5-turn conversation per arm on `claude-sonnet-5-5-low` via `agy --input-format stream-json --output-format stream-json`, feeding the exact 5-payload, 10-question Study 7 corpus (one payload per turn, inside the 5-minute prompt-cache TTL window). Every token count below comes from real provider `usage` objects (per-turn deltas from cumulative stream snapshots); raw data is saved in [`benchmarks/results/study8_live_claude_cache.json`](./benchmarks/results/study8_live_claude_cache.json).*
+
+| Metric (5-turn live Claude Sonnet session) | Raw full payload | **Unbloat (append-only fold + unfold/search)** | Delta |
+| :--- | ---: | ---: | ---: |
+| Strict verbatim accuracy (Study 7 grader) | **10/10 (100%)** | **10/10 (100%)** | parity |
+| Payload message size (`o200k_base` local) | 31,409 | **6,006** | **-80.9%** |
+| Real uncached `input_tokens` | 116,535 | **48,985** | **-58.0%** |
+| Real `cache_read_input_tokens` | 254,168 | **197,598** | **-22.3%** |
+| Real total prompt tokens (incl. ~34k fixed system prompt/turn) | 370,703 | **246,583** | **-33.5%** |
+| Real prompt-cache hit rate (whole session) | 68.6% | **80.1%** | **+11.5 pts** |
+| Real output tokens (`thinking_tokens`: 0 both arms) | 364 | 333 | -8.5% |
+| Estimated API cost, lower bound (1.0x uncached / 0.1x read) | $0.4313 | **$0.2112** | **-51.0%** |
+| Estimated API cost, upper bound (1.25x cache write / 0.1x read) | $0.5187 | **$0.2480** | **-52.2%** |
+
+*Notes and caveats: (1) Both arms include ~34k fixed tokens of the host agent's system prompt and tool definitions on every turn, which dilutes percentage reduction vs payload-only (-80.9%) while still yielding **-51.0% to -52.2%** real dollar savings. (2) From turn 2 onward, the Unbloat arm paid only 2.9k to 4.3k uncached input tokens per turn (**91% to 94%** cache hit rate) vs 11k to 20k per turn (**68% to 87%**) for raw. (3) Because `agy` does not report `cache_creation_input_tokens` separately, uncached input cost is reported honestly as a range (1.0x lower bound to 1.25x cache-write upper bound). (4) Retrieval is conservative: the Unbloat arm ran `unfold`/`search` for both Q1 and Q2 on every turn without peeking at answers. Re-verify from saved responses without calling the model: `python benchmarks/study8_live_claude_cache.py --rescore`.*
+
 ### Reproduce the research
 
 ```bash
@@ -572,6 +590,7 @@ python benchmarks/run_all.py                            # Study 1 and Study 3 si
 python benchmarks/run_all.py --live                     # adds Study 2 (needs an API key)
 python benchmarks/study7_ingress_headtohead.py          # Study 7, no key, no network, ~10 s
 python benchmarks/study7_ingress_headtohead.py --with-llmlingua
+python benchmarks/study8_live_claude_cache.py --rescore # re-verify Study 8 live Claude JSON
 python benchmarks/generate_assets.py                    # re-render the four README figures
 ```
 

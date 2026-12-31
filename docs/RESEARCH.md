@@ -341,3 +341,41 @@ re-run unchanged in the same pass (`context_offload` 813 -> 844 tokens, because 
 keywords now keep short/numeric tokens). Conclusion quality is unchanged; the cost gap in
 Unbloat's favour narrowed, and the per-answer comparison now favours the cheap filters, which
 is stated in the table rather than hidden.
+
+---
+
+## 8. Study 8: Live Multi-Turn Claude Sonnet Prompt-Cache Benchmark (0.9.25)
+
+`python benchmarks/study8_live_claude_cache.py` -> [`benchmarks/results/study8_live_claude_cache.json`](../benchmarks/results/study8_live_claude_cache.json)
+
+### 8.1 Motivation
+
+Study 1 and Study 3 simulate Anthropic 5-minute prompt-cache billing deterministically, and Study 7 compares ingress mechanisms offline. Study 8 validates the prompt-cache and cost thesis **live** on a real multi-turn Claude Sonnet session (`claude-sonnet-5-5-low`), using real provider `usage` counters (`input_tokens`, `cache_read_tokens`, `output_tokens`, `thinking_tokens`) inside the 5-minute cache TTL window.
+
+### 8.2 Method
+
+* **Corpus and grader:** Reuses the exact 5 payloads and 10 strict verbatim needle checks from Study 7 (`service.log`, `billing_engine.py`, `cluster_manifest.json`, `pytest_output.txt`, `auth_verify.patch`).
+* **Multi-turn protocol:** Each arm runs as one continuous 5-turn conversation (one payload + its Q1/Q2 per turn) via `agy --input-format stream-json --output-format stream-json`, keeping prior turns append-only so prompt caching stays hot across turns.
+* **Arms:** `raw` passes raw payloads directly; `unbloat` folds each payload with `UnbloatVault` and retrieves exact slices via `unfold`/`search` for both Q1 and Q2 on every turn without peeking at answers.
+* **Accounting:** Because `agy` stream-json usage snapshots are cumulative per conversation and `input_tokens` excludes cache reads, per-turn counts are computed as exact deltas between consecutive snapshots (`prompt_tokens_total = input_tokens + cache_read_input_tokens`). Because `cache_creation_input_tokens` is not exposed separately by the runner, cost is reported honestly as a range using Claude Sonnet pricing ($3/MTok input, $15/MTok output): lower bound bills uncached input at 1.0x, upper bound at 1.25x (cache write), with cache reads at 0.10x.
+
+### 8.3 Aggregate result (5 turns each)
+
+| Metric | `raw` | `unbloat` | Delta |
+| :--- | ---: | ---: | ---: |
+| Accuracy (Study 7 strict needle match) | **10/10 (100%)** | **10/10 (100%)** | parity |
+| Payload message size (`o200k_base` local) | 31,409 | **6,006** | **-80.9%** |
+| Real uncached `input_tokens` | 116,535 | **48,985** | **-58.0%** |
+| Real `cache_read_input_tokens` | 254,168 | **197,598** | **-22.3%** |
+| Real total prompt tokens | 370,703 | **246,583** | **-33.5%** |
+| Prompt-cache hit rate (whole session) | 68.6% | **80.1%** | **+11.5 pts** |
+| Real `output_tokens` (`thinking_tokens`: 0) | 364 | 333 | -8.5% |
+| Estimated API cost (1.0x uncached lower bound) | $0.4313 | **$0.2112** | **-51.0%** |
+| Estimated API cost (1.25x write upper bound) | $0.5187 | **$0.2480** | **-52.2%** |
+
+### 8.4 Per-turn behavior and caveats
+
+* **Turns 2 to 5 cache efficiency:** From turn 2 onward, `raw` paid 11k to 20k uncached input tokens per turn (68% to 87% cache hit rate), while `unbloat` paid only 2.9k to 4.3k uncached input tokens per turn (**91% to 94%** cache hit rate).
+* **Fixed agent overhead:** Every turn in both arms carries roughly 34k tokens of the host agent's system prompt and tool definitions. This shared fixed cost is included in all provider totals above, which makes total prompt reduction (-33.5%) more conservative than payload-only reduction (-80.9%), yet real dollar savings still land at **-51.0% to -52.2%**.
+* **Run order and latency:** `raw` ran first; both arms started turn 1 with the same 11,593 cached tokens of host system prompt. Total wall time was 14.7s (`raw`) vs 16.5s (`unbloat`); per-turn reported latencies are recorded in `latency_ms_reported`.
+* **Reproducibility:** Run `python benchmarks/study8_live_claude_cache.py --rescore` to re-verify all deltas, grades, and cost bounds offline from the saved JSON without spending quota.
