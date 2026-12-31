@@ -13,9 +13,12 @@ for any MCP server, an HTTP proxy for the model APIs, a CLI, and hooks for agent
 tool hooks. Nothing in the folding engine branches on a model name or a provider.
 
 [![PyPI version](https://img.shields.io/pypi/v/unbloat.svg?color=10b981)](https://pypi.org/project/unbloat/)
+[![PyPI Downloads](https://static.pepy.tech/badge/unbloat)](https://pepy.tech/projects/unbloat)
 [![CI](https://github.com/GaryChen21/unbloat/actions/workflows/ci.yml/badge.svg)](https://github.com/GaryChen21/unbloat/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/GaryChen21/unbloat/actions/workflows/codeql.yml/badge.svg)](https://github.com/GaryChen21/unbloat/actions/workflows/codeql.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](./pyproject.toml)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-0-10b981.svg)](./pyproject.toml)
 [![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%202025--06--18-00A67E.svg)](./mcp_config.json)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skill-Universal-orange.svg)](./skills/unbloat/SKILL.md)
 [![Glama MCP Server](https://glama.ai/mcp/servers/GaryChen21/unbloat/badges/score.svg)](https://glama.ai/mcp/servers/GaryChen21/unbloat)
