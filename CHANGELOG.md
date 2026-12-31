@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.24
+
+- **MCP tool schema and annotations upgrade (`mcp_server.py`).**
+  - Upgraded all 9 MCP tool descriptions, parameter schemas (`description`, `minimum`, `maximum`), and full MCP `annotations` (`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) for clearer tool routing and Glama TDQS Grade A compliance.
+- **Security automation, citation metadata, and CI hygiene.**
+  - Added `.github/dependabot.yml` (weekly `pip` and `github-actions` updates) and `.github/workflows/codeql.yml` (Python CodeQL scanning).
+  - Added `CITATION.cff` for standard repository citation and Zenodo DOI archival.
+  - Added `paths-ignore` for doc/asset-only edits in `.github/workflows/ci.yml`.
+
 ## 0.9.23
 
 - **Structural parser upgrades (`parser.py`).**
