@@ -78,6 +78,7 @@ unbloat api-proxy --upstream https://api.anthropic.com --mode cache-safe
 | Universal Agent Skill | `npx skills add GaryChen21/unbloat` |
 | Multi-agent installer | `node bin/unbloat.mjs install` after `git clone` |
 | Google Antigravity | `agy plugin install https://github.com/GaryChen21/unbloat` |
+| Pi Coding Agent | `pi install git:github.com/GaryChen21/unbloat` |
 | Any MCP host (stdio server) | `python -m unbloat.cli mcp` (Claude Code: `claude mcp add unbloat -- python -m unbloat.cli mcp`) |
 | Anything with a shell | `python skills/unbloat/scripts/unbloat_run.py fold file.log` (no install, no MCP) |
 | From source | `pip install -e ".[exact]"` |
