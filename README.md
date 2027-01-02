@@ -30,7 +30,7 @@ use today include **Claude Code, Google Antigravity, Cursor, Codex, Gemini CLI, 
 Windsurf, VS Code Copilot, Cline, OpenCode, Kilo Code, Kiro, Aider, and Hermes**, and the bundled
 runner needs no MCP host at all.
 
-<img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/03_terminal_fold_focus.svg" width="1120" height="620" alt="How Unbloat works: bulky 16,261-token tool output is split locally into a 100% byte-exact Local Vault on disk and a 397-token line-indexed map for the AI, which pulls exact lines verbatim via unfold on demand" />
+<img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/03_terminal_fold_focus.svg" width="1120" height="530" alt="How Unbloat works: bulky 16,261-token tool output is split locally into a 100% byte-exact Local Vault on disk and a 397-token line-indexed map for the AI, which pulls exact lines verbatim via unfold on demand" />
 
 *How Unbloat sits locally between your tools and your AI (`v0.9.26`): bulky output is saved byte-for-byte in your Local Vault while the AI reads a 397-token line-indexed map (-97.6%) and pulls exact lines back via `unfold` whenever needed.*
 

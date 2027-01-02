@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" role="img" aria-label="How Unbloat works: bulky 16,261-token tool output is split locally into a 100% byte-exact Local Vault on disk and a 397-token line-indexed map for the AI, which pulls exact lines verbatim via unfold on demand">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 530" width="1120" height="530" role="img" aria-label="How Unbloat works: bulky 16,261-token tool output is split locally into a 100% byte-exact Local Vault on disk and a 397-token line-indexed map for the AI, which pulls exact lines verbatim via unfold on demand">
   <title>How Unbloat works: less token waste, zero lost details</title>
   <style>
     .paper { fill: #F4F2EC; }
@@ -64,7 +64,7 @@
   </defs>
 
   <!-- Warm paper canvas -->
-  <rect x="0" y="0" width="1120" height="620" class="paper"/>
+  <rect x="0" y="0" width="1120" height="530" class="paper"/>
 
   <!-- Editorial Header -->
   <text x="52" y="50" font-size="13.5" class="sans muted">How Unbloat works · runs locally between your tools and your AI</text>
@@ -153,20 +153,5 @@
     <text x="704" y="441" font-size="13" font-weight="700" class="sans accent">4. NEED EXACT DETAILS? AI PULLS VERBATIM</text>
     <text x="704" y="463" font-size="12.5" class="mono ink">unfold(L194-L195) -&gt; exact original lines</text>
     <text x="704" y="481" font-size="12" class="sans muted">No guesswork, no lossy summary, no re-running tools.</text>
-  </g>
-
-  <!-- Bottom Verified Proof Strip -->
-  <g class="s5">
-    <line x1="52" y1="520" x2="1068" y2="520" class="rule"/>
-    <text x="52" y="550" font-size="14" font-weight="700" class="sans ink">Live fold:</text>
-    <text x="126" y="550" font-size="14" font-weight="700" class="mono accent">16,261 -&gt; 397 tok (-97.6%)</text>
-
-    <text x="406" y="550" font-size="14" font-weight="700" class="sans ink">Across studies:</text>
-    <text x="518" y="550" font-size="14" font-weight="700" class="mono accent">-67.7% to -90.4% tokens</text>
-
-    <text x="760" y="550" font-size="14" font-weight="700" class="sans ink">Accuracy:</text>
-    <text x="836" y="550" font-size="14" font-weight="700" class="mono accent">100% parity · any LLM</text>
-
-    <text x="52" y="586" font-size="12.5" class="sans muted">Measured live on UnbloatVault v0.9.26 (reproducible benchmarks and raw transcripts in benchmarks/).</text>
   </g>
 </svg>
