@@ -13,7 +13,7 @@
     .accent { fill: #0B6E4F; }
     .warn { fill: #A33A2A; }
 
-    /* Calm 4.0s editorial reveal choreography (settles cleanly; <= 5s per R-39) */
+    /* Calm 4.0s editorial reveal choreography (settles cleanly; under 5s per R-39) */
     @keyframes fadeReveal {
       from { opacity: 0; }
       to { opacity: 1; }
