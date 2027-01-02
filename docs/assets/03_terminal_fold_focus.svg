@@ -68,7 +68,7 @@
 
   <!-- Editorial Header -->
   <text x="52" y="50" font-size="13.5" class="sans muted">How Unbloat works · runs locally between your tools and your AI</text>
-  <text x="52" y="90" font-size="31" font-weight="700" class="serif ink">Stop feeding your AI 340 lines of noise. Keep every detail on tap.</text>
+  <text x="52" y="90" font-size="31" font-weight="700" class="serif ink">Stop feeding your AI walls of noise. Keep every detail on tap.</text>
   <text x="52" y="118" font-size="15" class="sans muted">Saves full output on your disk, sends only the important lines to your AI, and pulls exact lines back when asked.</text>
   <line x1="52" y1="136" x2="1068" y2="136" class="rule"/>
 
@@ -77,7 +77,7 @@
     <text x="52" y="168" font-size="13" font-weight="700" class="sans muted">1. YOUR TOOL OR LOG</text>
     <rect x="52" y="180" width="248" height="236" rx="6" class="surface"/>
     <text x="72" y="208" font-size="15" font-weight="700" class="sans ink">Raw output dump</text>
-    <text x="72" y="229" font-size="13" class="mono muted">340 lines · 16,261 tokens</text>
+    <text x="72" y="229" font-size="12.5" class="mono muted">Example: 340 lines · 16,261 tok</text>
 
     <!-- Visual stack of noise lines with 2 error lines buried inside -->
     <rect x="72" y="246" width="198" height="6" rx="1.5" class="bar-muted"/>
