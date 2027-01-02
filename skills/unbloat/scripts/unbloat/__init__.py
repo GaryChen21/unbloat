@@ -1,6 +1,6 @@
 """Unbloat: Lossless context-window folding and cache-aware optimization for AI agents."""
 
-__version__ = "0.9.25"
+__version__ = "0.9.26"
 
 from .config import BUILTIN_PRESETS, UnbloatConfig, discover_config_path, load_config
 from .errors import (

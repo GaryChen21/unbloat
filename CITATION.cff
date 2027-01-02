@@ -7,7 +7,7 @@ authors:
   - family-names: "Chen"
     given-names: "Gary"
     alias: "GaryChen21"
-version: "0.9.25"
+version: "0.9.26"
 license: MIT
 repository-code: "https://github.com/GaryChen21/unbloat"
 url: "https://pypi.org/project/unbloat/"

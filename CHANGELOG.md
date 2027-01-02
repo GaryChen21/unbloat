@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.26
+
+- **Per-record minified JSONL and concatenated JSON stream expansion (`parser.py`, `vault.py`).**
+  - Added `pretty_json_records_verbatim()` to expand 2-line minified JSONL, concatenated JSON streams, and multi-line JSONL files containing ultra-long minified lines (`>= 1,000` chars) into clean line-indexed blocks before digesting, searching, and unfolding.
+  - Preserves exact numeric literals (`19.90`, `1E5`) and repeated keys, leaves mixed non-JSON logs untouched, and keeps `restore()` 100% byte-identical via `raw_content`.
+- **Pi Coding Agent package manifest (`package.json`) and Study 8 live multi-turn Claude Sonnet prompt-cache benchmark.**
+  - Added `"pi": { "skills": ["./skills"] }` for `pi install git:github.com/GaryChen21/unbloat`.
+  - Added `benchmarks/study8_live_claude_cache.py` and raw results (`benchmarks/results/study8_live_claude_cache.json`) with offline `--rescore` verification.
+
 ## 0.9.25
 
 - **Official MCP Registry support (`server.json`).**

@@ -7,12 +7,12 @@
     "url": "https://github.com/GaryChen21/unbloat",
     "source": "github"
   },
-  "version": "0.9.25",
+  "version": "0.9.26",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "unbloat",
-      "version": "0.9.25",
+      "version": "0.9.26",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

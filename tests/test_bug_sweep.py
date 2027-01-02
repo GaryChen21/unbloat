@@ -178,6 +178,60 @@ class TestVaultFixes(TempVaultCase):
         self.assertIn('"note": "café"', shown)
         self.assertEqual(self.vault.restore(slot), text)
 
+    def test_two_line_minified_jsonl_expands_per_record_and_restores_byte_exact(self) -> None:
+        rec1 = '{"tool":"search","answers":[' + ",".join(
+            f'{{"id":{i},"status":"ok","price":19.90,"detail":"answer-{i}-payload"}}'
+            for i in range(1, 16)
+        ) + "]}"
+        rec2 = '{"tool":"fetch","answers":[' + ",".join(
+            f'{{"id":{i},"status":"{"err" if i == 23 else "ok"}","qty":1E5,"detail":"answer-{i}-payload"}}'
+            for i in range(16, 30)
+        ) + "]}"
+        raw = rec1 + "\n" + rec2
+        self.assertEqual(raw.count("\n"), 1)
+
+        res = self.vault.fold(raw, label="tool_answers.jsonl")
+        self.assertTrue(res.folded)
+        self.assertGreater(res.line_count, 100)
+
+        # search() and unfold() return short readable slices instead of giant lines.
+        hit = self.vault.search(res.slot_id, '"status": "err"')
+        self.assertIn('"status": "err"', hit)
+        self.assertLess(len(hit), 1000)
+
+        chunk = self.vault.unfold(res.slot_id, start_line=1, end_line=12)
+        self.assertIn('"tool": "search"', chunk)
+        self.assertIn('"price": 19.90', chunk)
+
+        # restore() stays 100% byte-identical to the original 2-line minified blob.
+        self.assertEqual(self.vault.restore(res.slot_id), raw)
+
+    def test_concatenated_and_long_line_jsonl_expands_safely(self) -> None:
+        from unbloat.parser import pretty_json_records_verbatim
+
+        # Concatenated JSON objects on a single line.
+        concat = "".join(
+            f'{{"idx":{i},"val":19.90,"pad":"{"x" * 120}"}}' for i in range(25)
+        )
+        res = self.vault.fold(concat, label="stream.json")
+        self.assertTrue(res.folded)
+        self.assertGreater(res.line_count, 50)
+        self.assertEqual(self.vault.restore(res.slot_id), concat)
+
+        # Multi-line JSONL (>3 lines) with ultra-long minified lines (>= 1000 chars).
+        long_lines = "\n".join(
+            f'{{"record":{i},"items":[' + ",".join(f'{{"k":"v{j}","n":{j}}}' for j in range(60)) + "]}"
+            for i in range(6)
+        )
+        res_long = self.vault.fold(long_lines, label="long.jsonl")
+        self.assertTrue(res_long.folded)
+        self.assertGreater(res_long.line_count, 200)
+        self.assertEqual(self.vault.restore(res_long.slot_id), long_lines)
+
+        # Mixed log starting with '{' must NOT be rewritten.
+        mixed = '{"ok":1}\nPLAIN LOG LINE THAT IS NOT JSON\n'
+        self.assertIsNone(pretty_json_records_verbatim(mixed))
+
     def test_lone_surrogate_survives_the_vault(self) -> None:
         text = "\n".join(f"row {i} payload cut here \ud83d" for i in range(120))
         slot = self.vault.fold(text, label="cut.log").slot_id

@@ -314,6 +314,64 @@ def pretty_json_verbatim(text: str) -> str:
     return "".join(out)
 
 
+def pretty_json_records_verbatim(text: str, *, min_long_line: int = 1000) -> str | None:
+    """Expand minified JSON, 2-line/multi-record JSONL, or concatenated JSON streams.
+
+    Preserves exact numeric literals and repeated keys via `pretty_json_verbatim`.
+    Returns `None` when the input is not pure minified JSON/JSONL or would not gain
+    line granularity, leaving the caller's original text untouched.
+    """
+    stripped = text.lstrip()
+    if not stripped or stripped[0] not in "{[":
+        return None
+    raw_lines = text.splitlines()
+    raw_n_lines = max(1, len(raw_lines))
+    if raw_n_lines > 3 and not any(len(ln) >= min_long_line for ln in raw_lines):
+        return None
+
+    # Fast path: single minified JSON document (<= 3 lines).
+    if raw_n_lines <= 3:
+        try:
+            pretty = pretty_json_verbatim(text)
+            if pretty.count("\n") + 1 > raw_n_lines:
+                return pretty
+        except Exception:
+            pass
+
+    # Multi-record path: 2-line JSONL, concatenated JSON objects on 1-3 lines, or
+    # multi-line JSONL containing ultra-long minified lines.
+    decoder = json.JSONDecoder()
+    n = len(text)
+    idx = 0
+    slices: list[str] = []
+    try:
+        while idx < n:
+            while idx < n and text[idx].isspace():
+                idx += 1
+            if idx >= n:
+                break
+            if text[idx] not in "{[":
+                return None
+            val, end = decoder.raw_decode(text, idx)
+            if not isinstance(val, (dict, list)):
+                return None
+            slices.append(text[idx:end])
+            idx = end
+    except Exception:
+        return None
+
+    if not slices:
+        return None
+
+    try:
+        expanded = "\n".join(pretty_json_verbatim(s) for s in slices)
+    except Exception:
+        return None
+    if expanded.count("\n") + 1 <= raw_n_lines:
+        return None
+    return expanded
+
+
 def _looks_like_json(stripped: str) -> bool:
     # Bound by the fold ceiling, not an arbitrary 2 MB: a 5 MB minified API dump saved as
     # `.txt` was classified as a document and outlined as prose.

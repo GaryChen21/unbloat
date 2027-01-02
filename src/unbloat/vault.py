@@ -34,7 +34,7 @@ from .errors import (
     SlotNotFoundError,
     UnbloatError,
 )
-from .parser import build_structural_digest, pretty_json_verbatim
+from .parser import build_structural_digest, pretty_json_records_verbatim
 from .tokenizer import count_tokens, tokenizer_backend
 
 VAULT_SCHEMA_VERSION = 1
@@ -1221,22 +1221,21 @@ class UnbloatVault:
                 rendered=content,
             )
 
-        # Minified JSON (<=3 lines): pretty-print for structural digest/unfold/search while
-        # keeping exact `raw_content` on disk so `restore()` stays 100% byte-identical.
+        # Minified JSON / multi-record JSONL / concatenated JSON streams: expand per record
+        # for structural digest/unfold/search while keeping exact `raw_content` on disk
+        # so `restore()` stays 100% byte-identical.
         minified_pretty = False
         digest_text = content
         lines = raw_lines
         n_lines = raw_n_lines
-        if raw_n_lines <= 3 and content.lstrip().startswith(("{", "[")):
-            try:
-                pretty_lines = pretty_json_verbatim(content).split("\n")
-                if len(pretty_lines) > raw_n_lines:
-                    minified_pretty = True
-                    digest_text = "\n".join(pretty_lines)
-                    lines = pretty_lines
-                    n_lines = len(lines)
-            except Exception:
-                pass
+        expanded_json = pretty_json_records_verbatim(content)
+        if expanded_json is not None:
+            pretty_lines = expanded_json.split("\n")
+            if len(pretty_lines) > raw_n_lines:
+                minified_pretty = True
+                digest_text = expanded_json
+                lines = pretty_lines
+                n_lines = len(lines)
 
         sha = hashlib.sha256(content.encode("utf-8", errors="surrogatepass")).hexdigest()
         slot_id = f"s_{sha[:12]}"
