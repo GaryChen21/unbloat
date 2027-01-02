@@ -30,11 +30,9 @@ use today include **Claude Code, Google Antigravity, Cursor, Codex, Gemini CLI, 
 Windsurf, VS Code Copilot, Cline, OpenCode, Kilo Code, Kiro, Aider, and Hermes**, and the bundled
 runner needs no MCP host at all.
 
-![A 340-line incident log folded into a 21-line digest that keeps line anchors](https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/03_terminal_fold_focus.png)
+![Animated terminal demo of unbloat folding a 340-line 9,870-token log into a 333-token line-indexed digest and unfolding lines 218-221 verbatim](https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/demo_terminal.svg)
 
-*Rendered live by `benchmarks/generate_assets.py` from `UnbloatVault.fold()`: 16,261 tokens of
-log become an 840-token digest, with the error hotspots, the pool saturation warning and the
-tail verdict still addressed by line number.*
+*Real output from `UnbloatVault.fold()` and `unfold()` (`v0.9.26`): 9,870 tokens of worker logs fold into a 333-token line-indexed digest (-96.6%) with error and warning coordinates intact, while `unfold` pulls exact lines verbatim and `restore()` stays 100% byte-identical.*
 
 ## Install and 30-second quickstart
 
