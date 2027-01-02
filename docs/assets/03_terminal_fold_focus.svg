@@ -161,11 +161,11 @@
     <text x="52" y="550" font-size="14" font-weight="700" class="sans ink">Live fold:</text>
     <text x="126" y="550" font-size="14" font-weight="700" class="mono accent">16,261 -&gt; 397 tok (-97.6%)</text>
 
-    <text x="410" y="550" font-size="14" font-weight="700" class="sans ink">Multi-turn bill:</text>
-    <text x="522" y="550" font-size="14" font-weight="700" class="mono accent">-51% at 10/10 accuracy</text>
+    <text x="406" y="550" font-size="14" font-weight="700" class="sans ink">Across studies:</text>
+    <text x="518" y="550" font-size="14" font-weight="700" class="mono accent">-67.7% to -90.4% tokens</text>
 
-    <text x="774" y="550" font-size="14" font-weight="700" class="sans ink">Works with:</text>
-    <text x="862" y="550" font-size="14" font-weight="700" class="mono accent">any LLM or MCP agent</text>
+    <text x="760" y="550" font-size="14" font-weight="700" class="sans ink">Accuracy:</text>
+    <text x="836" y="550" font-size="14" font-weight="700" class="mono accent">100% parity · any LLM</text>
 
     <text x="52" y="586" font-size="12.5" class="sans muted">Measured live on UnbloatVault v0.9.26 (reproducible benchmarks and raw transcripts in benchmarks/).</text>
   </g>
