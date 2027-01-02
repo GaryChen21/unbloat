@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.27
+
+- **Shareable Terminal Card for `unbloat audit` (`audit.py`, `cli.py`).**
+  - Added `format_audit_card()` (76-column aligned layout with `--card` / `--no-card` and `--no-color`, auto-enabled on interactive TTYs, with pure-ASCII fallback on non-UTF-8 pipes and zero breakage to classic `format_audit_report()` or `--json`).
+  - Displays proportional visual bars for **Raw Replay vs With Unbloat**, highlights the **#1 Top Bloat Bomb** with parser-measured fold savings (`folded_tokens` and `saved_replay_tokens` added to `top_bloat_bombs`), and reports clearly labeled offline reference API cost bounds (`Uncached` vs `Cached`) plus live vault savings when present.
+- **Streamlined `README.md` opening for zero choice overload.**
+  - Leads with a concrete replay hook (`14k tok x 166 turns = 2.35M input tokens`), a 5-second zero-install audit (`uvx unbloat audit --card` / `pipx run unbloat audit --card`), and 1 primary setup command (`pip install unbloat && unbloat setup --client claude-code --apply`), tucking the 10-route install matrix and extra proxy/hook/client snippets inside a collapsible `<details>` block while keeping Studies 1 to 7 intact.
+
 ## 0.9.26
 
 - **Per-record minified JSONL and concatenated JSON stream expansion (`parser.py`, `vault.py`).**

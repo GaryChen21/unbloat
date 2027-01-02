@@ -37,6 +37,7 @@ from .parser import build_structural_digest, pretty_json_verbatim
 from .scheduler import PRICING_PRESETS
 from .tokenizer import count_tokens, tokenizer_backend
 from .vault import redact_secrets_text, resolve_vault_dir
+from . import __version__
 
 MAX_AUDIT_FILE_BYTES = 128 * 1024 * 1024   # 128 MiB cap per JSONL transcript file
 MAX_AUDIT_LINE_CHARS = 8 * 1024 * 1024     # 8 Mi chars cap per JSONL record line
@@ -93,6 +94,8 @@ class BloatItem:
     tokens: int
     remaining_turns: int
     replay_tokens: int
+    folded_tokens: int = 0
+    saved_replay_tokens: int = 0
 
 
 @dataclass
@@ -1132,6 +1135,8 @@ def audit_transcripts(
                             tokens=tok,
                             remaining_turns=remaining,
                             replay_tokens=replay,
+                            folded_tokens=folded_tok,
+                            saved_replay_tokens=saved_replay,
                         )
                     )
             session_cumulative_replay += running_prefix
@@ -1155,6 +1160,8 @@ def audit_transcripts(
             "tokens": b.tokens,
             "remaining_turns": b.remaining_turns,
             "cumulative_replay_tokens": b.replay_tokens,
+            "folded_tokens": b.folded_tokens,
+            "saved_replay_tokens": b.saved_replay_tokens,
         }
         for b in all_bombs[:top_n]
     ]
@@ -1291,3 +1298,299 @@ def format_audit_report(report: dict[str, Any]) -> str:
     if isinstance(live, dict):
         lines.extend(_format_live_vault_block(live))
     return "\n".join(lines)
+
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _fmt_compact_tokens(n: int) -> str:
+    val = max(0, int(n))
+    if val >= 1_000_000_000:
+        return f"{val / 1_000_000_000:.2f}B"
+    if val >= 100_000_000:
+        return f"{val / 1_000_000:.1f}M"
+    if val >= 1_000_000:
+        return f"{val / 1_000_000:.2f}M"
+    return f"{val:,}"
+
+
+def _fmt_usd_ref(amount: float) -> str:
+    val = max(0.0, float(amount))
+    if val == 0.0:
+        return "$0.00"
+    if val >= 1.0:
+        return f"${val:,.2f}"
+    if val >= 0.01:
+        return f"${val:.3f}"
+    return f"${val:.4f}"
+
+
+def _fmt_rate_per_mtok(rate: float) -> str:
+    scaled = round(rate * 1000)
+    if scaled % 10 == 0:
+        return f"${rate:.2f}/M"
+    return f"${rate:.3f}/M"
+
+
+def _clip_plain(text: str, max_len: int) -> str:
+    if max_len <= 0:
+        return ""
+    if len(text) <= max_len:
+        return text
+    if max_len <= 3:
+        return text[:max_len]
+    return text[: max_len - 3] + "..."
+
+
+def format_audit_card(
+    report: dict[str, Any],
+    *,
+    color: bool = False,
+    unicode_box: bool = True,
+) -> str:
+    """Render a screenshot-ready 76-column terminal card summarizing offline session bloat."""
+    inner_w = 72  # 72 content chars + 2 padding spaces + 2 border chars = 76 cols total
+    if unicode_box:
+        tl, tr, bl, br, hz, vt, ml, mr = "╭", "╮", "╰", "╯", "─", "│", "├", "┤"
+        bar_full, bar_empty, sep_dot = "█", "░", "·"
+    else:
+        tl, tr, bl, br, hz, vt, ml, mr = "+", "+", "+", "+", "-", "|", "+", "+"
+        bar_full, bar_empty, sep_dot = "#", ".", "|"
+
+    def sty(text: str, code: str) -> str:
+        if not color or not text:
+            return text
+        return f"\x1b[{code}m{text}\x1b[0m"
+
+    def vis_len(s: str) -> int:
+        return len(_ANSI_ESCAPE_RE.sub("", s))
+
+    border_top = sty(f"{tl}{hz * (inner_w + 2)}{tr}", "2")
+    border_mid = sty(f"{ml}{hz * (inner_w + 2)}{mr}", "2")
+    border_bot = sty(f"{bl}{hz * (inner_w + 2)}{br}", "2")
+    v_side = sty(vt, "2")
+
+    def row(content: str) -> str:
+        pad = max(0, inner_w - vis_len(content))
+        return f"{v_side} {content}{' ' * pad} {v_side}"
+
+    def plain_row(text: str, ansi_code: str = "") -> str:
+        clipped = _clip_plain(text, inner_w)
+        return row(sty(clipped, ansi_code) if ansi_code else clipped)
+
+    title_left = "UNBLOAT SESSION AUDIT"
+    title_right = f"100% offline {sep_dot} v{__version__}"
+    gap = max(1, inner_w - len(title_left) - len(title_right))
+    header_line = row(f"{sty(title_left, '1;36')}{' ' * gap}{sty(title_right, '2')}")
+
+    live = report.get("live_vault_stats")
+    sessions_audited = _as_int(report.get("sessions_audited", 0))
+    if sessions_audited <= 0:
+        out = [
+            border_top,
+            header_line,
+            border_mid,
+            plain_row("No readable local JSONL or SQLite agent transcripts found.", "33"),
+            plain_row("Pass a path explicitly: unbloat audit ~/.claude/projects"),
+            plain_row("Supports: Claude Code, Antigravity, Codex CLI, Hermes state.db"),
+        ]
+        if isinstance(live, dict):
+            net_tok = _fmt_compact_tokens(_as_int(live.get("total_net_tokens_saved", 0)))
+            net_pct = float(live.get("net_reduction_pct", 0.0))
+            folds_n = _as_int(live.get("folds_count", 0))
+            out.extend(
+                [
+                    border_mid,
+                    plain_row("LIVE UNBLOAT VAULT (actual measured)", "1"),
+                    plain_row(f"  Net saved: {net_tok} tok (-{net_pct:.1f}%) across {folds_n:,} folds", "32"),
+                ]
+            )
+        out.append(border_bot)
+        return "\n".join(out)
+
+    total_turns = _as_int(report.get("total_turns", 0))
+    raw_models = report.get("detected_models") or ([] if not report.get("model") else [report["model"]])
+    clean_models = [
+        _sanitize_audit_identifier(m, fallback="unknown", max_len=40)
+        for m in raw_models
+        if isinstance(m, str) and m.strip()
+    ]
+    if not clean_models:
+        model_summary = "auto"
+    elif len(clean_models) == 1:
+        model_summary = clean_models[0]
+    else:
+        model_summary = f"{clean_models[0]} +{len(clean_models) - 1} more"
+
+    sub_plain = _clip_plain(
+        f"{sessions_audited:,} sessions {sep_dot} {total_turns:,} turns {sep_dot} models: {model_summary}",
+        inner_w,
+    )
+
+    raw_tok = max(0, _as_int(report.get("cumulative_replay_tokens", 0)))
+    saved_tok = max(0, _as_int(report.get("estimated_saved_replay_tokens", 0)))
+    with_unbloat_tok = max(
+        0,
+        _as_int(report.get("estimated_with_unbloat_tokens", max(0, raw_tok - saved_tok))),
+    )
+    red_pct = float(report.get("estimated_reduction_pct", 0.0))
+    rem_pct = float(report.get("estimated_remaining_pct", round(100.0 - red_pct, 1) if raw_tok else 0.0))
+    threshold_tok = _as_int(report.get("threshold_tokens", 400))
+
+    bar_w = 26
+    if raw_tok <= 0:
+        raw_bar_str = bar_empty * bar_w
+        unb_bar_str = bar_empty * bar_w
+    else:
+        raw_bar_str = sty(bar_full * bar_w, "31")
+        ratio = max(0.0, min(1.0, with_unbloat_tok / raw_tok))
+        filled = int(round(ratio * bar_w))
+        if 0 < saved_tok < raw_tok:
+            filled = max(1, min(bar_w - 1, filled))
+        elif saved_tok >= raw_tok and with_unbloat_tok == 0:
+            filled = 0
+        unb_bar_str = sty(bar_full * filled, "32") + sty(bar_empty * (bar_w - filled), "2")
+
+    raw_num = f"{_fmt_compact_tokens(raw_tok)} tok"
+    unb_num = f"{_fmt_compact_tokens(with_unbloat_tok)} tok"
+    num_w = max(len(raw_num), len(unb_num), 10)
+    raw_row_line = row(
+        f"  Raw Replay    {raw_bar_str}  {raw_num:>{num_w}}  (100.0%)"
+    )
+    unb_row_line = row(
+        f"  With Unbloat  {unb_bar_str}  {unb_num:>{num_w}}  ({rem_pct:5.1f}%)"
+    )
+    avoid_plain = _clip_plain(
+        f"  Foldable Cut  {_fmt_compact_tokens(saved_tok)} tok "
+        f"(-{red_pct:.1f}% pre-recall bound, tools >= {threshold_tok} tok)",
+        inner_w,
+    )
+
+    out = [
+        border_top,
+        header_line,
+        row(sty(sub_plain, "2")),
+        border_mid,
+        plain_row("CONTEXT REPLAY (cumulative input replayed across turns)", "1"),
+        raw_row_line,
+        unb_row_line,
+        row(sty(avoid_plain, "1;32" if saved_tok > 0 else "2")),
+        border_mid,
+    ]
+
+    # Top Bloat Bomb highlight
+    bombs = report.get("top_bloat_bombs") or []
+    out.append(plain_row("TOP BLOAT BOMB (#1 single tool output replayed across turns)", "1"))
+    if bombs:
+        b0 = bombs[0]
+        b0_label = _sanitize_audit_identifier(b0.get("label", "tool_result:tool"), fallback="tool_result:tool", max_len=44)
+        b0_sess = _sanitize_audit_identifier(b0.get("session", "session"), fallback="session", max_len=28)
+        b0_tok = _as_int(b0.get("tokens", 0))
+        b0_turns = _as_int(b0.get("remaining_turns", 0))
+        b0_rep = _as_int(b0.get("cumulative_replay_tokens", 0))
+        b0_fold = _as_int(b0.get("folded_tokens", 0))
+
+        bomb_head = _clip_plain(f"  {b0_label}  (session: {b0_sess})", inner_w)
+        out.append(row(sty(bomb_head, "1;33")))
+
+        fold_note = ""
+        if 0 < b0_fold < b0_tok:
+            cut_b0 = (1.0 - (b0_fold / b0_tok)) * 100.0
+            fold_note = f"  (fold -> {_fmt_compact_tokens(b0_fold)} tok, -{cut_b0:.1f}%)"
+        bomb_math = _clip_plain(
+            f"  {b0_tok:,} tok x {b0_turns:,} turns = {_fmt_compact_tokens(b0_rep)} replay tok{fold_note}",
+            inner_w,
+        )
+        out.append(row(sty(bomb_math, "33")))
+
+        for idx, runner in enumerate(bombs[1:3], start=2):
+            r_label = _sanitize_audit_identifier(runner.get("label", "tool"), fallback="tool", max_len=26)
+            r_tok = _as_int(runner.get("tokens", 0))
+            r_turns = _as_int(runner.get("remaining_turns", 0))
+            r_rep = _as_int(runner.get("cumulative_replay_tokens", 0))
+            turns_tag = f"{r_turns}t"
+            runner_line = _clip_plain(
+                f"  #{idx} {r_label:<26} {r_tok:>7,} tok x {turns_tag:<5} = {_fmt_compact_tokens(r_rep)} replay tok",
+                inner_w,
+            )
+            out.append(row(sty(runner_line, "2")))
+    else:
+        out.append(plain_row(f"  No single tool output >= {threshold_tok} tok found in scanned turns.", "2"))
+
+    # Honest reference cost section
+    out.append(border_mid)
+    raw_prov = _sanitize_audit_identifier(report.get("provider", "anthropic-sonnet"), fallback="anthropic-sonnet", max_len=32)
+    explicit_prov = bool(report.get("show_pricing", False))
+    if not explicit_prov and raw_prov == "uncached-generic":
+        ref_key = "anthropic-sonnet"
+    else:
+        ref_key = raw_prov if raw_prov in PRICING_PRESETS else "anthropic-sonnet"
+    ref_pricing = PRICING_PRESETS[ref_key]
+    u_rate = ref_pricing.input_per_mtok
+    c_rate = ref_pricing.input_per_mtok * ref_pricing.cache_read_multiplier
+
+    raw_u = raw_tok * u_rate / 1_000_000.0
+    unb_u = with_unbloat_tok * u_rate / 1_000_000.0
+    sav_u = saved_tok * u_rate / 1_000_000.0
+    raw_c = raw_tok * c_rate / 1_000_000.0
+    unb_c = with_unbloat_tok * c_rate / 1_000_000.0
+    sav_c = saved_tok * c_rate / 1_000_000.0
+
+    out.append(plain_row(f"REFERENCE API COST ({ref_key} list rates, offline estimate)", "1"))
+    u_tag = f"Uncached ({_fmt_rate_per_mtok(u_rate)})"
+    c_tag = f"Cached   ({_fmt_rate_per_mtok(c_rate)})"
+    tag_w = max(len(u_tag), len(c_tag))
+
+    raw_u_s, unb_u_s, sav_u_s = _fmt_usd_ref(raw_u), _fmt_usd_ref(unb_u), _fmt_usd_ref(sav_u)
+    raw_c_s, unb_c_s, sav_c_s = _fmt_usd_ref(raw_c), _fmt_usd_ref(unb_c), _fmt_usd_ref(sav_c)
+    raw_w = max(len(raw_u_s), len(raw_c_s))
+    unb_w = max(len(unb_u_s), len(unb_c_s))
+    sav_w = max(len(sav_u_s), len(sav_c_s))
+
+    u_line = _clip_plain(
+        f"  {u_tag:<{tag_w}} : {raw_u_s:>{raw_w}} -> {unb_u_s:>{unb_w}}  (est. save {sav_u_s:>{sav_w}})",
+        inner_w,
+    )
+    out.append(row(u_line))
+    if ref_pricing.cache_read_multiplier < 1.0:
+        c_line = _clip_plain(
+            f"  {c_tag:<{tag_w}} : {raw_c_s:>{raw_w}} -> {unb_c_s:>{unb_w}}  (est. save {sav_c_s:>{sav_w}})",
+            inner_w,
+        )
+        out.append(row(sty(c_line, "36") if saved_tok > 0 else c_line))
+    else:
+        out.append(plain_row(f"  {'Cached tier':<{tag_w}} : n/a for {ref_key} preset (1.0x read rate)", "2"))
+
+    rep_cr = _as_int(report.get("reported_cache_read_tokens", 0))
+    if rep_cr > 0:
+        note_line = f"  Note: list-rate bounds (logs report {_fmt_compact_tokens(rep_cr)} cache-read tok; plans vary)"
+    else:
+        note_line = "  Note: pre-recall list-rate bounds only; subscriptions & cache mix vary"
+    out.append(plain_row(note_line, "2"))
+
+    if isinstance(live, dict):
+        net_tok = _fmt_compact_tokens(_as_int(live.get("total_net_tokens_saved", 0)))
+        net_pct = float(live.get("net_reduction_pct", 0.0))
+        folds_n = _as_int(live.get("folds_count", 0))
+        unfolds_n = _as_int(live.get("unfolds_count", 0))
+        srch_n = _as_int(live.get("searches_count", 0))
+        out.extend(
+            [
+                border_mid,
+                plain_row("LIVE UNBLOAT VAULT (actual measured on this machine)", "1"),
+                plain_row(
+                    f"  Net saved {net_tok} tok (-{net_pct:.1f}%) across "
+                    f"{folds_n:,} folds / {unfolds_n:,} unfolds / {srch_n:,} searches",
+                    "32",
+                ),
+            ]
+        )
+
+    out.extend(
+        [
+            border_mid,
+            plain_row("Fix in 1 command: unbloat setup --client claude-code --apply", "36"),
+            border_bot,
+        ]
+    )
+    return "\n".join(out)

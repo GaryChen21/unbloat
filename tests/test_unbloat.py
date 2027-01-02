@@ -4228,6 +4228,164 @@ class TestUnbloatV0923FeaturesAndAudit(unittest.TestCase):
         fresh_eval = sched.evaluate_from_vault(fresh_vault, active_context_tokens=20_000, reclaimable_tokens=5_000)
         self.assertFalse(fresh_eval["cache_is_hot"])
 
+    def test_audit_shareable_card_unicode_ascii_color_and_cli_tty(self) -> None:
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from unittest import mock
+
+        from unbloat.audit import _ANSI_ESCAPE_RE, audit_transcripts, format_audit_card, format_audit_report
+        from unbloat.cli import main
+
+        # Empty card renders cleanly at exact 76-col width without zero-division
+        empty_rep = audit_transcripts([])
+        empty_card = format_audit_card(empty_rep)
+        self.assertIn("UNBLOAT SESSION AUDIT", empty_card)
+        for ln in empty_card.splitlines():
+            self.assertEqual(len(ln), 76)
+
+        vault = UnbloatVault(root_dir=self.root / ".card_vault")
+        big_log = "\n".join(
+            f"2026-12-30T12:00:{i%60:02d}Z INFO worker step={i} status=ok payload=abcdef012345"
+            for i in range(220)
+        )
+        vault.fold(content=big_log, label="worker.log")
+
+        tr = self.root / "card_sess.jsonl"
+        rows = [
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-30T12:00:00Z",
+                "message": {
+                    "role": "assistant",
+                    "model": "glm-5.3-flash",
+                    "content": [{"type": "tool_use", "id": "tu_1", "name": "skill_view", "input": {}}],
+                    "usage": {"input_tokens": 1200, "cache_read_input_tokens": 800},
+                },
+            },
+            {
+                "type": "user",
+                "timestamp": "2026-12-30T12:00:10Z",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "tu_1", "content": big_log}],
+                },
+            },
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-30T12:00:20Z",
+                "message": {"role": "assistant", "content": "ok", "usage": {"input_tokens": 4500, "cache_read_input_tokens": 1100}},
+            },
+            {
+                "type": "user",
+                "timestamp": "2026-12-30T12:00:30Z",
+                "message": {"role": "user", "content": "next step"},
+            },
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-30T12:00:40Z",
+                "message": {"role": "assistant", "content": "done", "usage": {"input_tokens": 4600, "cache_read_input_tokens": 4400}},
+            },
+        ]
+        tr.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+        rep = audit_transcripts([tr], threshold_tokens=100, vault_dir=vault.root)
+        self.assertGreater(rep["top_bloat_bombs"][0]["folded_tokens"], 0)
+        self.assertGreater(rep["top_bloat_bombs"][0]["saved_replay_tokens"], 0)
+
+        # Classic report stays untouched (no dollar spend when provider='auto')
+        classic = format_audit_report(rep)
+        self.assertIn("Unbloat Offline Session Audit", classic)
+        self.assertNotIn("Est. Uncached Spend", classic)
+
+        # Unicode monochrome card: exact 76 cols, visual bars, top bomb fold stats, honest reference pricing, 0 em-dashes
+        card_u = format_audit_card(rep, color=False, unicode_box=True)
+        self.assertNotIn("\x1b", card_u)
+        self.assertNotIn("\u2014", card_u)
+        self.assertIn("CONTEXT REPLAY", card_u)
+        self.assertIn("█", card_u)
+        self.assertIn("TOP BLOAT BOMB", card_u)
+        self.assertIn("tool_result:skill_view", card_u)
+        self.assertIn("fold ->", card_u)
+        self.assertIn("REFERENCE API COST (anthropic-sonnet list rates, offline estimate)", card_u)
+        self.assertIn("Uncached ($3.00/M)", card_u)
+        self.assertIn("Cached   ($0.30/M)", card_u)
+        self.assertIn("LIVE UNBLOAT VAULT", card_u)
+        for ln in card_u.splitlines():
+            self.assertEqual(len(ln), 76, f"Misaligned card line ({len(ln)}): {ln!r}")
+
+        # Colored card keeps exact 76 visible cols after ANSI stripping
+        card_c = format_audit_card(rep, color=True, unicode_box=True)
+        self.assertIn("\x1b[", card_c)
+        for ln in card_c.splitlines():
+            self.assertEqual(len(_ANSI_ESCAPE_RE.sub("", ln)), 76)
+
+        # ASCII fallback card encodes cleanly to pure 7-bit ASCII (safe for cp1252 pipes)
+        card_a = format_audit_card(rep, color=False, unicode_box=False)
+        card_a.encode("ascii")
+        for ln in card_a.splitlines():
+            self.assertEqual(len(ln), 76)
+
+        # Untrusted dict fields are sanitized against secret leaks and ANSI injection
+        fake_secret = "sk-ant-" + "CardSecretCheck1122334455667788"
+        poisoned = dict(rep)
+        poisoned["detected_models"] = [f"\x1b[31mmodel_{fake_secret}"]
+        poisoned["top_bloat_bombs"] = [
+            {
+                "label": f"tool_result:{fake_secret}",
+                "session": f"sess_{fake_secret}",
+                "tokens": 2000,
+                "remaining_turns": 5,
+                "cumulative_replay_tokens": 10000,
+            }
+        ]
+        safe_card = format_audit_card(poisoned, color=False, unicode_box=True)
+        self.assertNotIn(fake_secret, safe_card)
+        self.assertNotIn("\x1b", safe_card)
+
+        # CLI routing: non-TTY defaults to classic plain report; --card forces card; TTY defaults to card; --no-card forces plain
+        buf_pipe = io.StringIO()
+        with redirect_stdout(buf_pipe):
+            self.assertEqual(main(["--dir", str(vault.root), "audit", str(tr), "--threshold", "100"]), 0)
+        self.assertIn("Unbloat Offline Session Audit", buf_pipe.getvalue())
+
+        class _FakeTTY(io.StringIO):
+            encoding = "utf-8"
+
+            def isatty(self) -> bool:
+                return True
+
+        tty_buf = _FakeTTY()
+        with mock.patch.dict(os.environ, {"NO_COLOR": "1"}, clear=False):
+            with redirect_stdout(tty_buf):
+                self.assertEqual(main(["--dir", str(vault.root), "audit", str(tr), "--threshold", "100"]), 0)
+        self.assertIn("UNBLOAT SESSION AUDIT", tty_buf.getvalue())
+        self.assertNotIn("\x1b", tty_buf.getvalue())
+
+        tty_plain = _FakeTTY()
+        with redirect_stdout(tty_plain):
+            self.assertEqual(main(["--dir", str(vault.root), "audit", str(tr), "--threshold", "100", "--no-card"]), 0)
+        self.assertIn("Unbloat Offline Session Audit", tty_plain.getvalue())
+
+        class _Cp1252Pipe(io.StringIO):
+            encoding = "cp1252"
+
+            def isatty(self) -> bool:
+                return False
+
+        cp_buf = _Cp1252Pipe()
+        with redirect_stdout(cp_buf):
+            self.assertEqual(main(["--dir", str(vault.root), "audit", str(tr), "--threshold", "100", "--card"]), 0)
+        cp_buf.getvalue().encode("cp1252")
+        self.assertIn("+--------------------------------------------------------------------------+", cp_buf.getvalue())
+
+        json_buf = _FakeTTY()
+        with redirect_stdout(json_buf):
+            self.assertEqual(main(["--dir", str(vault.root), "audit", str(tr), "--threshold", "100", "--card", "--json"]), 0)
+        parsed_json = json.loads(json_buf.getvalue())
+        self.assertEqual(parsed_json["sessions_audited"], 1)
+        self.assertIn("folded_tokens", parsed_json["top_bloat_bombs"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

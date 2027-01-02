@@ -1,72 +1,27 @@
 <!-- mcp-name: io.github.GaryChen21/unbloat -->
 # Unbloat
 
-> Don't cut your AI's context window with scissors. Unbloat it, losslessly.
+[![PyPI version](https://img.shields.io/pypi/v/unbloat.svg?color=10b981)](https://pypi.org/project/unbloat/) [![PyPI Downloads](https://static.pepy.tech/badge/unbloat)](https://pepy.tech/projects/unbloat) [![CI](https://github.com/GaryChen21/unbloat/actions/workflows/ci.yml/badge.svg)](https://github.com/GaryChen21/unbloat/actions/workflows/ci.yml) [![CodeQL](https://github.com/GaryChen21/unbloat/actions/workflows/codeql.yml/badge.svg)](https://github.com/GaryChen21/unbloat/actions/workflows/codeql.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE) [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](./pyproject.toml) [![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%202025--06--18-00A67E.svg)](./mcp_config.json) [![Agent Skills](https://img.shields.io/badge/Agent%20Skill-Universal-orange.svg)](./skills/unbloat/SKILL.md) [![Glama MCP Server](https://glama.ai/mcp/servers/GaryChen21/unbloat/badges/score.svg)](https://glama.ai/mcp/servers/GaryChen21/unbloat) [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/garychen21/unbloat) [![Security: A - Skills Directory](https://www.skillsdirectory.com/api/skills/garychen21-unbloat/badge)](https://www.skillsdirectory.com/skills/garychen21-unbloat)
 
-Unbloat is a context firewall for AI coding agents. It folds bulky logs, files and tool output
-into a short, line-indexed digest, keeps every original UTF-8 byte in a local vault, and lets the
-model pull any line back verbatim. It also prices the 5-minute prompt cache before anything is
-compacted, so a saving does not turn into a cache-invalidation bill.
+> **One 14k-token tool output in a 166-turn coding session quietly replays 2.35M input tokens.** Cutting it with `head -n` or a lossy summarizer drops exact line numbers, hashes, and stack frames.
 
-**67.7% to 90.4% fewer input tokens. 100% accuracy parity in every study. Zero required
-dependencies.** Works as an Agent Skill (`SKILL.md`), an MCP server, a transparent stdio proxy
-for any MCP server, an HTTP proxy for the model APIs, a CLI, and hooks for agents that support
-tool hooks. Nothing in the folding engine branches on a model name or a provider.
+Unbloat is a lossless context firewall for AI coding agents. It folds bulky logs, files, diffs, and MCP tool output into a short line-indexed digest, keeps every original UTF-8 byte in a local vault for on-demand `unfold`/`search`, and prices the 5-minute prompt cache before compacting so a token cut never turns into a cache-invalidation bill. **67.7% to 90.4% fewer input tokens. 100% accuracy parity in every study. Zero required dependencies.** Nothing in the folding engine branches on a model name or a provider.
 
-[![PyPI version](https://img.shields.io/pypi/v/unbloat.svg?color=10b981)](https://pypi.org/project/unbloat/)
-[![PyPI Downloads](https://static.pepy.tech/badge/unbloat)](https://pepy.tech/projects/unbloat)
-[![CI](https://github.com/GaryChen21/unbloat/actions/workflows/ci.yml/badge.svg)](https://github.com/GaryChen21/unbloat/actions/workflows/ci.yml)
-[![CodeQL](https://github.com/GaryChen21/unbloat/actions/workflows/codeql.yml/badge.svg)](https://github.com/GaryChen21/unbloat/actions/workflows/codeql.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](./pyproject.toml)
-[![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%202025--06--18-00A67E.svg)](./mcp_config.json)
-[![Agent Skills](https://img.shields.io/badge/Agent%20Skill-Universal-orange.svg)](./skills/unbloat/SKILL.md)
-[![Glama MCP Server](https://glama.ai/mcp/servers/GaryChen21/unbloat/badges/score.svg)](https://glama.ai/mcp/servers/GaryChen21/unbloat)
-[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/garychen21/unbloat)
-[![Security: A - Skills Directory](https://www.skillsdirectory.com/api/skills/garychen21-unbloat/badge)](https://www.skillsdirectory.com/skills/garychen21-unbloat)
-
-Works with any MCP-capable agent and any OpenAI- or Anthropic-compatible endpoint. Setups in
-use today include **Claude Code, Google Antigravity, Cursor, Codex, Gemini CLI, Claude Desktop,
-Windsurf, VS Code Copilot, Cline, OpenCode, Kilo Code, Kiro, Aider, and Hermes**, and the bundled
-runner needs no MCP host at all.
-
-<img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/03_terminal_fold_focus.svg" width="1120" height="530" alt="How Unbloat works: bulky 16,261-token tool output is split locally into a 100% byte-exact Local Vault on disk and a 397-token line-indexed map for the AI, which pulls exact lines verbatim via unfold on demand" />
-
-*How Unbloat sits locally between your tools and your AI (`v0.9.26`): bulky output is saved byte-for-byte in your Local Vault while the AI reads a 397-token line-indexed map (-97.6%) and pulls exact lines back via `unfold` whenever needed.*
-
-## Install and 30-second quickstart
+## Try in 5 seconds (zero install) or set up in 1 command
 
 ```bash
-# 1. Install (zero external dependencies; add "unbloat[exact]" for OpenAI o200k_base BPE)
-pip install unbloat
+# 1. Zero-install 5-second test: audit your local Claude Code, Codex, Antigravity, or Hermes logs (100% offline)
+uvx unbloat audit --card   # or: pipx run unbloat audit --card   (auto-enabled on interactive terminals)
 
-# 2. Wire Unbloat MCP into your editor/agent (safe dry-run without --apply; creates .bak backup)
-unbloat setup --client cursor --apply       # or: claude-code | codex | antigravity | windsurf | opencode | claude-desktop
-
-# 3. Verify runtime, vault, .unbloat.toml, and detected clients (100% read-only)
-unbloat doctor
-
-# 4. Optional: scaffold project rules (.unbloat.toml) and audit local session transcripts offline
-unbloat init --preset web3                  # presets: default | web3 (onchain) | k8s | security
-unbloat audit
+# 2. Install and wire Unbloat MCP into your agent in 1 command (creates automatic .bak backup)
+pip install unbloat && unbloat setup --client claude-code --apply
+# --client: claude-code | cursor | codex | antigravity | windsurf | opencode | claude-desktop
 ```
 
-Other zero-touch ways to drop Unbloat in without changing your workflow:
+<details>
+<summary><strong>All 10 install routes &amp; zero-touch modes</strong> (Universal Agent Skill, MCP stdio proxy, HTTP API proxy, hooks, OpenCode / Kilo Code / Kiro, source)</summary>
 
-```bash
-# Wrap any noisy downstream MCP server and auto-fold bulky tool replies (>400 tokens)
-unbloat mcp-proxy --label github -- npx -y @modelcontextprotocol/server-github
-
-# Fold a bulky file or log and inline matching lines in one round-trip
-unbloat fold worker.log --focus "deadlock|saturat"
-
-# Print ready-to-paste PreToolUse/PostToolUse hooks for Claude Code
-unbloat hook snippet --client claude-code
-
-# Run a cache-TTL-aware HTTP reverse proxy in front of Anthropic or OpenAI APIs
-unbloat api-proxy --upstream https://api.anthropic.com --mode cache-safe
-# then set ANTHROPIC_BASE_URL=http://127.0.0.1:8787
-```
+Works with any MCP-capable agent and any OpenAI- or Anthropic-compatible endpoint, including **Claude Code, Google Antigravity, Cursor, Codex, Gemini CLI, Claude Desktop, Windsurf, VS Code Copilot, Cline, OpenCode, Kilo Code, Kiro, Aider, and Hermes** (plus a zero-dependency bundled runner for hosts without MCP).
 
 | Surface | Command |
 | :--- | :--- |
@@ -81,13 +36,40 @@ unbloat api-proxy --upstream https://api.anthropic.com --mode cache-safe
 | Anything with a shell | `python skills/unbloat/scripts/unbloat_run.py fold file.log` (no install, no MCP) |
 | From source | `pip install -e ".[exact]"` |
 
-The Agent Skill route installs a self-contained skill plus a zero-dependency Python runner into
-any skills-aware agent (Claude Code, Cursor, Antigravity, Codex, Windsurf, Cline, OpenCode,
-Kilo Code, Kiro, Gemini CLI, Hermes). For hosts that use project-level JSON configs directly:
+Other zero-touch modes and verification commands:
+
+```bash
+# Verify runtime, vault, .unbloat.toml, and detected clients (100% read-only)
+unbloat doctor
+
+# Scaffold project rules (.unbloat.toml); presets: default | web3 (onchain) | k8s | security
+unbloat init --preset web3
+
+# Wrap any noisy downstream MCP server and auto-fold bulky tool replies (>400 tokens)
+unbloat mcp-proxy --label github -- npx -y @modelcontextprotocol/server-github
+
+# Fold a bulky file or log and inline matching lines in one round-trip
+unbloat fold worker.log --focus "deadlock|saturat"
+
+# Print ready-to-paste PreToolUse/PostToolUse hooks for Claude Code
+unbloat hook snippet --client claude-code
+
+# Run a cache-TTL-aware HTTP reverse proxy in front of Anthropic or OpenAI APIs
+unbloat api-proxy --upstream https://api.anthropic.com --mode cache-safe
+# then set ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+```
+
+For hosts that use project-level JSON configs directly:
 
 - **OpenCode** (`opencode.json` or `~/.config/opencode/opencode.json`): run `unbloat setup --client opencode --apply` or add `"unbloat": {"type": "local", "command": ["python", "-m", "unbloat.cli", "mcp"]}` under `"mcp"`.
 - **Kilo Code** (`mcp_settings.json` or `.kilocode/mcp.json`): add `"unbloat": {"command": "python", "args": ["-m", "unbloat.cli", "mcp"]}` under `"mcpServers"`.
 - **Kiro** (`.kiro/settings/mcp.json` or `~/.kiro/settings/mcp.json`): add `"unbloat": {"command": "python", "args": ["-m", "unbloat.cli", "mcp"]}` under `"mcpServers"`.
+
+</details>
+
+<img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/03_terminal_fold_focus.svg" width="1120" height="530" alt="How Unbloat works: bulky 16,261-token tool output is split locally into a 100% byte-exact Local Vault on disk and a 397-token line-indexed map for the AI, which pulls exact lines verbatim via unfold on demand" />
+
+*How Unbloat sits locally between your tools and your AI (`v0.9.27`): bulky output is saved byte-for-byte in your Local Vault while the AI reads a 397-token line-indexed map (-97.6%) and pulls exact lines back via `unfold` whenever needed.*
 
 ## Head-to-head proof (Study 7 and how it compares)
 
@@ -300,6 +282,7 @@ you compact.
 ## CLI, MCP, `.unbloat.toml` presets and stability
 
 ```bash
+unbloat audit                                                 # shareable bloat card on TTY (--card / --no-card / --json)
 unbloat doctor                                                # read-only check of vault, config & MCP clients
 unbloat setup --client claude-code --apply                    # safely merge MCP entry (with backup; dry-run without --apply)
 unbloat init --preset web3                                    # optional .unbloat.toml (default, web3, k8s, security)
@@ -625,6 +608,7 @@ python benchmarks/generate_assets.py                    # re-render the four REA
 
 ## Recent releases
 
+- **0.9.27**: adds a screenshot-ready Shareable Terminal Card to `unbloat audit` (`--card` / auto-enabled on interactive TTY, with visual Raw vs Unbloat bars, Top Bloat Bomb fold highlight, and clearly labeled offline cached/uncached reference cost bounds) and streamlines the top of `README.md` around `uvx unbloat audit --card` + 1-command setup.
 - **0.9.23**: upgrades unified diff (per-file spans & changed symbol definitions), multi-runner test report (`pytest`, `jest`/`vitest`, `cargo test`, `go test`), Rust/Go structural outlines, and `O(n)` CSV/TSV digests; hardens `audit`, `onboarding`, `hooks`, and `scheduler`; locks keyword-only `UnbloatVault` / `FoldResult` signatures; and adds [`SECURITY.md`](./SECURITY.md).
 - **0.9.22**: adds AST unbounded-repeat detection (`_has_unbounded_repeat`, `MAX_PRESERVE_UNBOUNDED_LINE_CHARS`) in `_extract_preserved_patterns` so `a.*b` on ultra-long lines runs ~60x faster on CPython 3.10 while bounded patterns (66-char tx hashes, 42-char addresses) still scan up to 64 KiB per line, and restructures `README.md` around a 30-second quickstart and Study 7 proof.
 - **0.9.21**: adds `unbloat doctor [--json]` (read-only diagnostics across 7 AI coding clients) and `unbloat setup --client <name>` (dry-run by default; atomic merge with `.unbloat.bak` backup on `--apply`), hardens `.unbloat.toml` (64 KiB cap, symlink escape & credential-dir guards, numeric bounds, Python 3.10 `tomllib` parity), and ships multi-OS / Python 3.10-3.13 GitHub Actions CI.

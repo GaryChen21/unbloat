@@ -22,7 +22,7 @@ from .api_proxy import (
     DEFAULT_API_PROXY_TTL,
     run_api_proxy,
 )
-from .audit import audit_transcripts, discover_default_transcripts, format_audit_report
+from .audit import audit_transcripts, discover_default_transcripts, format_audit_card, format_audit_report
 from .config import PRESET_ALIASES, load_config, render_starter_config
 from .errors import UnbloatError
 from .hooks import (
@@ -406,6 +406,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--threshold", type=int, default=400, help="Min tokens for an item to count as foldable.")
     p_audit.add_argument("--top", type=int, default=5, help="Number of top bloat bombs to list.")
     p_audit.add_argument("--limit", type=int, default=25, help="Max transcripts when scanning default directory.")
+    p_audit.add_argument(
+        "--card",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Render shareable terminal card (default: auto on interactive TTY; --no-card for plain report).",
+    )
+    p_audit.add_argument("--no-color", action="store_true", help="Disable ANSI colors in terminal card output.")
     p_audit.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
     # doctor
@@ -602,7 +609,28 @@ def _run(argv: list[str] | None = None) -> int:
             top_n=args.top,
             vault_dir=vault_dir,
         )
-        print(json.dumps(report, indent=2) if args.json else format_audit_report(report))
+        if args.json:
+            print(json.dumps(report, indent=2))
+            return 0
+        isatty_fn = getattr(sys.stdout, "isatty", None)
+        is_tty = bool(isatty_fn and isatty_fn())
+        use_card = is_tty if args.card is None else bool(args.card)
+        if use_card:
+            enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+            try:
+                "╭─╮│├┤╰╯█░·".encode(enc)
+                unicode_ok = True
+            except (UnicodeEncodeError, LookupError):
+                unicode_ok = False
+            use_color = (
+                is_tty
+                and not bool(args.no_color)
+                and not bool(os.environ.get("NO_COLOR"))
+                and os.environ.get("TERM", "") != "dumb"
+            )
+            print(format_audit_card(report, color=use_color, unicode_box=unicode_ok))
+        else:
+            print(format_audit_report(report))
         return 0
 
     vault = UnbloatVault(root_dir=args.dir, config=cfg)
