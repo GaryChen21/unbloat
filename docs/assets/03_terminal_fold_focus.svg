@@ -1,10 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 690" width="1120" height="690" role="img" aria-label="Editorial measurement plate: 16,261 input tokens from a 340-line incident log fold into 397 digest tokens (-97.6%) with exact line anchors and verbatim unfold">
-  <title>Unbloat measurement plate: 16,261 input tokens become 397 readable ones, with line numbers kept</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" role="img" aria-label="How Unbloat works: bulky 16,261-token tool output is split locally into a 100% byte-exact Local Vault on disk and a 397-token line-indexed map for the AI, which pulls exact lines verbatim via unfold on demand">
+  <title>How Unbloat works: less token waste, zero lost details</title>
   <style>
     .paper { fill: #F4F2EC; }
+    .surface { fill: #FAF8F4; stroke: #CBC7BD; stroke-width: 1.25; }
+    .surface-accent { fill: #FAF8F4; stroke: #0B6E4F; stroke-width: 1.75; }
     .rule { stroke: #CBC7BD; stroke-width: 1; }
-    .track { fill: #DEDAD0; }
-    .accent-bar { fill: #0B6E4F; }
+    .arrow { stroke: #4A4F5A; stroke-width: 1.6; fill: none; }
+    .arrow-accent { stroke: #0B6E4F; stroke-width: 1.75; fill: none; }
+    .arrow-return { stroke: #0B6E4F; stroke-width: 1.5; stroke-dasharray: 5 4; fill: none; }
+    .bar-muted { fill: #DEDAD0; }
+    .bar-warn { fill: #A33A2A; }
+    .bar-accent { fill: #0B6E4F; }
+
     .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
     .serif { font-family: Georgia, "Times New Roman", Times, serif; }
     .mono { font-family: ui-monospace, SFMono-Regular, Consolas, Menlo, "Liberation Mono", monospace; }
@@ -13,97 +20,153 @@
     .accent { fill: #0B6E4F; }
     .warn { fill: #A33A2A; }
 
-    /* Calm 4.0s editorial reveal choreography (settles cleanly; under 5s per R-39) */
-    @keyframes fadeReveal {
-      from { opacity: 0; }
-      to { opacity: 1; }
+    /* Calm 4.4s step-by-step choreography (under 5s and settles cleanly per R-39) */
+    @keyframes reveal {
+      from { opacity: 0; transform: translateY(5px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes drawLine {
+      from { stroke-dashoffset: 260; opacity: 0; }
+      to { stroke-dashoffset: 0; opacity: 1; }
     }
     @keyframes barShrink {
       0%, 15% { transform: scaleX(1); }
-      100% { transform: scaleX(0.0244); }
-    }
-    @keyframes digestAppear {
-      0% { opacity: 0; transform: translateY(6px); }
-      100% { opacity: 1; transform: translateY(0); }
+      100% { transform: scaleX(0.025); }
     }
 
-    .anim-bar {
+    .s1 { animation: reveal 0.5s ease-out 0.15s both; }
+    .a1 { stroke-dasharray: 260; animation: drawLine 0.55s ease-out 0.65s both; }
+    .s2 { animation: reveal 0.5s ease-out 0.95s both; }
+    .a2 { stroke-dasharray: 260; animation: drawLine 0.55s ease-out 1.45s both; }
+    .s3 { animation: reveal 0.55s ease-out 1.8s both; }
+    .bar-anim {
       transform-box: fill-box;
       transform-origin: left center;
-      animation: barShrink 1.3s cubic-bezier(0.22, 1, 0.36, 1) 0.35s both;
+      animation: barShrink 1.0s cubic-bezier(0.22, 1, 0.36, 1) 2.0s both;
     }
-    .anim-s1 { animation: fadeReveal 0.45s ease-out 0.15s both; }
-    .anim-s2 { animation: digestAppear 0.55s ease-out 1.25s both; }
-    .anim-s3 { animation: digestAppear 0.55s ease-out 1.95s both; }
-    .anim-s4 { animation: digestAppear 0.55s ease-out 2.75s both; }
-    .anim-s5 { animation: fadeReveal 0.45s ease-out 3.45s both; }
+    .s4 { animation: reveal 0.55s ease-out 2.95s both; }
+    .s5 { animation: reveal 0.45s ease-out 3.75s both; }
 
     @media (prefers-reduced-motion: reduce) {
-      .anim-bar { animation: none; transform: scaleX(0.0244); }
-      .anim-s1, .anim-s2, .anim-s3, .anim-s4, .anim-s5 { animation: none; opacity: 1; transform: none; }
+      .s1, .s2, .s3, .s4, .s5 { animation: none; opacity: 1; transform: none; }
+      .a1, .a2 { animation: none; stroke-dashoffset: 0; opacity: 1; }
+      .bar-anim { animation: none; transform: scaleX(0.025); }
     }
   </style>
 
+  <defs>
+    <marker id="head-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#4A4F5A"/>
+    </marker>
+    <marker id="head-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0B6E4F"/>
+    </marker>
+  </defs>
+
   <!-- Warm paper canvas -->
-  <rect x="0" y="0" width="1120" height="690" class="paper"/>
+  <rect x="0" y="0" width="1120" height="620" class="paper"/>
 
-  <!-- Editorial header (matches generate_assets.py plate identity) -->
-  <text x="52" y="54" font-size="14" class="sans muted">Fold 1 · live output on a 340-line incident log</text>
-  <text x="52" y="96" font-size="31" font-weight="700" class="serif ink">16,261 input tokens become 397 readable ones, with line numbers kept</text>
-  <text x="52" y="124" font-size="15" class="sans muted">The digest is what the model reads; every [L&lt;n&gt;] anchor below can be pulled back verbatim</text>
-  <line x1="52" y1="142" x2="1068" y2="142" class="rule"/>
+  <!-- Editorial Header -->
+  <text x="52" y="50" font-size="13.5" class="sans muted">How Unbloat works · runs locally between your tools and your AI</text>
+  <text x="52" y="90" font-size="31" font-weight="700" class="serif ink">Stop feeding your AI 340 lines of noise. Keep every detail on tap.</text>
+  <text x="52" y="118" font-size="15" class="sans muted">Saves full output on your disk, sends only the important lines to your AI, and pulls exact lines back when asked.</text>
+  <line x1="52" y1="136" x2="1068" y2="136" class="rule"/>
 
-  <!-- Proportional token bar: 16,261 -> 397 (-97.6%) -->
-  <g class="anim-s1">
-    <text x="52" y="168" font-size="13" font-weight="600" class="sans muted">context footprint</text>
-    <text x="1068" y="168" text-anchor="end" font-size="13" font-weight="700" class="mono accent">16,261 -&gt; 397 tokens (-97.6%)</text>
-    <rect x="52" y="178" width="1016" height="10" rx="2" class="track"/>
-    <rect x="52" y="178" width="1016" height="10" rx="2" class="accent-bar anim-bar"/>
+  <!-- STEP 1: Bulky Tool Output -->
+  <g class="s1">
+    <text x="52" y="168" font-size="13" font-weight="700" class="sans muted">1. YOUR TOOL OR LOG</text>
+    <rect x="52" y="180" width="248" height="236" rx="6" class="surface"/>
+    <text x="72" y="208" font-size="15" font-weight="700" class="sans ink">Raw output dump</text>
+    <text x="72" y="229" font-size="13" class="mono muted">340 lines · 16,261 tokens</text>
+
+    <!-- Visual stack of noise lines with 2 error lines buried inside -->
+    <rect x="72" y="246" width="198" height="6" rx="1.5" class="bar-muted"/>
+    <rect x="72" y="258" width="176" height="6" rx="1.5" class="bar-muted"/>
+    <rect x="72" y="270" width="206" height="6" rx="1.5" class="bar-muted"/>
+    <rect x="72" y="282" width="184" height="6" rx="1.5" class="bar-muted"/>
+    <rect x="72" y="294" width="192" height="6" rx="1.5" class="bar-muted"/>
+    <rect x="72" y="306" width="204" height="7" rx="1.5" class="bar-warn"/>
+    <rect x="72" y="319" width="188" height="7" rx="1.5" class="bar-warn"/>
+    <rect x="72" y="332" width="170" height="6" rx="1.5" class="bar-muted"/>
+    <rect x="72" y="344" width="200" height="6" rx="1.5" class="bar-muted"/>
+    <rect x="72" y="356" width="162" height="6" rx="1.5" class="bar-muted"/>
+
+    <text x="72" y="384" font-size="12.5" class="sans warn">2 real errors buried in noise</text>
+    <text x="72" y="402" font-size="12" class="sans muted">Re-sent every turn without Unbloat</text>
   </g>
 
-  <!-- Input section -->
-  <g class="anim-s1">
-    <text x="52" y="216" font-size="13.5" font-weight="600" class="sans muted">input · worker.log · 340 lines · 16,261 tokens</text>
-    <text x="52" y="238" font-size="12.5" class="mono muted">2026-12-18T02:00:01.037Z INFO  [http-ingress-2] method=POST path=/v1/inventory/reserve status=200 duration_ms=30 req_id=req_100001</text>
-    <text x="52" y="256" font-size="12.5" class="mono muted">2026-12-18T02:00:02.074Z INFO  [http-ingress-3] method=POST path=/v1/payments/authorize status=200 duration_ms=49 req_id=req_100002</text>
-    <text x="52" y="274" font-size="12.5" class="mono muted">... 338 more lines like these, replayed on every turn unless folded</text>
+  <!-- Arrow 1 -> 2 -->
+  <path d="M 300 264 L 352 264" class="arrow a1" marker-end="url(#head-muted)"/>
+
+  <!-- STEP 2: Unbloat Firewall + Local Vault -->
+  <g class="s2">
+    <text x="364" y="168" font-size="13" font-weight="700" class="sans accent">2. UNBLOAT (100% LOCAL)</text>
+    <rect x="364" y="180" width="256" height="150" rx="6" class="surface-accent"/>
+    <text x="384" y="210" font-size="16" font-weight="700" class="serif accent">Unbloat Firewall</text>
+    <text x="384" y="232" font-size="13" class="sans ink">Folds noise into a short map</text>
+    <text x="384" y="252" font-size="13" class="sans muted">Never deletes original text</text>
+    <text x="384" y="272" font-size="13" class="sans muted">Protects 5-min prompt cache</text>
+    <line x1="384" y1="288" x2="600" y2="288" class="rule"/>
+    <text x="384" y="311" font-size="12" class="mono accent">MCP · Hooks · CLI · 0 deps</text>
+
+    <!-- Downward arrow to Local Vault -->
+    <path d="M 492 330 L 492 374" class="arrow-accent" marker-end="url(#head-accent)"/>
+    <text x="504" y="357" font-size="12" class="sans muted">saves 100% bytes</text>
+
+    <!-- Local Vault Box -->
+    <rect x="364" y="384" width="256" height="106" rx="6" class="surface"/>
+    <text x="384" y="412" font-size="15" font-weight="700" class="sans ink">Local Vault (your disk)</text>
+    <text x="384" y="434" font-size="13" class="sans muted">Every original UTF-8 byte kept.</text>
+    <text x="384" y="454" font-size="13" class="sans muted">Nothing sent to external servers.</text>
+    <text x="384" y="476" font-size="12" font-weight="700" class="mono accent">restore() == original: True</text>
   </g>
 
-  <line x1="52" y1="292" x2="1068" y2="292" class="rule"/>
+  <!-- Arrow 2 -> 3 -->
+  <path d="M 620 264 L 672 264" class="arrow-accent a2" marker-end="url(#head-accent)"/>
 
-  <!-- Output digest section -->
-  <g class="anim-s2">
-    <text x="52" y="316" font-size="13.5" font-weight="600" class="sans ink">output · 397 tokens · 13 lines</text>
-    <text x="52" y="338" font-size="12.5" font-weight="700" class="mono accent">[UNBLOAT:s_242e80747dcb | label=worker.log | type=log | 340 lines | 16261 -&gt; 397 tok (-97.6%)]</text>
-    <text x="52" y="357" font-size="12.5" class="mono ink">Log Telemetry (340 lines): INFO=336, ERROR/FAIL=3, WARN=1</text>
+  <!-- STEP 3: What Your AI Actually Reads -->
+  <g class="s3">
+    <text x="684" y="168" font-size="13" font-weight="700" class="sans ink">3. WHAT YOUR AI READS</text>
+    <rect x="684" y="180" width="384" height="214" rx="6" class="surface"/>
+
+    <text x="704" y="208" font-size="15" font-weight="700" class="sans ink">Clean line-indexed map</text>
+    <text x="1048" y="208" text-anchor="end" font-size="13" font-weight="700" class="mono accent">397 tok (-97.6%)</text>
+
+    <!-- Animated proportional token bar -->
+    <rect x="704" y="220" width="344" height="8" rx="2" class="bar-muted"/>
+    <rect x="704" y="220" width="344" height="8" rx="2" class="bar-accent bar-anim"/>
+
+    <text x="704" y="252" font-size="12.5" class="mono muted">336 INFO lines folded out of the way</text>
+    <text x="704" y="278" font-size="12.5" font-weight="700" class="mono warn">[L194] ERROR PG_DEADLOCK_40P01 (tx_88419c)</text>
+    <text x="704" y="299" font-size="12.5" font-weight="700" class="mono warn">[L195] Traceback: batch_Flusher.py line 142</text>
+    <text x="704" y="320" font-size="12.5" class="mono muted">[L268] WARN  db pool saturation=96% (48/50)</text>
+    <line x1="704" y1="338" x2="1048" y2="338" class="rule"/>
+    <text x="704" y="361" font-size="13" class="sans ink">Your AI stays sharp and cheap, with exact</text>
+    <text x="704" y="380" font-size="13" class="sans ink">line numbers ready if it needs more context.</text>
   </g>
 
-  <!-- Error & Warning anchors -->
-  <g class="anim-s3">
-    <text x="52" y="380" font-size="12.5" font-weight="600" class="mono ink">Error / Failure Hotspots (deduplicated with exact line coords):</text>
-    <text x="64" y="399" font-size="12.5" class="mono warn">[L194] 2026-12-18T02:03:14.178Z ERROR [ledger-worker-03] DatabaseError code=...eLock on transaction 992014; blocked by 4179'</text>
-    <text x="64" y="418" font-size="12.5" class="mono warn">[L195] 2026-12-18T02:03:15.215Z ERROR [ledger-worker-03] Traceback (most rec...&gt; raise BatchCommitAbort('PG_DEADLOCK_40P01')</text>
-    <text x="52" y="440" font-size="12.5" font-weight="600" class="mono ink">Warning / Anomaly Hotspots:</text>
-    <text x="64" y="459" font-size="12.5" class="mono muted">[L268] 2026-12-18T02:04:28.916Z WARN  [pg-pool-monitor] connection_poo...tive_conns=48 max_conns=50 queue_depth=31</text>
-    <text x="52" y="481" font-size="12.5" font-weight="600" class="mono ink">Tail Verdict:</text>
-    <text x="64" y="500" font-size="12.5" class="mono muted">[L340] 2026-12-18T02:05:40.580Z INFO  [supervisor] worker_cycle_complete status=DEGRADED failed_batches=1</text>
-    <text x="52" y="520" font-size="12.5" class="mono muted">Recall: unbloat unfold s_242e80747dcb &lt;start&gt;-&lt;end&gt; | unbloat search s_242e80747dcb "&lt;q&gt;"</text>
+  <!-- STEP 4: On-Demand Verbatim Unfold Return Loop -->
+  <g class="s4">
+    <path d="M 876 394 L 876 412" class="arrow-return" marker-end="url(#head-accent)"/>
+    <rect x="684" y="416" width="384" height="74" rx="6" class="surface"/>
+    <path d="M 684 453 L 626 453" class="arrow-return" marker-end="url(#head-accent)"/>
+    <text x="704" y="441" font-size="13" font-weight="700" class="sans accent">4. NEED EXACT DETAILS? AI PULLS VERBATIM</text>
+    <text x="704" y="463" font-size="12.5" class="mono ink">unfold(L194-L195) -&gt; exact original lines</text>
+    <text x="704" y="481" font-size="12" class="sans muted">No guesswork, no lossy summary, no re-running tools.</text>
   </g>
 
-  <line x1="52" y1="538" x2="1068" y2="538" class="rule"/>
+  <!-- Bottom Verified Proof Strip -->
+  <g class="s5">
+    <line x1="52" y1="520" x2="1068" y2="520" class="rule"/>
+    <text x="52" y="550" font-size="14" font-weight="700" class="sans ink">Live fold (v0.9.26):</text>
+    <text x="190" y="550" font-size="14" font-weight="700" class="mono accent">16,261 -&gt; 397 tok (-97.6%)</text>
 
-  <!-- Verbatim unfold proof -->
-  <g class="anim-s4">
-    <text x="52" y="562" font-size="13.5" font-weight="600" class="sans ink">verbatim recall · unbloat unfold s_242e80747dcb 194-195</text>
-    <text x="52" y="584" font-size="12" class="mono ink">L194: 2026-12-18T02:03:14.178Z ERROR [ledger-worker-03] DatabaseError code=PG_DEADLOCK_40P01 tx=tx_88419c lock_wait_ms=4750</text>
-    <text x="52" y="602" font-size="12" class="mono ink">L195: 2026-12-18T02:03:15.215Z ERROR [ledger-worker-03] Traceback (most recent call last): File 'settlement/batch_Flusher.py', line 142</text>
+    <text x="456" y="550" font-size="14" font-weight="700" class="sans ink">Live Sonnet 5-turn cost:</text>
+    <text x="636" y="550" font-size="14" font-weight="700" class="mono accent">-51% at 10/10 accuracy</text>
+
+    <text x="862" y="550" font-size="14" font-weight="700" class="sans ink">Recall:</text>
+    <text x="916" y="550" font-size="14" font-weight="700" class="mono accent">100% lossless</text>
+
+    <text x="52" y="586" font-size="12.5" class="sans muted">Measured live on benchmarks/datasets/workloads.py:make_microservice_log and Study 8 (benchmarks/study8_live_claude_cache.py).</text>
   </g>
-
-  <g class="anim-s5">
-    <text x="52" y="628" font-size="13" font-weight="600" class="sans accent">Vault check: restore(s_242e80747dcb) == original_bytes is True (100% byte-exact UTF-8 preserved on disk).</text>
-  </g>
-
-  <!-- Footer rule and real source attribution -->
-  <line x1="52" y1="648" x2="1068" y2="648" class="rule"/>
-  <text x="52" y="672" font-size="13" class="sans muted">Generated live from benchmarks/datasets/workloads.py:make_microservice_log · UnbloatVault v0.9.26</text>
 </svg>

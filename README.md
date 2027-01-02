@@ -30,9 +30,9 @@ use today include **Claude Code, Google Antigravity, Cursor, Codex, Gemini CLI, 
 Windsurf, VS Code Copilot, Cline, OpenCode, Kilo Code, Kiro, Aider, and Hermes**, and the bundled
 runner needs no MCP host at all.
 
-<img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/03_terminal_fold_focus.svg" width="1120" height="690" alt="Editorial measurement plate: 16,261 input tokens from a 340-line incident log fold into 397 digest tokens (-97.6%) with exact line anchors and verbatim unfold" />
+<img src="https://raw.githubusercontent.com/GaryChen21/unbloat/main/docs/assets/03_terminal_fold_focus.svg" width="1120" height="620" alt="How Unbloat works: bulky 16,261-token tool output is split locally into a 100% byte-exact Local Vault on disk and a 397-token line-indexed map for the AI, which pulls exact lines verbatim via unfold on demand" />
 
-*Rendered live from `benchmarks/datasets/workloads.py:make_microservice_log` via `UnbloatVault.fold()` and `unfold()` (`v0.9.26`): 16,261 tokens of worker log fold into a 397-token line-indexed digest (-97.6%) with error and warning coordinates intact, while `unfold` returns exact lines verbatim and `restore()` stays 100% byte-identical.*
+*How Unbloat sits locally between your tools and your AI (`v0.9.26`): bulky output is saved byte-for-byte in your Local Vault while the AI reads a 397-token line-indexed map (-97.6%) and pulls exact lines back via `unfold` whenever needed.*
 
 ## Install and 30-second quickstart
 
