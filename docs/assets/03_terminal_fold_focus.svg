@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 690" width="1120" height="690" role="img" aria-label="Editorial measurement plate: 16,261 input tokens from a 340-line incident log fold into 397 digest tokens (-97.6%) with exact line anchors and verbatim unfold">
+  <title>Unbloat measurement plate: 16,261 input tokens become 397 readable ones, with line numbers kept</title>
+  <style>
+    .paper { fill: #F4F2EC; }
+    .rule { stroke: #CBC7BD; stroke-width: 1; }
+    .track { fill: #DEDAD0; }
+    .accent-bar { fill: #0B6E4F; }
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .serif { font-family: Georgia, "Times New Roman", Times, serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, Menlo, "Liberation Mono", monospace; }
+    .ink { fill: #16181D; }
+    .muted { fill: #4A4F5A; }
+    .accent { fill: #0B6E4F; }
+    .warn { fill: #A33A2A; }
+
+    /* Calm 4.0s editorial reveal choreography (settles cleanly; <= 5s per R-39) */
+    @keyframes fadeReveal {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    @keyframes barShrink {
+      0%, 15% { transform: scaleX(1); }
+      100% { transform: scaleX(0.0244); }
+    }
+    @keyframes digestAppear {
+      0% { opacity: 0; transform: translateY(6px); }
+      100% { opacity: 1; transform: translateY(0); }
+    }
+
+    .anim-bar {
+      transform-box: fill-box;
+      transform-origin: left center;
+      animation: barShrink 1.3s cubic-bezier(0.22, 1, 0.36, 1) 0.35s both;
+    }
+    .anim-s1 { animation: fadeReveal 0.45s ease-out 0.15s both; }
+    .anim-s2 { animation: digestAppear 0.55s ease-out 1.25s both; }
+    .anim-s3 { animation: digestAppear 0.55s ease-out 1.95s both; }
+    .anim-s4 { animation: digestAppear 0.55s ease-out 2.75s both; }
+    .anim-s5 { animation: fadeReveal 0.45s ease-out 3.45s both; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .anim-bar { animation: none; transform: scaleX(0.0244); }
+      .anim-s1, .anim-s2, .anim-s3, .anim-s4, .anim-s5 { animation: none; opacity: 1; transform: none; }
+    }
+  </style>
+
+  <!-- Warm paper canvas -->
+  <rect x="0" y="0" width="1120" height="690" class="paper"/>
+
+  <!-- Editorial header (matches generate_assets.py plate identity) -->
+  <text x="52" y="54" font-size="14" class="sans muted">Fold 1 · live output on a 340-line incident log</text>
+  <text x="52" y="96" font-size="31" font-weight="700" class="serif ink">16,261 input tokens become 397 readable ones, with line numbers kept</text>
+  <text x="52" y="124" font-size="15" class="sans muted">The digest is what the model reads; every [L&lt;n&gt;] anchor below can be pulled back verbatim</text>
+  <line x1="52" y1="142" x2="1068" y2="142" class="rule"/>
+
+  <!-- Proportional token bar: 16,261 -> 397 (-97.6%) -->
+  <g class="anim-s1">
+    <text x="52" y="168" font-size="13" font-weight="600" class="sans muted">context footprint</text>
+    <text x="1068" y="168" text-anchor="end" font-size="13" font-weight="700" class="mono accent">16,261 -&gt; 397 tokens (-97.6%)</text>
+    <rect x="52" y="178" width="1016" height="10" rx="2" class="track"/>
+    <rect x="52" y="178" width="1016" height="10" rx="2" class="accent-bar anim-bar"/>
+  </g>
+
+  <!-- Input section -->
+  <g class="anim-s1">
+    <text x="52" y="216" font-size="13.5" font-weight="600" class="sans muted">input · worker.log · 340 lines · 16,261 tokens</text>
+    <text x="52" y="238" font-size="12.5" class="mono muted">2026-12-18T02:00:01.037Z INFO  [http-ingress-2] method=POST path=/v1/inventory/reserve status=200 duration_ms=30 req_id=req_100001</text>
+    <text x="52" y="256" font-size="12.5" class="mono muted">2026-12-18T02:00:02.074Z INFO  [http-ingress-3] method=POST path=/v1/payments/authorize status=200 duration_ms=49 req_id=req_100002</text>
+    <text x="52" y="274" font-size="12.5" class="mono muted">... 338 more lines like these, replayed on every turn unless folded</text>
+  </g>
+
+  <line x1="52" y1="292" x2="1068" y2="292" class="rule"/>
+
+  <!-- Output digest section -->
+  <g class="anim-s2">
+    <text x="52" y="316" font-size="13.5" font-weight="600" class="sans ink">output · 397 tokens · 13 lines</text>
+    <text x="52" y="338" font-size="12.5" font-weight="700" class="mono accent">[UNBLOAT:s_242e80747dcb | label=worker.log | type=log | 340 lines | 16261 -&gt; 397 tok (-97.6%)]</text>
+    <text x="52" y="357" font-size="12.5" class="mono ink">Log Telemetry (340 lines): INFO=336, ERROR/FAIL=3, WARN=1</text>
+  </g>
+
+  <!-- Error & Warning anchors -->
+  <g class="anim-s3">
+    <text x="52" y="380" font-size="12.5" font-weight="600" class="mono ink">Error / Failure Hotspots (deduplicated with exact line coords):</text>
+    <text x="64" y="399" font-size="12.5" class="mono warn">[L194] 2026-12-18T02:03:14.178Z ERROR [ledger-worker-03] DatabaseError code=...eLock on transaction 992014; blocked by 4179'</text>
+    <text x="64" y="418" font-size="12.5" class="mono warn">[L195] 2026-12-18T02:03:15.215Z ERROR [ledger-worker-03] Traceback (most rec...&gt; raise BatchCommitAbort('PG_DEADLOCK_40P01')</text>
+    <text x="52" y="440" font-size="12.5" font-weight="600" class="mono ink">Warning / Anomaly Hotspots:</text>
+    <text x="64" y="459" font-size="12.5" class="mono muted">[L268] 2026-12-18T02:04:28.916Z WARN  [pg-pool-monitor] connection_poo...tive_conns=48 max_conns=50 queue_depth=31</text>
+    <text x="52" y="481" font-size="12.5" font-weight="600" class="mono ink">Tail Verdict:</text>
+    <text x="64" y="500" font-size="12.5" class="mono muted">[L340] 2026-12-18T02:05:40.580Z INFO  [supervisor] worker_cycle_complete status=DEGRADED failed_batches=1</text>
+    <text x="52" y="520" font-size="12.5" class="mono muted">Recall: unbloat unfold s_242e80747dcb &lt;start&gt;-&lt;end&gt; | unbloat search s_242e80747dcb "&lt;q&gt;"</text>
+  </g>
+
+  <line x1="52" y1="538" x2="1068" y2="538" class="rule"/>
+
+  <!-- Verbatim unfold proof -->
+  <g class="anim-s4">
+    <text x="52" y="562" font-size="13.5" font-weight="600" class="sans ink">verbatim recall · unbloat unfold s_242e80747dcb 194-195</text>
+    <text x="52" y="584" font-size="12" class="mono ink">L194: 2026-12-18T02:03:14.178Z ERROR [ledger-worker-03] DatabaseError code=PG_DEADLOCK_40P01 tx=tx_88419c lock_wait_ms=4750</text>
+    <text x="52" y="602" font-size="12" class="mono ink">L195: 2026-12-18T02:03:15.215Z ERROR [ledger-worker-03] Traceback (most recent call last): File 'settlement/batch_Flusher.py', line 142</text>
+  </g>
+
+  <g class="anim-s5">
+    <text x="52" y="628" font-size="13" font-weight="600" class="sans accent">Vault check: restore(s_242e80747dcb) == original_bytes is True (100% byte-exact UTF-8 preserved on disk).</text>
+  </g>
+
+  <!-- Footer rule and real source attribution -->
+  <line x1="52" y1="648" x2="1068" y2="648" class="rule"/>
+  <text x="52" y="672" font-size="13" class="sans muted">Generated live from benchmarks/datasets/workloads.py:make_microservice_log · UnbloatVault v0.9.26</text>
+</svg>
