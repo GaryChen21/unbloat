@@ -158,15 +158,15 @@
   <!-- Bottom Verified Proof Strip -->
   <g class="s5">
     <line x1="52" y1="520" x2="1068" y2="520" class="rule"/>
-    <text x="52" y="550" font-size="14" font-weight="700" class="sans ink">Live fold (v0.9.26):</text>
-    <text x="190" y="550" font-size="14" font-weight="700" class="mono accent">16,261 -&gt; 397 tok (-97.6%)</text>
+    <text x="52" y="550" font-size="14" font-weight="700" class="sans ink">Live fold:</text>
+    <text x="126" y="550" font-size="14" font-weight="700" class="mono accent">16,261 -&gt; 397 tok (-97.6%)</text>
 
-    <text x="456" y="550" font-size="14" font-weight="700" class="sans ink">Live Sonnet 5-turn cost:</text>
-    <text x="636" y="550" font-size="14" font-weight="700" class="mono accent">-51% at 10/10 accuracy</text>
+    <text x="410" y="550" font-size="14" font-weight="700" class="sans ink">Multi-turn bill:</text>
+    <text x="522" y="550" font-size="14" font-weight="700" class="mono accent">-51% at 10/10 accuracy</text>
 
-    <text x="862" y="550" font-size="14" font-weight="700" class="sans ink">Recall:</text>
-    <text x="916" y="550" font-size="14" font-weight="700" class="mono accent">100% lossless</text>
+    <text x="774" y="550" font-size="14" font-weight="700" class="sans ink">Works with:</text>
+    <text x="862" y="550" font-size="14" font-weight="700" class="mono accent">any LLM or MCP agent</text>
 
-    <text x="52" y="586" font-size="12.5" class="sans muted">Measured live on benchmarks/datasets/workloads.py:make_microservice_log and Study 8 (benchmarks/study8_live_claude_cache.py).</text>
+    <text x="52" y="586" font-size="12.5" class="sans muted">Measured live on UnbloatVault v0.9.26 (reproducible benchmarks and raw transcripts in benchmarks/).</text>
   </g>
 </svg>
